@@ -195,8 +195,11 @@ def run_split(config: SystemConfig, split_dir: str | Path, out_path: str | Path,
             env = agent.zaic.tool_env(sample["id"])
             lines.append({"id": sample["id"], "tool_calls": [], "state_hash": env.get_state_hash()})
             continue
-        line, record = agent.answer(sample, transcripts.get(sample["id"]) or Transcripts(final_nbest=[""]),
-                                    Deadline(config.runtime.sample_seconds))
+        t = transcripts.get(sample["id"]) or Transcripts(final_nbest=[""])
+        budget = config.runtime.sample_seconds
+        if config.runtime.asr_and_agent_seconds is not None and budget is not None:
+            budget = max(1.0, min(budget, config.runtime.asr_and_agent_seconds - t.seconds))
+        line, record = agent.answer(sample, t, Deadline(budget))
         lines.append(line)
         if log_dir:
             with open(log_dir / f"{sample['id']}.json", "w", encoding="utf-8") as f:

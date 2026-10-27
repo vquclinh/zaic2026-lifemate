@@ -2,7 +2,7 @@
 accounts; for the Docker image into ./models, since the image must run without network access). A finished download
 leaves a .download_complete marker and is skipped next time.
 
-    python scripts/download_models.py --system a          # Qwen3-ASR-0.6B-hf + Qwen3.5-4B
+    python scripts/download_models.py --system a          # PhoWhisper-large + Qwen3.5-4B
     python scripts/download_models.py --repos vinai/PhoWhisper-large
 """
 from __future__ import annotations
@@ -11,7 +11,7 @@ import argparse
 from pathlib import Path
 
 SYSTEMS = {
-    "a": ["Qwen/Qwen3-ASR-0.6B-hf", "Qwen/Qwen3.5-4B"],
+    "a": ["vinai/PhoWhisper-large", "Qwen/Qwen3.5-4B"],
     "b": ["vinai/PhoWhisper-large", "XHToken/Spark-X2.6-4B"],
     "fallback": ["Qwen/Qwen3-ASR-0.6B-hf", "Qwen/Qwen3-4B-Instruct-2507"],
 }

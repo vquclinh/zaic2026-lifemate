@@ -98,6 +98,10 @@ class RuntimeSection:
     # Per-sample deadline of the agent loop. The limit is 30 s per sample on the A30 including speech recognition,
     # and a sample over the limit scores 0, so the loop stops early and keeps what it has done.
     sample_seconds: float = 24.0
+    # Speech recognition and the agent share the 30 s of a sample: the agent deadline is also capped at
+    # asr_and_agent_seconds minus the recognition time of that sample (PhoWhisper takes about 2 s per turn on an A100,
+    # so a 3-turn sample can spend 10 s or more in recognition on the A30).
+    asr_and_agent_seconds: float | None = 28.0
     total_seconds: float | None = None  # whole-run budget; later samples get an empty answer if it runs out
     log_dir: str | None = "result/logs"
 

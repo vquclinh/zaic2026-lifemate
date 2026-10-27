@@ -4,7 +4,7 @@ so the cache of every train sample is the input of the SFT data. The cache is re
 resumes from it.
 
     python eval/cache_asr.py --data /content/data/train --config configs/system_a.yaml \
-        --out /content/runs/asr_cache/train_qwen3_asr_vi.jsonl --set asr.args.model=/content/models/Qwen3-ASR-0.6B-hf
+        --out /content/runs/asr_cache/train_phowhisper_large_bias10.jsonl --set asr.args.model=/content/models/PhoWhisper-large
 """
 from __future__ import annotations
 

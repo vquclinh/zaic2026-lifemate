@@ -1,15 +1,19 @@
-# System A (primary): Qwen3-ASR-0.6B + Qwen3.5-4B (language model only).
-# Parameter budget: about 0.9B (ASR, HF metadata) + about 4B (LLM without the vision encoder), checked by
-# scripts/param_count.py. Model paths are replaced with local folders inside the Docker image (--set llm.args.model=...).
+# System A (primary): PhoWhisper-large + Qwen3.5-4B (language model only).
+# ASR chosen by notebook 01 on the 232-sample dev split (709 turns): final-request WER 24.5% for PhoWhisper-large with
+# a 10-term bias prompt, against 31.6% for the best Qwen3-ASR-0.6B variant (bias 10) and 25.1% for PhoWhisper without
+# the prompt. Parameter budget: about 1.55B (PhoWhisper, Whisper large-v2 architecture) + about 4B (LLM without the
+# vision encoder), checked by scripts/param_count.py. Model paths are replaced with local folders inside the Docker
+# image (--set llm.args.model=...).
 name: system_a
 asr:
-  kind: qwen3_asr
+  kind: phowhisper
   args:
-    model: Qwen/Qwen3-ASR-0.6B-hf
-    language: Vietnamese      # null = automatic language identification (compared in notebook 01)
-    num_beams: 4
+    model: vinai/PhoWhisper-large
+    num_beams: 5
+    use_prompt: true          # the 10-term bias text as Whisper prompt_ids
   nbest: 3
-  bias_terms: 0               # 0 / 10 / 30 is an ablation (proposal, Section 6)
+  bias_terms: 10
+  history_bias: true          # notebook 01 measured the bias prompt on every turn
 llm:
   kind: vllm
   args:

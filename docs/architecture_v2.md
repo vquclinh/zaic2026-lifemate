@@ -9,7 +9,7 @@ Multi-agent debate and intrinsic self-reflection do not beat sampling and voting
 Architecture v2 keeps one base LLM and adds roles as LoRA adapters on that base (Phase 2 and 3), so the parameter
 total stays under the cap:
 
-1. ASR: Qwen3-ASR N-best (optionally fused with a second small ASR).
+1. ASR: PhoWhisper-large N-best with a bias prompt (chosen over Qwen3-ASR-0.6B in notebook 01).
 2. Plan step: request rewrite, mode (act / ask / none), intended calls.
 3. Executor loop: grammar-constrained JSON actions.
 4. Best-of-N per step: candidates filtered by hard guard checks, majority vote, tie-break.

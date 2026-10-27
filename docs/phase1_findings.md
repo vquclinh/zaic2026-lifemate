@@ -50,3 +50,29 @@ All numbers come from the organiser release v3.2.0 (train 1,545 samples, public_
 - PhoWhisper-large: 1.55B; trained without prompts, so prompting is an ablation, off by default.
 - Spark-X2.6-4B (System B LLM): needs trust_remote_code, its own chat_template.jinja, and the Spark-plugin for
   vLLM; its card pins transformers 4.57.1 and lists English and Chinese only. It runs in a separate environment.
+
+## ASR benchmark on real audio (notebook 01, dev split: 232 samples, 709 user turns, A100)
+
+| variant | WER | CER | final WER | final oracle WER (3-best) | s / turn |
+|---|---|---|---|---|---|
+| qwen3_asr_vi | 0.3492 | 0.2415 | 0.3300 | 0.3116 | 0.807 |
+| qwen3_asr_auto | 0.3614 | 0.2580 | 0.3339 | 0.3118 | 0.912 |
+| qwen3_asr_vi_bias10 | 0.3280 | 0.2281 | 0.3162 | 0.2961 | 0.796 |
+| phowhisper_large | 0.2709 | 0.1852 | 0.2510 | 0.2510 | 1.885 |
+| phowhisper_large_bias10 | 0.2567 | 0.1726 | 0.2452 | 0.2452 | 1.929 |
+
+- PhoWhisper-large with the 10-term bias prompt is System A's recogniser now: 7 points less final-request WER than
+  the best Qwen3-ASR variant. The bias prompt helps both models (0.6 to 1.4 points).
+- PhoWhisper's oracle WER equalled its 1-best because all 232 final requests had a single hypothesis: Whisper's
+  generate() repeats the input instead of returning beam alternatives (`_expand_variables_for_generation` in
+  transformers 5.x). Fixed in lifemate/asr/phowhisper.py with the plain GenerationMixin path; the N-best gain is
+  measured again in notebook 02 (prompt.nbest 3 vs 1).
+- PhoWhisper writes numbers as words ("bảy rưỡi", "năm mươi phần trăm", "hai sáu độ") and everything in lower case
+  without commas, while the references mix digits and words; part of the WER is number format, not recognition.
+  Names come out in lower case ("phan hùng" for "Phạm Hùng"): name snapping (case and tone marks restored from known
+  values) and the plan step's rewrite address this.
+- Real errors concentrate on colloquial or dialect openings ("Ơi, chuyển giúp tôi" heard as "ấy rèn giúp tấu"),
+  names and rare words ("laptop" as "nâng nâng táp").
+- Speed: about 1.9 s per turn on the A100 with prompts decoded one by one; on the A30 recognition alone can take
+  10 s for a 3-turn sample, so the agent deadline is now capped by `runtime.asr_and_agent_seconds` (28 s) minus the
+  recognition time of the sample.
