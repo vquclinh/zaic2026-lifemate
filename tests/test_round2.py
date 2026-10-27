@@ -100,3 +100,40 @@ def test_loop_with_adaptive_vote_verifier_and_snapping(train):
     assert first["vote"]["rounds"] == 2 and "verifier" in first["vote"]
     assert first["name"] == "contacts.search" and trace.calls
     assert snapper.known  # the executed call's arguments and results feed the snapper
+
+
+def test_audio_front_end_trims_and_shortens_pauses():
+    import numpy as np
+    from lifemate.asr.audio import preprocess
+    sr = 16000
+    tone = (0.3 * np.sin(2 * np.pi * 220 * np.arange(sr) / sr)).astype(np.float32)
+    silence = np.zeros(sr, np.float32)
+    x = np.concatenate([silence[: sr // 2], tone, silence, tone, silence[: sr // 2]])
+    x = x + 1e-4 * np.random.default_rng(0).standard_normal(len(x)).astype(np.float32)
+    assert abs(len(preprocess(x, trim=True)) / sr - 3.2) < 0.05  # 0.1 s kept on each side
+    y = preprocess(x, trim=True, max_pause=0.3, keep_pause=0.15)
+    assert abs(len(y) / sr - 2.35) < 0.05  # the 1 s pause becomes 0.15 s
+    z = preprocess(x, target_dbfs=-20)
+    assert abs(float(np.abs(z).max()) - 0.3 * 10 ** ((-20 - 20 * np.log10(0.3 / np.sqrt(2))) / 20)) < 0.02
+    assert len(preprocess(x)) == len(x)
+
+
+def test_choose_asr_picks_lowest_final_wer(tmp_path):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    import yaml
+    root = Path(__file__).resolve().parents[1]
+    table = ("| variant | turns | WER | CER | final WER | final oracle WER (N-best) | s / turn |\n|---|---|---|---|---|---|---|\n"
+             "| qwen3_asr_vi_bias10 | 709 | 0.33 | 0.23 | 0.10 | 0.29 | 0.8 |\n"
+             "| phowhisper_large | 709 | 0.27 | 0.18 | 0.2510 | 0.25 | 1.9 |\n"
+             "| phowhisper_large_bias10 | 709 | 0.26 | 0.17 | 0.2452 | 0.24 | 1.9 |\n")
+    (tmp_path / "asr_summary.md").write_text(table)
+    out = tmp_path / "cfg.yaml"
+    subprocess.run([sys.executable, str(root / "eval" / "choose_asr.py"), str(tmp_path / "asr_summary.md"),
+                    "--out", str(out)], check=True, capture_output=True)
+    config = yaml.safe_load(out.read_text())
+    assert config["name"] == "system_a_phowhisper_large_bias10"  # Qwen3-ASR rows are not candidates for System A
+    assert config["asr"]["bias_terms"] == 10 and config["asr"]["history_bias"] and config["asr"]["args"]["use_prompt"]
+    assert load_config(out).llm.kind == "vllm"

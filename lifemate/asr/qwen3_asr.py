@@ -12,9 +12,9 @@ The `qwen-asr` package is not used: it pins transformers==4.57.6, which conflict
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
-from .audio import cudnn_safe, load_audio
+from .audio import cudnn_safe, load_for_asr
 from .base import dedupe
 
 
@@ -27,6 +27,7 @@ class Qwen3ASRConfig:
     max_new_tokens: int = 256
     num_beams: int = 4  # used only when an N-best list is requested
     batch_size: int = 8
+    preprocess: dict = field(default_factory=dict)  # audio front-end, see asr/audio.py preprocess()
 
 
 class Qwen3ASR:
@@ -61,6 +62,6 @@ class Qwen3ASR:
         results: list[list[str]] = []
         step = self.config.batch_size if nbest == 1 else 1
         for i in range(0, len(paths), step):
-            audios = [load_audio(p) for p in paths[i:i + step]]
+            audios = [load_for_asr(p, self.config.preprocess) for p in paths[i:i + step]]
             results += self._run(audios, contexts[i:i + step], nbest)
         return results

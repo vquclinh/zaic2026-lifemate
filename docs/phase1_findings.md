@@ -76,3 +76,17 @@ All numbers come from the organiser release v3.2.0 (train 1,545 samples, public_
 - Speed: about 1.9 s per turn on the A100 with prompts decoded one by one; on the A30 recognition alone can take
   10 s for a 3-turn sample, so the agent deadline is now capped by `runtime.asr_and_agent_seconds` (28 s) minus the
   recognition time of the sample.
+
+## Organiser audio: noise and pauses (600 train files)
+
+- Noise floor (10th percentile of 20 ms frame levels): p10 -88.6 dB, median -58.8 dB, p90 -40.6 dB, max -29 dB: a mix
+  of clean files and files with noise added on purpose. Speech-to-floor distance p10 19 dB.
+- Pauses inside the utterance: 28% of files have one of 0.4 s or more, 4% one of 0.8 s or more (up to 1.2 s);
+  leading silence median 0.46 s.
+- Responses, each measured on dev: an optional front-end (lifemate/asr/audio.py `preprocess`: trim, shorten pauses,
+  level the volume) and fine-tuning PhoWhisper on the train audio (scripts/train_asr.py) with the organisers' own
+  background noise (taken from the non-speech parts of train files) and inserted pauses as augmentation. This brings
+  Stage 1 of the proposal (ASR fine-tuning, Section 5.6) forward to GĐ1 with real train audio only; open corpora and
+  TTS audio join in GĐ2.
+- Transcripts used to train the LLM come from cross-fitting (two models, each trained on one half of train_fit,
+  transcribe the other half), so they keep realistic recognition errors.

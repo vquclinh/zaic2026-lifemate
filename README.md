@@ -27,7 +27,7 @@ name snapping), each a config switch, are listed in [docs/architecture_v2.md](do
 | `eval` | dev split, evaluation, scoring, ASR benchmark, transcript cache of a split, token statistics, guard calibration |
 | `notebooks` | Colab: 01 ASR benchmark, 02 zero-shot baselines, first public submission and upgrade ladder |
 | `docker` | scoring image skeleton (offline, models baked in) |
-| `scripts` | model download, parameter count from safetensors headers |
+| `scripts` | model download, parameter count from safetensors headers, PhoWhisper fine-tuning on the train audio |
 | `tests` | unit tests; data tests run when `LIFEMATE_DATA_ROOT` is set |
 
 ## Setup
@@ -61,6 +61,7 @@ python -m lifemate.runtime.predict --data $LIFEMATE_DATA_ROOT/public_test --conf
 # ASR benchmark, token statistics, guard calibration, parameter count
 python eval/asr_benchmark.py --data $LIFEMATE_DATA_ROOT/train --ids eval/splits/train_dev.txt --out result/asr
 python eval/token_stats.py --data $LIFEMATE_DATA_ROOT/public_test --tokenizer Qwen/Qwen3.5-4B
+python scripts/train_asr.py --data $LIFEMATE_DATA_ROOT/train --model models/PhoWhisper-large --out models/PhoWhisper-large-ft
 python eval/cache_asr.py --data $LIFEMATE_DATA_ROOT/train --config configs/system_a.yaml --out result/asr_cache/train.jsonl
 python eval/calibrate_guards.py --data $LIFEMATE_DATA_ROOT/train --grounding --snap
 python eval/compare_runs.py result/eval/a_dev result/eval/ablation/* --out result/eval/ablation/summary.md

@@ -16,3 +16,29 @@ phowhisper_large_bias10:
   kind: phowhisper
   args: {model: vinai/PhoWhisper-large, num_beams: 5, use_prompt: true}
   bias_terms: 10
+# Audio front-end variants (asr/audio.py preprocess), on top of the best recogniser of the first benchmark.
+phowhisper_large_bias10_trim:
+  kind: phowhisper
+  args: {model: vinai/PhoWhisper-large, num_beams: 5, use_prompt: true, preprocess: {trim: true}}
+  bias_terms: 10
+phowhisper_large_bias10_pause:
+  kind: phowhisper
+  args: {model: vinai/PhoWhisper-large, num_beams: 5, use_prompt: true, preprocess: {max_pause: 0.3, keep_pause: 0.15}}
+  bias_terms: 10
+phowhisper_large_bias10_level:
+  kind: phowhisper
+  args: {model: vinai/PhoWhisper-large, num_beams: 5, use_prompt: true, preprocess: {target_dbfs: -20}}
+  bias_terms: 10
+phowhisper_large_bias10_front:
+  kind: phowhisper
+  args: {model: vinai/PhoWhisper-large, num_beams: 5, use_prompt: true,
+         preprocess: {trim: true, max_pause: 0.3, keep_pause: 0.15, target_dbfs: -20}}
+  bias_terms: 10
+# Fine-tuned on the organiser train audio (scripts/train_asr.py, notebook 01 section 2); never trained on dev.
+phowhisper_ft:
+  kind: phowhisper
+  args: {model: local/PhoWhisper-large-ft, num_beams: 5}
+phowhisper_ft_bias10:
+  kind: phowhisper
+  args: {model: local/PhoWhisper-large-ft, num_beams: 5, use_prompt: true}
+  bias_terms: 10

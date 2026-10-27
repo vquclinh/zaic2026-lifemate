@@ -53,3 +53,73 @@ def cudnn_safe(torch, fn):
                                               str(err).splitlines()[0][:160])
         torch.backends.cudnn.enabled = False
         return fn()
+
+
+# -- front-end (notebook 01 variants) ------------------------------------------------------------------
+FRAME = 320  # 20 ms at 16 kHz
+
+
+def frame_db(audio: np.ndarray) -> np.ndarray:
+    n = len(audio) // FRAME
+    if n == 0:
+        return np.zeros(0, dtype=np.float32)
+    frames = audio[: n * FRAME].reshape(n, FRAME)
+    return 20 * np.log10(np.sqrt((frames ** 2).mean(axis=1) + 1e-12))
+
+
+def voiced_frames(audio: np.ndarray, split: float = 0.35) -> np.ndarray:
+    """Energy voice activity per 20 ms frame: above the noise floor (10th percentile) by `split` of the distance
+    to the speech level (90th percentile). The organiser audio mixes clean files (floor near -88 dB) and noisy ones
+    (floor -40 dB and above), so the threshold is relative to each file."""
+    db = frame_db(audio)
+    if len(db) == 0:
+        return np.zeros(0, dtype=bool)
+    floor, speech = np.percentile(db, 10), np.percentile(db, 90)
+    return db > floor + split * (speech - floor)
+
+
+def preprocess(audio: np.ndarray, trim: bool = False, max_pause: float | None = None, keep_pause: float = 0.15,
+               target_dbfs: float | None = None, margin: float = 0.1) -> np.ndarray:
+    """Optional front-end before recognition, each step a variant measured on dev:
+    - trim: cut leading and trailing non-speech, keeping `margin` seconds;
+    - max_pause: shorten every pause inside the utterance that is longer than this to `keep_pause` seconds (the
+      organiser audio has artificial mid-sentence pauses: 28% of train files pause 0.4 s or more);
+    - target_dbfs: scale the speech level (90th percentile frame) to this level, peak-limited to 0.99."""
+    voiced = voiced_frames(audio)
+    idx = np.where(voiced)[0]
+    if len(idx) == 0:
+        return audio
+    out = audio
+    if trim:
+        pad = int(margin / 0.02)
+        start, end = max(0, idx[0] - pad) * FRAME, min(len(voiced), idx[-1] + 1 + pad) * FRAME
+        out, voiced = out[start:end], voiced[max(0, idx[0] - pad): min(len(voiced), idx[-1] + 1 + pad)]
+        idx = np.where(voiced)[0]
+    if max_pause is not None and len(idx) > 1:
+        keep = int(round(keep_pause / 0.02))
+        limit = int(round(max_pause / 0.02))
+        pieces, cursor, run_start = [], 0, None
+        for f in range(idx[0], idx[-1] + 1):
+            if not voiced[f]:
+                if run_start is None:
+                    run_start = f
+                continue
+            if run_start is not None and f - run_start > limit:
+                half = keep // 2
+                pieces.append(out[cursor * FRAME:(run_start + half) * FRAME])
+                cursor = f - (keep - half)
+            run_start = None
+        pieces.append(out[cursor * FRAME:])
+        out = np.concatenate(pieces)
+    if target_dbfs is not None:
+        db = frame_db(out)
+        if len(db):
+            gain = 10 ** ((target_dbfs - np.percentile(db, 90)) / 20)
+            peak = float(np.abs(out).max()) or 1.0
+            out = out * min(gain, 0.99 / peak)
+    return out.astype(np.float32)
+
+
+def load_for_asr(path: str | Path, options: dict | None = None) -> np.ndarray:
+    audio = load_audio(path)
+    return preprocess(audio, **options) if options else audio
