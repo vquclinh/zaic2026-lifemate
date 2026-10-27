@@ -1,0 +1,52 @@
+# Phase 1 findings (data and tooling facts the code relies on)
+
+All numbers come from the organiser release v3.2.0 (train 1,545 samples, public_test 634 samples).
+
+## Data
+- **Audio.** 16 kHz, mono, 16-bit PCM WAV; 1.1 to 20.2 s, median 4.2 s (3,000 files checked). Shorter than
+  Whisper's 30 s window, so PhoWhisper always decodes in short-form mode.
+- **Unseen apps.** public_test has 36 apps, 11 of which never appear in train (ecommerce, event_tickets, grocery,
+  habit_tracker, pantry, parking, public_transit, recipes, stocks, train_bus_tickets, translator). The 88 tools
+  shared by both catalogs have identical schemas. The prompt renders every schema from the split's own catalog and
+  the grammar is built from it, so no tool name is hard-coded; GĐ2 data must cover unseen-style apps.
+- **Date and time formats.** Only 9 train parameters carry a JSON-schema `format`, but 18 more say the format in the
+  description ("ISO-8601 đầy đủ giây và offset múi giờ", "YYYY-MM-DD", "HH:MM"). Every gold value matches one of
+  three shapes: `2026-11-16T17:00:00+07:00`, `2026-11-16`, `19:00`. The grammar enforces these shapes from either
+  cue (llm/grammar.py). Non-fuzzy arguments are compared exactly, so this removes a whole class of misses.
+- **XGrammar's own `time` format is HH:MM:SS+offset**, which the zaic validator and the gold data reject; formats are
+  therefore always replaced by explicit patterns.
+- **Ask.** 217 gold asks in train, every one names exactly one parameter and is the last call. The organisers'
+  sample_submission shows a two-parameter ask (format example only), so the limit is a setting
+  (`grammar.ask_max_params`, guard `ask_max_params`); the leaderboard can settle it.
+- **Argument order.** 3,537 of 3,541 gold calls list arguments in catalog order. The grammar enforces catalog order,
+  so training targets are written with `Catalog.order_arguments`.
+- **No shared conversations.** All 1,018 samples with history have distinct histories, so a plain stratified dev
+  split does not leak (eval/splits/train_dev.txt, 232 samples, 14 strata).
+
+## Tooling checks
+- Local scorer reproduces the metric: gold = 1.0 on all 1,545 train samples.
+- Oracle run (reference transcripts + gold calls through prompt, guard, loop, scorer) = 1.0 on all train samples.
+- Guard calibration on 3,541 gold calls: hard checks never fire; soft checks fire 3 times (2 repeated
+  `loyalty.redeem` calls, 1 chat_id not visible in the history), and the "insist" rule lets them through.
+- Every gold action (1,681 checked, incl. stop) is accepted by the compiled XGrammar grammar; a reordered or
+  uninstalled call is refused.
+- XGrammar with any_whitespace=False emits ", " and ": " separators, identical to `json.dumps` defaults, so training
+  targets and constrained outputs agree byte for byte. vLLM needs `disable_any_whitespace=True` for this.
+- Prompt size (characters, 3-best placeholder): median about 11k, p95 about 16.7k, max about 20k. Token counts with
+  the real tokenizer are measured in notebook 02.
+
+## Model and library facts (checked in the official sources)
+- vLLM 0.31.0 wheel: torch==2.13.0, xgrammar==0.2.7, transformers>=5.10.4,<5.18. Registry has
+  Qwen3_5ForConditionalGeneration, Qwen3_5ForCausalLM and Qwen3ASRForConditionalGeneration;
+  `language_model_only` is an engine argument.
+- vLLM batch invariance (VLLM_BATCH_INVARIANT=1) needs compute capability >= 8.0 and is not documented for hybrid
+  linear-attention models; it is opt-in (`runtime.batch_invariant`).
+- vLLM refuses JSON schemas that mix pattern/format with minLength/maxLength; our schemas never do.
+- Qwen3.5 chat template: thinking on by default; `enable_thinking=False` adds an empty think block to the generation
+  prompt; tool results (role "tool") are grouped into a user turn inside `<tool_response>` tags.
+- Qwen3-ASR in transformers >= 5.10 (`Qwen/Qwen3-ASR-0.6B-hf`): `apply_transcription_request(audio, language=,
+  prompt=)`; the prompt (context / hotwords) becomes the system message, a forced language is a prefill. The
+  `qwen-asr` package pins transformers 4.57.6 and is not used. Size about 0.9B (HF metadata).
+- PhoWhisper-large: 1.55B; trained without prompts, so prompting is an ablation, off by default.
+- Spark-X2.6-4B (System B LLM): needs trust_remote_code, its own chat_template.jinja, and the Spark-plugin for
+  vLLM; its card pins transformers 4.57.1 and lists English and Chinese only. It runs in a separate environment.

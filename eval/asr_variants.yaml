@@ -1,0 +1,18 @@
+# Variants compared by eval/asr_benchmark.py (notebook 01). Each runs on the same user turns.
+qwen3_asr_vi:
+  kind: qwen3_asr
+  args: {model: Qwen/Qwen3-ASR-0.6B-hf, language: Vietnamese, num_beams: 4}
+qwen3_asr_auto:
+  kind: qwen3_asr
+  args: {model: Qwen/Qwen3-ASR-0.6B-hf, language: null, num_beams: 4}
+qwen3_asr_vi_bias10:
+  kind: qwen3_asr
+  args: {model: Qwen/Qwen3-ASR-0.6B-hf, language: Vietnamese, num_beams: 4}
+  bias_terms: 10
+phowhisper_large:
+  kind: phowhisper
+  args: {model: vinai/PhoWhisper-large, num_beams: 5}
+phowhisper_large_bias10:
+  kind: phowhisper
+  args: {model: vinai/PhoWhisper-large, num_beams: 5, use_prompt: true}
+  bias_terms: 10

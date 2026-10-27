@@ -1,1 +1,89 @@
 # zaic2026-lifemate
+
+Zalo AI Challenge 2026, track **LifeMate**: a spoken Vietnamese request (with conversation history) is turned into
+the tool calls a phone assistant must make. Cascade system: speech recognition (N-best) → a small LLM agent that
+emits one JSON action per step under a grammar, with a guard layer in front of the organisers' tool runtime.
+
+The full design is in [docs/proposal/system_proposal.pdf](docs/proposal/system_proposal.pdf); facts measured while
+building Phase 1 are in [docs/phase1_findings.md](docs/phase1_findings.md).
+
+> The organiser data must not be shared outside the team. It is never committed (see `.gitignore`).
+
+## Layout
+
+| Path | Content |
+|---|---|
+| `lifemate/io` | split detection, sample reading, tool catalog, loading the split's own `zaic_tools` |
+| `lifemate/scoring` | exact local metric (bipartite matching, fuzzy F1, state hash), error taxonomy, reports |
+| `lifemate/prompt` | prompt builder shared by inference and training: compact schemas, calendar, history, ID index, token budget |
+| `lifemate/llm` | action grammar (XGrammar JSON schema), vLLM and transformers backends, scripted backends for tests |
+| `lifemate/agent` | action parsing, internal helpers (`local.calc`, `local.time`), the agent loop |
+| `lifemate/guard` | pre-execution checks and their calibration on gold calls |
+| `lifemate/asr` | Qwen3-ASR and PhoWhisper backends, bias text, WER / CER |
+| `lifemate/runtime` | two-phase pipeline (ASR, then agent), CLI, time budgets, determinism |
+| `configs` | `system_a.yaml`, `system_b.yaml`, `fallback_qwen3.yaml`, `oracle.yaml`, `gold_asr.yaml` |
+| `eval` | dev split, evaluation, scoring, ASR benchmark, token statistics, guard calibration |
+| `notebooks` | Colab: 01 ASR benchmark, 02 zero-shot baselines and first public submission |
+| `docker` | scoring image skeleton (offline, models baked in) |
+| `scripts` | model download, parameter count from safetensors headers |
+| `tests` | unit tests; data tests run when `LIFEMATE_DATA_ROOT` is set |
+
+## Setup
+
+```bash
+pip install -r requirements-dev.txt          # vLLM 0.31.0, transformers 5.17.0, xgrammar 0.2.7, ...
+export LIFEMATE_DATA_ROOT=/path/to/data       # folder holding train/ and public_test/
+python -m pytest -q tests
+```
+
+## Common commands
+
+```bash
+# Dev split (already committed in eval/splits/)
+python eval/build_dev_split.py --data $LIFEMATE_DATA_ROOT/train
+
+# Plumbing check: reference transcripts + gold calls through the whole pipeline (expected score 1.0)
+python eval/run_eval.py --data $LIFEMATE_DATA_ROOT/train --config configs/oracle.yaml \
+    --ids eval/splits/train_dev.txt --out result/eval/oracle
+
+# System A on dev, LLM alone (reference transcripts) and full (real ASR)
+python eval/run_eval.py --data $LIFEMATE_DATA_ROOT/train --config configs/system_a.yaml \
+    --ids eval/splits/train_dev.txt --out result/eval/a_dev_goldasr --set asr.kind=gold asr.nbest=1 prompt.nbest=1
+python eval/run_eval.py --data $LIFEMATE_DATA_ROOT/train --config configs/system_a.yaml \
+    --ids eval/splits/train_dev.txt --out result/eval/a_dev
+
+# Submission for a split (what the Docker image runs)
+python -m lifemate.runtime.predict --data $LIFEMATE_DATA_ROOT/public_test --config configs/system_a.yaml \
+    --out result/public/submission.jsonl
+
+# ASR benchmark, token statistics, guard calibration, parameter count
+python eval/asr_benchmark.py --data $LIFEMATE_DATA_ROOT/train --ids eval/splits/train_dev.txt --out result/asr
+python eval/token_stats.py --data $LIFEMATE_DATA_ROOT/public_test --tokenizer Qwen/Qwen3.5-4B
+python eval/calibrate_guards.py --data $LIFEMATE_DATA_ROOT/train
+python scripts/param_count.py models/Qwen3.5-4B --exclude visual model.visual
+```
+
+Any config field can be overridden with `--set key.sub=value` (YAML values, e.g. `runtime.sample_seconds=null`).
+
+## Colab
+
+The notebooks mount Google Drive and keep everything in the shared folder `MyDrive/ZAIC-LifeMate` (the same path in
+every account): organiser data under `data/`, checkpoints under `models/`, every run under `runs/`. The data and the
+checkpoints are copied to the Colab disk only as a read cache.
+
+## Runtime rules
+
+- One `ToolEnv` per sample; every call that reaches `env.call` is recorded, so the guard stops likely-wrong calls
+  before execution and feeds the reason back to the model.
+- The runtime never opens `state.json` or `<split>_environment/`, and never calls `env.get_state()`.
+- Every sample gets a submission line, also after an error or a timeout (calls already made are kept).
+- Test splits are never labelled or used for training.
+
+## Phases
+
+| Phase | Dates (2026) | Content |
+|---|---|---|
+| GĐ1 | to 30 Oct | foundation and full runtime, ASR benchmark, zero-shot baselines, first public submission |
+| GĐ2 | 31 Oct – 4 Nov | data engine and SFT v1 |
+| GĐ3 | 5 – 11 Nov | scale, rejection-sampling fine-tuning, GRPO |
+| GĐ4 | 12 – 16 Nov | freeze and submit (upload 1 by 14 Nov, final by 16 Nov) |

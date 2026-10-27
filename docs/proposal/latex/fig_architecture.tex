@@ -1,0 +1,41 @@
+\begin{tikzpicture}[
+  font=\sffamily\footnotesize,
+  box/.style={execute at begin node={\hyphenpenalty=10000\exhyphenpenalty=10000}, draw=axis, rounded corners=2pt, align=left, inner sep=4pt, text width=4.3cm, fill=white, line width=0.6pt},
+  acc/.style={draw=accent, fill=accent!8, line width=1pt},
+  arr/.style={-{Stealth[length=2mm,width=1.6mm]}, draw=axis, line width=0.6pt},
+  lbl/.style={font=\sffamily\scriptsize, text=muted, inner sep=1.5pt},
+]
+% inputs
+\node[box] (audio) {\textbf{Audio of all user turns}\\history and final request\\test splits: audio only};
+\node[box, right=10mm of audio] (ctx) {\textbf{Sample context}\\current time, location, profile,\\installed apps};
+\node[box, right=10mm of ctx] (cat) {\textbf{Split catalog and zaic\_tools}\\read from /data at run time\\works on unseen apps};
+% understanding
+\node[box, below=9mm of audio] (asr) {\textbf{ASR}\\Qwen3-ASR-0.6B or\\PhoWhisper-large\\contextual biasing\\N-best for the final request};
+\node[box, text width=9.88cm, anchor=north west] (pb) at ($(ctx.south west)+(0,-9mm)$) {\textbf{Prompt builder}\\compact schemas of the installed apps, plus ask and internal tools\\calendar table computed from current\_time\\history with transcripts, calls and results; ID index};
+% agent loop
+\node[box, below=26mm of asr] (llm) {\textbf{LLM, about 4B, fine-tuned}\\Qwen3.5-4B / Spark-X2.6-4B\\grammar built from schemas\\one action per step};
+\node[box, acc, right=10mm of llm] (guard) {\textbf{Guard layer}\\env.validate (not logged)\\ID provenance, duplicates\\ask last, call and time budget};
+\node[box, right=10mm of guard] (env) {\textbf{ToolEnv.call}\\logs and scores every call\\result goes back to the LLM\\exactly one env per sample};
+\node[box, below=9mm of llm] (tools) {\textbf{Internal tools}\\local.calc, local.time\\run in-process, never logged};
+\coordinate (looptop) at ($(llm.north)+(0,12mm)$);
+\begin{scope}[on background layer]
+  \node[draw=axis, fill=tint, rounded corners=3pt, line width=0.6pt, fit=(llm)(guard)(env)(tools)(looptop), inner sep=7pt] (loop) {};
+\end{scope}
+\node[anchor=north east, font=\sffamily\small\bfseries, text=ink] at ($(loop.north east)+(-3mm,-2mm)$) {Agent loop, repeated until the LLM stops};
+% output
+\node[box, anchor=north, text width=5.2cm] (out) at ($(env.south |- loop.south)+(0,-9mm)$) {\textbf{result/submission.jsonl}\\every logged call, in order, and state\_hash};
+% arrows
+\draw[arr] (audio) -- (asr);
+\draw[arr] (ctx.south) -- (ctx.south |- pb.north);
+\draw[arr] (cat.south) -- (cat.south |- pb.north);
+\draw[arr] (asr.east |- pb.west) -- (pb.west);
+\coordinate (py) at ($(asr.south)+(0,-4mm)$);
+\coordinate (px) at ($(pb.south west)+(8mm,0)$);
+\draw[arr] (px) -- (px |- py) -| node[lbl, right, pos=0.8] {prompt, at most 16K tokens} ($(llm.north west)+(12mm,0)$);
+\draw[arr] (env.north) -- ++(0,5mm) -| node[lbl, above, pos=0.3] {tool result} ($(llm.north east)+(-12mm,0)$);
+\draw[arr] ($(llm.east)+(0,3mm)$) -- node[lbl, above] {call} ($(guard.west)+(0,3mm)$);
+\draw[arr] ($(guard.west)+(0,-3mm)$) -- node[lbl, below] {hint} ($(llm.east)+(0,-3mm)$);
+\draw[arr] (guard.east) -- node[lbl, above] {ok} (env.west);
+\draw[{Stealth[length=2mm,width=1.6mm]}-{Stealth[length=2mm,width=1.6mm]}, draw=axis, line width=0.6pt] (llm.south) -- node[lbl, right] {local call} (tools.north);
+\draw[arr] (env.south) -- (out.north) node[lbl, right, pos=0.55] {call log};
+\end{tikzpicture}

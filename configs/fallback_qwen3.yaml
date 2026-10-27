@@ -1,0 +1,19 @@
+# Fallback LLM if Qwen3.5 (hybrid Gated DeltaNet) is not supported by the serving or training stack:
+# Qwen3-4B-Instruct-2507 (non-thinking only, standard attention). Same recogniser as System A.
+name: fallback_qwen3
+asr:
+  kind: qwen3_asr
+  args: {model: Qwen/Qwen3-ASR-0.6B-hf, language: Vietnamese, num_beams: 4}
+  nbest: 3
+llm:
+  kind: vllm
+  args:
+    model: Qwen/Qwen3-4B-Instruct-2507
+    language_model_only: false
+    max_model_len: 16384
+    gpu_memory_utilization: 0.80
+    max_tokens: 512
+    chat_template_kwargs: {}
+prompt: {nbest: 3, internal_tools: true, tool_role: tool, max_prompt_tokens: 12000}
+grammar: {enabled: true}
+runtime: {seed: 2026, sample_seconds: 60, log_dir: result/logs}

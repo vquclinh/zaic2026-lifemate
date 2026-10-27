@@ -1,0 +1,18 @@
+# Organiser data must never be committed or shared outside the team.
+data/
+train/
+public_test/
+private_test/
+*_environment/
+*.wav
+# Generated
+result/
+models/
+*.jsonl
+!eval/**/*.jsonl
+__pycache__/
+*.pyc
+.pytest_cache/
+.ipynb_checkpoints/
+*.egg-info/
+.venv/

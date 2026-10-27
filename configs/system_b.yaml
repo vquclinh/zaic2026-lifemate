@@ -1,0 +1,31 @@
+# System B (second line): PhoWhisper-large + Spark-X2.6-4B.
+# Spark-X2.6-4B model card (checked 27 Oct 2026): trust_remote_code, the repo's chat_template.jinja passed explicitly,
+# vLLM only with the "Spark-plugin" package (github.com/XHToken/Spark-plugin), transformers==4.57.1 for plain
+# transformers use, thinking switched off with chat_template_kwargs {enable_thinking: false}. It therefore needs its
+# own environment (notebook 02, section B). Languages listed on the card: English and Chinese only, so its
+# Vietnamese ability is measured before any training is spent on it.
+name: system_b
+asr:
+  kind: phowhisper
+  args:
+    model: vinai/PhoWhisper-large
+    num_beams: 5
+    use_prompt: false
+  nbest: 3
+  bias_terms: 0
+llm:
+  kind: vllm
+  args:
+    model: XHToken/Spark-X2.6-4B
+    language_model_only: false
+    trust_remote_code: true
+    chat_template: null       # set to <model folder>/chat_template.jinja after download
+    max_model_len: 16384
+    gpu_memory_utilization: 0.70
+    max_tokens: 512
+    chat_template_kwargs: {enable_thinking: false}
+prompt: {nbest: 3, internal_tools: true, tool_role: tool, max_prompt_tokens: 12000}
+grammar: {enabled: true, thought: 0, id_constraint: false, ask_max_params: 1}
+guard: {enabled: true, max_env_calls: 8}
+agent: {max_steps: 16, max_invalid: 2, max_internal: 4, max_rejected: 3}
+runtime: {seed: 2026, sample_seconds: 60, log_dir: result/logs}

@@ -22,7 +22,7 @@ We build **two complete configurations** in parallel and choose between them wit
 
 | Configuration | ASR | LLM | Total parameters |
 |----------------|----------------------|------------------------------------|--------------------------|
-| System A | Qwen3-ASR-0.6B | Qwen3.5-4B (language model only) | about 4.6 to 4.9B |
+| System A | Qwen3-ASR-0.6B | Qwen3.5-4B (language model only) | about 4.7 to 5.0B |
 | System B | PhoWhisper-large | Spark-X2.6-4B | about 5.65B |
 
 The two configurations share the same code, the same data engine and the same training recipes. Only the model checkpoints differ.
@@ -311,11 +311,11 @@ Read from top to bottom: audio becomes text, text and schemas become a prompt, a
 
 | | System A | System B |
 |--------------|-------------------------------------------|-------------------------------------------|
-| ASR | Qwen3-ASR-0.6B (Apache-2.0, Jan 2026), about 0.8B including the audio encoder | PhoWhisper-large (BSD-3), 1.55B |
+| ASR | Qwen3-ASR-0.6B (Apache-2.0, Jan 2026), about 0.9B including the audio encoder (Hugging Face metadata) | PhoWhisper-large (BSD-3), 1.55B |
 | LLM | Qwen3.5-4B (Apache-2.0, Feb 2026), language model only, about 4B | Spark-X2.6-4B (Apache-2.0, released 19 Oct 2026), about 4.1B |
-| Total | about 4.6 to 4.9B | about 5.65B |
+| Total | about 4.7 to 5.0B | about 5.65B |
 | Strengths | strongest multilingual base, long context, good agentic scores (TAU2 79.9), context biasing in the ASR | Vietnamese-specialised ASR; LLM with very high self-reported BFCL-v4 (71.8) |
-| Open risks | the published checkpoint may include a vision encoder (we load and count only the language model); hybrid Gated DeltaNet architecture needs engine and training-framework support | Vietnamese ability of Spark-X2.6 is unknown; 0.35B margin under the 6B limit |
+| Open risks | the published checkpoint may include a vision encoder (we load and count only the language model); hybrid Gated DeltaNet architecture needs engine and training-framework support | Vietnamese ability of Spark-X2.6 is unknown (its card lists English and Chinese only); it needs trust_remote_code and a separate vLLM plugin, and its card pins transformers 4.57.1, so it runs in its own environment; 0.35B margin under the 6B limit |
 
 Fallback LLM for either system: Qwen3-4B-Instruct-2507 (about 4.0B).
 
@@ -373,7 +373,7 @@ The ASR model transcribes **every** user turn: the final request and every user 
 
 | Model | Size | Licence | Notes |
 |--------------------|--------------|------------|------------------------------------------------------|
-| Qwen3-ASR-0.6B | about 0.8B (Qwen3-0.6B decoder and a 180M audio encoder) | Apache-2.0 | LLM-based ASR, Vietnamese supported (FLEURS-vi WER 8.52 before fine-tuning; 5.55 for the 1.7B model), context string in the system prompt for biasing, vLLM support |
+| Qwen3-ASR-0.6B | about 0.9B (Hugging Face metadata; Qwen3-0.6B decoder plus the audio encoder) | Apache-2.0 | LLM-based ASR, Vietnamese supported (FLEURS-vi WER 8.52 before fine-tuning; 5.55 for the 1.7B model), context string in the system prompt for biasing, vLLM support |
 | PhoWhisper-large | 1.55B | BSD-3 | Whisper-large fine-tuned on 844 h of multi-accent Vietnamese; prompt conditioning |
 | PhoWhisper-medium | 769M | BSD-3 | lighter reference point |
 

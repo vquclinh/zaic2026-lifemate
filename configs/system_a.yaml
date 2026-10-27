@@ -1,0 +1,27 @@
+# System A (primary): Qwen3-ASR-0.6B + Qwen3.5-4B (language model only).
+# Parameter budget: about 0.9B (ASR, HF metadata) + about 4B (LLM without the vision encoder), checked by
+# scripts/param_count.py. Model paths are replaced with local folders inside the Docker image (--set llm.args.model=...).
+name: system_a
+asr:
+  kind: qwen3_asr
+  args:
+    model: Qwen/Qwen3-ASR-0.6B-hf
+    language: Vietnamese      # null = automatic language identification (compared in notebook 01)
+    num_beams: 4
+  nbest: 3
+  bias_terms: 0               # 0 / 10 / 30 is an ablation (proposal, Section 6)
+llm:
+  kind: vllm
+  args:
+    model: Qwen/Qwen3.5-4B
+    language_model_only: true
+    max_model_len: 16384
+    gpu_memory_utilization: 0.80
+    max_tokens: 512
+    chat_template_kwargs: {enable_thinking: false}
+    votes: 1
+prompt: {nbest: 3, internal_tools: true, tool_role: tool, max_prompt_tokens: 12000}
+grammar: {enabled: true, thought: 0, id_constraint: false, ask_max_params: 1}
+guard: {enabled: true, max_env_calls: 8}
+agent: {max_steps: 16, max_invalid: 2, max_internal: 4, max_rejected: 3}
+runtime: {seed: 2026, sample_seconds: 60, log_dir: result/logs}
