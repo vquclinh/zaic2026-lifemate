@@ -40,6 +40,27 @@ def duration(path: str | Path) -> float:
         return w.getnframes() / w.getframerate()
 
 
+def cudnn_check(torch) -> bool:
+    """Probes the Whisper front-end convolution (forward and backward, float32, bfloat16 and float16, real shapes); if
+    cuDNN fails with the Colab library mismatch, turns cuDNN off for this process. Used before training."""
+    if not torch.cuda.is_available() or not torch.backends.cudnn.enabled:
+        return False
+    try:
+        for dtype in (torch.float32, torch.bfloat16, torch.float16):
+            x = torch.randn(2, 80, 3000, device="cuda", dtype=dtype, requires_grad=True)
+            w = torch.randn(1280, 80, 3, device="cuda", dtype=dtype, requires_grad=True)
+            torch.nn.functional.conv1d(x, w, padding=1).float().sum().backward()
+        torch.cuda.synchronize()
+        return True
+    except RuntimeError as err:
+        if "CUDNN" not in str(err).upper():
+            raise
+        logging.getLogger("lifemate").warning("cuDNN failed (%s); running without cuDNN",
+                                              str(err).splitlines()[0][:160])
+        torch.backends.cudnn.enabled = False
+        return False
+
+
 def cudnn_safe(torch, fn):
     """Runs fn(); if cuDNN fails to load its kernels (Colab mixes the system cuDNN with the one torch ships:
     CUDNN_STATUS_SUBLIBRARY_VERSION_MISMATCH), turns cuDNN off for this process and runs fn() again. Only the

@@ -34,7 +34,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from lifemate.asr.audio import FRAME, load_audio, voiced_frames  # noqa: E402
+from lifemate.asr.audio import FRAME, cudnn_check, load_audio, voiced_frames  # noqa: E402
 from lifemate.asr.biasing import bias_text  # noqa: E402
 from lifemate.io.dataset import Split, user_turns  # noqa: E402
 
@@ -208,6 +208,8 @@ def main() -> None:
     print(f"{len(ids)} samples, {len(data)} turns, noise bank {len(bank)} segments", flush=True)
 
     device = torch.device(args.device)
+    if device.type == "cuda":
+        print("cuDNN", "on" if cudnn_check(torch) else "off (library mismatch on this machine)", flush=True)
     model = AutoModelForSpeechSeq2Seq.from_pretrained(args.model, dtype=torch.float32).to(device)
     model.config.apply_spec_augment = True
     model.config.mask_time_prob = 0.05
@@ -235,11 +237,21 @@ def main() -> None:
                                              collate_fn=lambda b: collate(b, pad_id), generator=loader_gen,
                                              drop_last=True, persistent_workers=False)
         for i, (features, dec, lab, mask) in enumerate(loader):
-            with torch.autocast(device.type, dtype=torch.bfloat16):
-                out = model(input_features=features.to(device), decoder_input_ids=dec.to(device),
-                            decoder_attention_mask=mask.to(device), labels=lab.to(device))
-            (out.loss / args.accum).backward()
-            running.append(out.loss.item())
+            def forward_backward():
+                with torch.autocast(device.type, dtype=torch.bfloat16):
+                    out = model(input_features=features.to(device), decoder_input_ids=dec.to(device),
+                                decoder_attention_mask=mask.to(device), labels=lab.to(device))
+                (out.loss / args.accum).backward()
+                return out.loss.item()
+            try:
+                running.append(forward_backward())
+            except RuntimeError as err:  # cuDNN mismatch that the probe missed: drop the partial gradients, retry
+                if "CUDNN" not in str(err).upper() or not torch.backends.cudnn.enabled:
+                    raise
+                print("cuDNN failed during training; continuing without cuDNN", flush=True)
+                torch.backends.cudnn.enabled = False
+                optim.zero_grad(set_to_none=True)
+                running.append(forward_backward())
             if (i + 1) % args.accum:
                 continue
             torch.nn.utils.clip_grad_norm_(params, 1.0)
