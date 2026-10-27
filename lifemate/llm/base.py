@@ -6,13 +6,24 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from dataclasses import dataclass
 from typing import Protocol
 
 from ..agent.actions import canonical_call, parse_action
 
 
+@dataclass
+class Candidate:
+    """One decoded output. `logprob` is the mean token log-probability (0.0 when the backend does not report it);
+    the first candidate of a list is always the greedy one."""
+    text: str
+    logprob: float = 0.0
+
+
 class LLMBackend(Protocol):
     def step(self, messages: list[dict], schema: dict | None) -> str: ...
+
+    def candidates(self, messages: list[dict], schema: dict | None, n: int) -> list[Candidate]: ...
 
     def count_tokens(self, messages: list[dict]) -> int: ...
 
@@ -44,6 +55,19 @@ class OracleLLM:
         self.calls = list(calls)
         self.i = 0
 
+    def candidates(self, messages: list[dict], schema: dict | None, n: int) -> list[Candidate]:
+        if schema is not None and "mode" in (schema.get("properties") or {}):
+            return [Candidate(self.plan())]
+        return [Candidate(self.step(messages, schema))]
+
+    def plan(self) -> str:
+        """The plan that the gold calls imply (plan step of the agent, see agent/plan.py)."""
+        from ..agent.plan import plan_text
+        from ..io.catalog import ASK_TOOL
+        names = [c["name"] for c in self.calls]
+        mode = "none" if not names else ("ask" if names[-1] == ASK_TOOL else "act")
+        return plan_text("", mode, names)
+
     def step(self, messages: list[dict], schema: dict | None) -> str:
         if self.i > 0 and messages and '"not_executed": true' in (messages[-1].get("content") or ""):
             self.i -= 1
@@ -60,13 +84,17 @@ class OracleLLM:
 class ScriptedLLM(OracleLLM):
     """Returns the given raw texts one by one (tests of invalid outputs and guard feedback)."""
 
-    def __init__(self, texts: list[str]):
+    def __init__(self, texts: list):
         super().__init__([])
         self.texts = list(texts)
 
-    def step(self, messages: list[dict], schema: dict | None) -> str:
+    def candidates(self, messages: list[dict], schema: dict | None, n: int) -> list[Candidate]:
+        """An entry of `texts` may be a list: the candidates of one step, greedy first."""
         if self.i >= len(self.texts):
-            return json.dumps({"name": "stop", "arguments": {}})
-        text = self.texts[self.i]
+            return [Candidate(json.dumps({"name": "stop", "arguments": {}}))]
+        entry = self.texts[self.i]
         self.i += 1
-        return text
+        return [Candidate(t) for t in entry] if isinstance(entry, list) else [Candidate(entry)]
+
+    def step(self, messages: list[dict], schema: dict | None) -> str:
+        return self.candidates(messages, schema, 1)[0].text

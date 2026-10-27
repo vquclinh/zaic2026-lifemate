@@ -1,7 +1,9 @@
 """The agent loop of one sample: decode one action, check it, run it, feed the result back, until stop.
 
 The loop knows nothing about the model or the speech recogniser. `decode(messages)` returns the raw text of the next
-action (the LLM backend applies the grammar and any voting), `env` is the sample's single ToolEnv session.
+action, or a list of candidates (greedy first) from which agent/select.py picks one; the backend applies the grammar.
+`plan(messages)`, when given, returns the candidates of the plan step (agent/plan.py), decoded once before the first
+action. `env` is the sample's single ToolEnv session.
 """
 from __future__ import annotations
 
@@ -11,9 +13,12 @@ from typing import Callable
 
 from ..guard.checks import Guard, annotate_result
 from ..io.catalog import ASK_TOOL, Catalog
+from ..llm.base import Candidate
 from ..prompt.builder import Conversation, action_text
 from .actions import STOP, parse_action
 from .internal_tools import run_internal
+from .plan import choose_plan, plan_text
+from .select import SelectConfig, select
 
 
 @dataclass
@@ -23,35 +28,64 @@ class AgentConfig:
     max_internal: int = 4  # local.calc / local.time calls
     max_rejected: int = 3  # guard rejections tolerated before the turn is ended
     stop_after_ask: bool = True  # sys.ask_missing_info is always the last call
+    filter_candidates: bool = True  # drop candidates that fail a hard guard check before voting
+    tie_break: str = "greedy"  # greedy | logprob, between equally voted candidates
+    plan_stop_on_none: bool = False  # a plan with mode "none" ends the sample without any call
 
 
 @dataclass
 class AgentTrace:
     steps: list[dict] = field(default_factory=list)
     calls: list[dict] = field(default_factory=list)  # calls sent to env.call, in order
+    plan: dict | None = None
     stop_reason: str = ""
     seconds: float = 0.0
 
     def to_dict(self) -> dict:
-        return {"steps": self.steps, "calls": self.calls, "stop_reason": self.stop_reason,
-                "seconds": round(self.seconds, 3)}
+        out = {"steps": self.steps, "calls": self.calls, "stop_reason": self.stop_reason,
+               "seconds": round(self.seconds, 3)}
+        if self.plan is not None:
+            out["plan"] = self.plan
+        return out
 
 
-def run_agent(conv: Conversation, decode: Callable[[list[dict]], str], env, guard: Guard, catalog: Catalog,
-              now: str, config: AgentConfig | None = None, deadline=None) -> AgentTrace:
+Decoded = str | list[Candidate]
+
+
+def _as_candidates(out: Decoded) -> list[Candidate]:
+    return [Candidate(out)] if isinstance(out, str) else list(out) or [Candidate("")]
+
+
+def run_agent(conv: Conversation, decode: Callable[[list[dict]], Decoded], env, guard: Guard, catalog: Catalog,
+              now: str, config: AgentConfig | None = None, deadline=None,
+              plan: Callable[[list[dict]], Decoded] | None = None) -> AgentTrace:
     config = config or AgentConfig()
     trace = AgentTrace()
     start = time.monotonic()
     n_invalid = n_internal = n_rejected = 0
+    select_config = SelectConfig(filter_guard=config.filter_candidates, tie_break=config.tie_break)
+
+    if plan is not None and not (deadline is not None and deadline.expired()):
+        chosen, raw, info = choose_plan(_as_candidates(plan(conv.messages())), config.tie_break)
+        trace.plan = {"plan": chosen, "raw": raw, **({"vote": info} if info else {})}
+        if chosen is not None:
+            conv.add_action(plan_text(chosen["request"], chosen["mode"], chosen["calls"]))
+            if config.plan_stop_on_none and chosen["mode"] == "none":
+                trace.stop_reason = "plan_none"
+                trace.seconds = time.monotonic() - start
+                return trace
 
     for step in range(config.max_steps):
         if deadline is not None and deadline.expired():
             trace.stop_reason = "deadline"
             break
-        raw = decode(conv.messages())
+        candidate, vote_info = select(_as_candidates(decode(conv.messages())), guard, select_config)
+        raw = candidate.text
         action = parse_action(raw)
         record = {"step": step, "raw": raw, "kind": action.kind, "name": action.name,
                   "arguments": action.arguments}
+        if vote_info:
+            record["vote"] = vote_info
         trace.steps.append(record)
 
         if action.kind == "invalid":

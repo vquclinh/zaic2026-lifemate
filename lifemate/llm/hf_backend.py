@@ -52,6 +52,10 @@ class HFBackend:
             self._cache[key] = self.compiler.compile_json_schema(json.dumps(schema), any_whitespace=False)
         return self._cache[key]
 
+    def candidates(self, messages: list[dict], schema: dict | None, n: int):
+        from .base import Candidate
+        return [Candidate(self.step(messages, schema))]  # greedy only: n is ignored
+
     def step(self, messages: list[dict], schema: dict | None) -> str:
         from xgrammar.contrib.hf import LogitsProcessor
         inputs = self.tokenizer(self.render(messages), return_tensors="pt", add_special_tokens=False)

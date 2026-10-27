@@ -11,9 +11,11 @@ Checks, in order:
   4. schema  env.validate(): required, type, enum, range, format, x-one-of; nothing is executed or recorded
   5. repeat  the same call was already executed in this turn
   6. ref     an x-ref argument holds an ID never seen in the history or in this turn's results
-  7. budget  too many calls in this turn
+  7. ground  an exact-match text argument has words found nowhere in the request, history or results (off by
+             default; guard/grounding.py)
+  8. budget  too many calls in this turn
 
-Checks 5 and 6 are "soft": the model sees the reason, and if it sends exactly the same call again right away, the
+Checks 5 to 7 are "soft": the model sees the reason, and if it sends exactly the same call again right away, the
 call is let through (the model may know better, e.g. an ID the user dictated). The other checks are "hard".
 The calibration script (eval/calibrate_guards.py) replays every gold call through these checks; a hard check must
 never block a gold call.
@@ -25,6 +27,7 @@ from dataclasses import dataclass, field
 from ..agent.actions import canonical_call
 from ..io.catalog import ASK_TOOL, Catalog
 from ..prompt.id_index import IdIndex
+from .grounding import Grounding, grounded_params
 
 EMPTY = (None, "", [], {})
 
@@ -44,6 +47,7 @@ class GuardConfig:
     check_ask: bool = True
     check_repeat: bool = True
     check_ref: bool = True
+    check_grounding: bool = False
     max_env_calls: int = 8
     ask_max_params: int = 1  # every gold ask in train names exactly one parameter (217 of 217)
 
@@ -57,6 +61,7 @@ class Guard:
     config: GuardConfig = field(default_factory=GuardConfig)
     executed: list[str] = field(default_factory=list)  # canonical text of calls executed in this turn
     last_rejected: str | None = None
+    grounding: Grounding | None = None  # needed by the ground check only
     allowed: set[str] = field(init=False)
 
     def __post_init__(self):
@@ -72,10 +77,19 @@ class Guard:
         self.last_rejected = None if verdict.ok else key
         return verdict
 
+    def peek(self, call: dict) -> Verdict:
+        """The verdict check() would give, without changing the guard (used to filter candidate actions)."""
+        if not self.config.enabled:
+            return Verdict(True)
+        key = canonical_call(call)
+        return self._check(call, key, key == self.last_rejected)
+
     def record(self, call: dict, result) -> None:
-        """Register an executed call and its result (new IDs become usable)."""
+        """Register an executed call and its result (new IDs and words become usable)."""
         self.executed.append(canonical_call(call))
         self.ids.add_call(call, result)
+        if self.grounding is not None:
+            self.grounding.add(result)
 
     # -- checks ---------------------------------------------------------------------------------
     def _check(self, call: dict, key: str, insisted: bool) -> Verdict:
@@ -111,6 +125,14 @@ class Guard:
                 hint = f" Known {collection} IDs: {', '.join(known[:12])}." if known else \
                     f" Read {collection.split('.', 1)[0]} first to get the ID."
                 return Verdict(False, "ref", f"{param}={value!r} was never returned by a tool.{hint}", soft=True)
+        if self.config.check_grounding and self.grounding is not None and name != ASK_TOOL:
+            for param in grounded_params(self.catalog, name):
+                missing = self.grounding.missing(args.get(param))
+                if missing:
+                    return Verdict(False, "ground", f"{param}={args[param]!r}: the word(s) {', '.join(missing[:5])} "
+                                                    "appear nowhere in the request, the history or the results. "
+                                                    "Copy the user's exact words or a value from a tool result.",
+                                   soft=True)
         return Verdict(True)
 
     def _check_ask(self, args: dict) -> Verdict:

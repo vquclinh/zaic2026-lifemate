@@ -48,6 +48,7 @@ class GuardSection:
     check_ask: bool = True
     check_repeat: bool = True
     check_ref: bool = True
+    check_grounding: bool = False  # U4c: soft check that exact-match text arguments were heard or read
     max_env_calls: int = 8
 
 
@@ -58,13 +59,28 @@ class AgentSection:
     max_internal: int = 4
     max_rejected: int = 3
     stop_after_ask: bool = True
+    candidates: int = 1  # U1: actions decoded per step (greedy + seeded samples), then voted
+    filter_candidates: bool = True  # drop candidates that fail a hard guard check before the vote
+    tie_break: str = "greedy"  # greedy | logprob
+
+
+@dataclass
+class PlanSection:
+    """U2 + U5: one plan step before the first action (agent/plan.py)."""
+    enabled: bool = False
+    request_chars: int = 300
+    max_calls: int = 6
+    candidates: int = 1
+    stop_on_none: bool = False
 
 
 @dataclass
 class RuntimeSection:
     seed: int = 2026
     batch_invariant: bool = False
-    sample_seconds: float = 60.0  # per-sample deadline for the agent loop
+    # Per-sample deadline of the agent loop. The limit is 30 s per sample on the A30 including speech recognition,
+    # and a sample over the limit scores 0, so the loop stops early and keeps what it has done.
+    sample_seconds: float = 24.0
     total_seconds: float | None = None  # whole-run budget; later samples get an empty answer if it runs out
     log_dir: str | None = "result/logs"
 
@@ -78,6 +94,7 @@ class SystemConfig:
     grammar: GrammarSection = field(default_factory=GrammarSection)
     guard: GuardSection = field(default_factory=GuardSection)
     agent: AgentSection = field(default_factory=AgentSection)
+    plan: PlanSection = field(default_factory=PlanSection)
     runtime: RuntimeSection = field(default_factory=RuntimeSection)
 
 

@@ -16,10 +16,12 @@ import traceback
 from pathlib import Path
 
 from ..agent.loop import AgentConfig, run_agent
+from ..agent.plan import plan_schema
 from ..asr import GoldASR, Transcripts, build_asr, transcribe_sample
 from ..asr.biasing import bias_text
 from ..config import SystemConfig
 from ..guard import Guard, GuardConfig
+from ..guard.grounding import Grounding
 from ..io.catalog import Catalog
 from ..io.dataset import Split, read_jsonl, write_jsonl
 from ..io.zaic import load_zaic_tools
@@ -98,7 +100,8 @@ class Agent:
         self.llm = llm
         self.builder = PromptBuilder(self.catalog, PromptConfig(nbest=config.prompt.nbest,
                                                                 internal_tools=config.prompt.internal_tools,
-                                                                tool_role=config.prompt.tool_role))
+                                                                tool_role=config.prompt.tool_role,
+                                                                plan=config.plan.enabled))
         self._schema_cache: dict[str, dict] = {}
 
     def _schema(self, installed_apps: dict, ids: IdIndex) -> dict | None:
@@ -129,17 +132,29 @@ class Agent:
             record["trim"] = {"short_apps": sorted(trim.short_apps), "shrink_before": trim.shrink_before,
                               "drop_text_before": trim.drop_text_before, "nbest": trim.nbest}
             g = self.config.guard
+            grounding = None
+            if g.check_grounding:  # the words the model was shown: the N-best it saw, history, profile
+                shown = transcripts.final_nbest[: trim.nbest or self.config.prompt.nbest]
+                grounding = Grounding.from_sample(sample, transcripts.history, shown)
             guard = Guard(self.catalog, installed, env.validate, IdIndex.from_history(sample.get("history") or []),
                           GuardConfig(enabled=g.enabled, check_keys=g.check_keys, check_ask=g.check_ask,
                                       check_repeat=g.check_repeat, check_ref=g.check_ref,
-                                      max_env_calls=g.max_env_calls,
-                                      ask_max_params=self.config.grammar.ask_max_params))
-            a = self.config.agent
-            trace = run_agent(conv, lambda messages: llm.step(messages, self._schema(installed, guard.ids)), env,
-                              guard, self.catalog, sample["context"]["current_time"],
+                                      check_grounding=g.check_grounding, max_env_calls=g.max_env_calls,
+                                      ask_max_params=self.config.grammar.ask_max_params),
+                          grounding=grounding)
+            a, p = self.config.agent, self.config.plan
+            plan = None
+            if p.enabled:
+                schema = plan_schema(self.catalog, installed, p.request_chars, p.max_calls)
+                plan = lambda messages: llm.candidates(messages, schema, p.candidates)  # noqa: E731
+            trace = run_agent(conv, lambda messages: llm.candidates(messages, self._schema(installed, guard.ids),
+                                                                    a.candidates),
+                              env, guard, self.catalog, sample["context"]["current_time"],
                               AgentConfig(max_steps=a.max_steps, max_invalid=a.max_invalid,
                                           max_internal=a.max_internal, max_rejected=a.max_rejected,
-                                          stop_after_ask=a.stop_after_ask), deadline)
+                                          stop_after_ask=a.stop_after_ask, filter_candidates=a.filter_candidates,
+                                          tie_break=a.tie_break, plan_stop_on_none=p.stop_on_none),
+                              deadline, plan)
             record["trace"] = trace.to_dict()
         except Exception:  # noqa: BLE001 - keep whatever was executed and move on
             record["error"] = traceback.format_exc()

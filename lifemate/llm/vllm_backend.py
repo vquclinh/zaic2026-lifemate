@@ -9,14 +9,17 @@ Usage facts checked against the vLLM 0.31 sources and the Qwen3.5 model card / c
   empty <think></think> block, and the template renders this turn's earlier assistant messages the same way;
 - Qwen3.5 checkpoints are multimodal; language_model_only=True loads the text model only;
 - tool results use role "tool": the template groups them into a user turn inside <tool_response> tags;
-- VLLM_BATCH_INVARIANT=1 makes results independent of batch composition (set in runtime/determinism.py).
+- VLLM_BATCH_INVARIANT=1 makes results independent of batch composition (set in runtime/determinism.py);
+- SamplingParams(logprobs=0) makes each CompletionOutput carry cumulative_logprob (the log-probability of the sampled
+  tokens, from the raw logits by default) and token_ids; their ratio is the mean token log-probability used as a
+  tie-break between candidates (agent/select.py).
 """
 from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
 
-from .base import vote
+from .base import Candidate, vote
 
 
 @dataclass
@@ -34,7 +37,8 @@ class VLLMConfig:
     chat_template_kwargs: dict = field(default_factory=lambda: {"enable_thinking": False})
     chat_template: str | None = None  # path of a .jinja file, for checkpoints whose tokenizer has none built in
     trust_remote_code: bool = False
-    # decoding: greedy, or majority vote over `votes` samples (the first is greedy)
+    # step(): greedy, or majority vote over `votes` samples (the first is greedy). The agent loop calls candidates()
+    # instead and sets the count itself (agent.candidates in the system config); the sampling settings below apply.
     votes: int = 1
     temperature: float = 0.7
     top_p: float = 0.8
@@ -80,16 +84,26 @@ class VLLMBackend:
     def count_tokens(self, messages: list[dict]) -> int:
         return len(self.tokenizer(self.render(messages), add_special_tokens=False)["input_ids"])
 
-    def step(self, messages: list[dict], schema: dict | None) -> str:
+    def candidates(self, messages: list[dict], schema: dict | None, n: int) -> list[Candidate]:
+        """One greedy output followed by n-1 seeded samples of the same prompt, decoded in one batch (the shared
+        prompt is computed once thanks to prefix caching). Seeds are fixed, so the list is reproducible."""
         prompt = self.render(messages)
-        greedy = _structured(schema, dict(temperature=0.0, max_tokens=self.config.max_tokens, seed=self.config.seed))
-        requests = [greedy]
-        for i in range(1, self.config.votes):
-            requests.append(_structured(schema, dict(temperature=self.config.temperature, top_p=self.config.top_p,
-                                                     top_k=self.config.top_k, max_tokens=self.config.max_tokens,
+        common = dict(max_tokens=self.config.max_tokens, logprobs=0 if n > 1 else None)
+        requests = [_structured(schema, dict(common, temperature=0.0, seed=self.config.seed))]
+        for i in range(1, max(n, 1)):
+            requests.append(_structured(schema, dict(common, temperature=self.config.temperature,
+                                                     top_p=self.config.top_p, top_k=self.config.top_k,
                                                      seed=self.config.seed + i)))
         outputs = self.llm.generate([prompt] * len(requests), requests, use_tqdm=False)
-        texts = [o.outputs[0].text for o in outputs]
+        result = []
+        for o in outputs:
+            out = o.outputs[0]
+            total, length = out.cumulative_logprob, len(out.token_ids or [])
+            result.append(Candidate(out.text, total / length if total is not None and length else 0.0))
+        return result
+
+    def step(self, messages: list[dict], schema: dict | None) -> str:
+        texts = [c.text for c in self.candidates(messages, schema, self.config.votes)]
         return texts[0] if len(texts) == 1 else vote(texts)
 
 

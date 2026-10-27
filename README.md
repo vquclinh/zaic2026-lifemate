@@ -5,7 +5,9 @@ the tool calls a phone assistant must make. Cascade system: speech recognition (
 emits one JSON action per step under a grammar, with a guard layer in front of the organisers' tool runtime.
 
 The full design is in [docs/proposal/system_proposal.pdf](docs/proposal/system_proposal.pdf); facts measured while
-building Phase 1 are in [docs/phase1_findings.md](docs/phase1_findings.md).
+building Phase 1 are in [docs/phase1_findings.md](docs/phase1_findings.md). The upgrades chosen from the literature
+review (best-of-N per step, plan step, grounding check), each a config switch, are listed in
+[docs/architecture_v2.md](docs/architecture_v2.md).
 
 > The organiser data must not be shared outside the team. It is never committed (see `.gitignore`).
 
@@ -17,13 +19,13 @@ building Phase 1 are in [docs/phase1_findings.md](docs/phase1_findings.md).
 | `lifemate/scoring` | exact local metric (bipartite matching, fuzzy F1, state hash), error taxonomy, reports |
 | `lifemate/prompt` | prompt builder shared by inference and training: compact schemas, calendar, history, ID index, token budget |
 | `lifemate/llm` | action grammar (XGrammar JSON schema), vLLM and transformers backends, scripted backends for tests |
-| `lifemate/agent` | action parsing, internal helpers (`local.calc`, `local.time`), the agent loop |
-| `lifemate/guard` | pre-execution checks and their calibration on gold calls |
+| `lifemate/agent` | action parsing, internal helpers (`local.calc`, `local.time`), plan step, candidate selection, the agent loop |
+| `lifemate/guard` | pre-execution checks (including grounding of exact-match text) and their calibration on gold calls |
 | `lifemate/asr` | Qwen3-ASR and PhoWhisper backends, bias text, WER / CER |
 | `lifemate/runtime` | two-phase pipeline (ASR, then agent), CLI, time budgets, determinism |
 | `configs` | `system_a.yaml`, `system_b.yaml`, `fallback_qwen3.yaml`, `oracle.yaml`, `gold_asr.yaml` |
 | `eval` | dev split, evaluation, scoring, ASR benchmark, token statistics, guard calibration |
-| `notebooks` | Colab: 01 ASR benchmark, 02 zero-shot baselines and first public submission |
+| `notebooks` | Colab: 01 ASR benchmark, 02 zero-shot baselines, first public submission and upgrade ladder |
 | `docker` | scoring image skeleton (offline, models baked in) |
 | `scripts` | model download, parameter count from safetensors headers |
 | `tests` | unit tests; data tests run when `LIFEMATE_DATA_ROOT` is set |
@@ -59,7 +61,8 @@ python -m lifemate.runtime.predict --data $LIFEMATE_DATA_ROOT/public_test --conf
 # ASR benchmark, token statistics, guard calibration, parameter count
 python eval/asr_benchmark.py --data $LIFEMATE_DATA_ROOT/train --ids eval/splits/train_dev.txt --out result/asr
 python eval/token_stats.py --data $LIFEMATE_DATA_ROOT/public_test --tokenizer Qwen/Qwen3.5-4B
-python eval/calibrate_guards.py --data $LIFEMATE_DATA_ROOT/train
+python eval/calibrate_guards.py --data $LIFEMATE_DATA_ROOT/train --grounding
+python eval/compare_runs.py result/eval/a_dev result/eval/ablation/* --out result/eval/ablation/summary.md
 python scripts/param_count.py models/Qwen3.5-4B --exclude visual model.visual
 ```
 

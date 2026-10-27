@@ -16,4 +16,4 @@ llm:
     chat_template_kwargs: {}
 prompt: {nbest: 3, internal_tools: true, tool_role: tool, max_prompt_tokens: 12000}
 grammar: {enabled: true}
-runtime: {seed: 2026, sample_seconds: 60, log_dir: result/logs}
+runtime: {seed: 2026, sample_seconds: 24, log_dir: result/logs}

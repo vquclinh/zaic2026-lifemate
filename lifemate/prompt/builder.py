@@ -37,11 +37,20 @@ Rules:
 - When the request is fully handled, stop."""
 
 
+PLAN_RULES = """Before the first action, write a plan as JSON:
+{"request": "<the final request as one clean Vietnamese sentence>", "mode": "act" | "ask" | "none", "calls": ["<app.tool>", ...]}
+- request: fix speech recognition errors using all hypotheses and the history; keep names, numbers and quoted words exactly as the user said them.
+- mode: "act" when the request can be done, "ask" when a required value is missing or ambiguous, "none" when no installed app can do it or nothing is asked.
+- calls: the tools you intend to call, in order; empty when mode is "none".
+Then output the actions one by one."""
+
+
 @dataclass
 class PromptConfig:
     nbest: int = 3
     internal_tools: bool = True
     thought: bool = False
+    plan: bool = False  # explain the plan step (agent/plan.py) in the rules
     rules: str = RULES
     tool_role: str = "tool"  # "tool" or "user", depending on the model's chat template
 
@@ -94,7 +103,7 @@ class PromptBuilder:
         prof_lines = [f"{k}: {v}" for k, v in profile.items() if v not in (None, "")]
         tools = render_tools(self.catalog, ctx.get("installed_apps") or {}, trim.short_apps, self.config.internal_tools)
         parts = [
-            self.config.rules,
+            self.config.rules + ("\n\n" + PLAN_RULES if self.config.plan else ""),
             "# Tools\n" + tools,
             "# Context\n"
             + f"Now: {render_now(ctx['current_time'], ctx.get('timezone'))}\n"

@@ -28,4 +28,4 @@ prompt: {nbest: 3, internal_tools: true, tool_role: tool, max_prompt_tokens: 120
 grammar: {enabled: true, thought: 0, id_constraint: false, ask_max_params: 1}
 guard: {enabled: true, max_env_calls: 8}
 agent: {max_steps: 16, max_invalid: 2, max_internal: 4, max_rejected: 3}
-runtime: {seed: 2026, sample_seconds: 60, log_dir: result/logs}
+runtime: {seed: 2026, sample_seconds: 24, log_dir: result/logs}

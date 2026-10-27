@@ -9,7 +9,9 @@ from ..prompt.id_index import IdIndex
 from .checks import Guard, GuardConfig
 
 
-def calibrate(samples: list[dict], catalog: Catalog, zaic, config: GuardConfig | None = None) -> dict:
+def calibrate(samples: list[dict], catalog: Catalog, zaic, config: GuardConfig | None = None,
+              grounding_of=None) -> dict:
+    """`grounding_of(sample)` gives the Grounding of a sample (needed when config.check_grounding is on)."""
     config = config or GuardConfig()
     fired: Counter = Counter()
     examples: dict[str, list] = {}
@@ -18,7 +20,8 @@ def calibrate(samples: list[dict], catalog: Catalog, zaic, config: GuardConfig |
         gold = (sample.get("label") or {}).get("tool_calls") or []
         env = zaic.tool_env(sample["id"])
         guard = Guard(catalog, sample["context"].get("installed_apps") or {}, env.validate,
-                      IdIndex.from_history(sample.get("history") or []), config)
+                      IdIndex.from_history(sample.get("history") or []), config,
+                      grounding=grounding_of(sample) if grounding_of else None)
         for call in gold:
             n_calls += 1
             verdict = guard.check(call)

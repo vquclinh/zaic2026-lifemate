@@ -1,7 +1,8 @@
 """Replays every gold call of a labelled split through the guard and reports which checks fire.
-A hard check must never fire on a gold call; soft checks may (the model can insist).
+A hard check must never fire on a gold call; soft checks may (the model can insist). With --grounding the ground check
+is on, fed with the reference transcripts (or the final-request N-best of an ASR cache, --asr-cache).
 
-    python eval/calibrate_guards.py --data /content/data/train
+    python eval/calibrate_guards.py --data /content/data/train --grounding
 """
 from __future__ import annotations
 
@@ -12,18 +13,35 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from lifemate.guard import calibrate  # noqa: E402
+from lifemate.asr import GoldASR, transcribe_sample  # noqa: E402
+from lifemate.guard import GuardConfig, calibrate  # noqa: E402
+from lifemate.guard.grounding import Grounding  # noqa: E402
 from lifemate.io.catalog import Catalog  # noqa: E402
-from lifemate.io.dataset import Split  # noqa: E402
+from lifemate.io.dataset import Split, read_jsonl  # noqa: E402
 from lifemate.io.zaic import load_zaic_tools  # noqa: E402
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", required=True)
+    parser.add_argument("--grounding", action="store_true")
+    parser.add_argument("--asr-cache", default=None, help="transcripts.jsonl of a run (default: reference text)")
+    parser.add_argument("--nbest", type=int, default=3)
     args = parser.parse_args()
     split = Split.load(args.data)
-    result = calibrate(split.samples, Catalog.load(split.catalog_path), load_zaic_tools(split.split_dir, split.name))
+    cache = {r["id"]: r for r in read_jsonl(args.asr_cache)} if args.asr_cache else {}
+    samples = [s for s in split.samples if s["id"] in cache] if cache else split.samples
+
+    def grounding_of(sample):
+        if sample["id"] in cache:
+            row = cache[sample["id"]]
+            history = {int(k): v for k, v in row["history"].items()}
+            return Grounding.from_sample(sample, history, row["final_nbest"][: args.nbest])
+        t = transcribe_sample(GoldASR(sample), split, sample, nbest=1)
+        return Grounding.from_sample(sample, t.history, t.final_nbest)
+
+    result = calibrate(samples, Catalog.load(split.catalog_path), load_zaic_tools(split.split_dir, split.name),
+                       GuardConfig(check_grounding=args.grounding), grounding_of if args.grounding else None)
     print(f"{result['samples']} samples, {result['gold_calls']} gold calls, fired: {result['fired']}")
     for tag, examples in result["examples"].items():
         print(f"\n{tag} ({len(examples)})")
