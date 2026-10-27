@@ -28,6 +28,7 @@ from ..agent.actions import canonical_call
 from ..io.catalog import ASK_TOOL, Catalog
 from ..prompt.id_index import IdIndex
 from .grounding import Grounding, grounded_params
+from .snapping import Snapper
 
 EMPTY = (None, "", [], {})
 
@@ -62,6 +63,7 @@ class Guard:
     executed: list[str] = field(default_factory=list)  # canonical text of calls executed in this turn
     last_rejected: str | None = None
     grounding: Grounding | None = None  # needed by the ground check only
+    snapper: Snapper | None = None  # name snapping of chosen calls (agent loop), fed with every result
     allowed: set[str] = field(init=False)
 
     def __post_init__(self):
@@ -90,6 +92,9 @@ class Guard:
         self.ids.add_call(call, result)
         if self.grounding is not None:
             self.grounding.add(result)
+        if self.snapper is not None:
+            self.snapper.add(call.get("arguments") or {})
+            self.snapper.add(result)
 
     # -- checks ---------------------------------------------------------------------------------
     def _check(self, call: dict, key: str, insisted: bool) -> Verdict:

@@ -52,9 +52,12 @@ class HFBackend:
             self._cache[key] = self.compiler.compile_json_schema(json.dumps(schema), any_whitespace=False)
         return self._cache[key]
 
-    def candidates(self, messages: list[dict], schema: dict | None, n: int):
+    def candidates(self, messages: list[dict], schema: dict | None, n: int = 1, start: int = 0,
+                   role: str = "executor"):
         from .base import Candidate
-        return [Candidate(self.step(messages, schema))]  # greedy only: n is ignored
+        if start > 0:
+            return []  # greedy only: n, start and role are ignored
+        return [Candidate(self.step(messages, schema))]
 
     def step(self, messages: list[dict], schema: dict | None) -> str:
         from xgrammar.contrib.hf import LogitsProcessor

@@ -1,7 +1,11 @@
 """The interface between the agent loop and a language model, plus scripted backends for tests.
 
 A backend turns chat messages (and the action schema of the current step) into the raw text of one action.
-Voting, grammar compilation and chat templating are the backend's business; the loop only sees text."""
+Voting, grammar compilation and chat templating are the backend's business; the loop only sees text.
+
+candidates(messages, schema, n, start, role) returns candidates start .. start+n-1 of a fixed, reproducible
+sequence (candidate 0 is greedy), so adaptive voting can ask for more of them later. `role` picks the adapter of a
+backend with LoRA roles (plan, executor, verifier); backends without adapters ignore it."""
 from __future__ import annotations
 
 import json
@@ -23,7 +27,8 @@ class Candidate:
 class LLMBackend(Protocol):
     def step(self, messages: list[dict], schema: dict | None) -> str: ...
 
-    def candidates(self, messages: list[dict], schema: dict | None, n: int) -> list[Candidate]: ...
+    def candidates(self, messages: list[dict], schema: dict | None, n: int, start: int = 0,
+                   role: str = "executor") -> list[Candidate]: ...
 
     def count_tokens(self, messages: list[dict]) -> int: ...
 
@@ -55,7 +60,10 @@ class OracleLLM:
         self.calls = list(calls)
         self.i = 0
 
-    def candidates(self, messages: list[dict], schema: dict | None, n: int) -> list[Candidate]:
+    def candidates(self, messages: list[dict], schema: dict | None, n: int = 1, start: int = 0,
+                   role: str = "executor") -> list[Candidate]:
+        if start > 0:  # deterministic: more samples would all be the same action
+            return []
         if schema is not None and "mode" in (schema.get("properties") or {}):
             return [Candidate(self.plan())]
         return [Candidate(self.step(messages, schema))]
@@ -88,10 +96,12 @@ class ScriptedLLM(OracleLLM):
         super().__init__([])
         self.texts = list(texts)
 
-    def candidates(self, messages: list[dict], schema: dict | None, n: int) -> list[Candidate]:
-        """An entry of `texts` may be a list: the candidates of one step, greedy first."""
+    def candidates(self, messages: list[dict], schema: dict | None, n: int = 1, start: int = 0,
+                   role: str = "executor") -> list[Candidate]:
+        """An entry of `texts` may be a list: the candidates of one step, greedy first. With start > 0 (adaptive
+        voting asks for more), the next entry is read as the extra candidates of the same step."""
         if self.i >= len(self.texts):
-            return [Candidate(json.dumps({"name": "stop", "arguments": {}}))]
+            return [] if start > 0 else [Candidate(json.dumps({"name": "stop", "arguments": {}}))]
         entry = self.texts[self.i]
         self.i += 1
         return [Candidate(t) for t in entry] if isinstance(entry, list) else [Candidate(entry)]

@@ -50,6 +50,8 @@ class GuardSection:
     check_ref: bool = True
     check_grounding: bool = False  # U4c: soft check that exact-match text arguments were heard or read
     max_env_calls: int = 8
+    snap: bool = False  # round 2: replace a near-miss name by the known value it is close to (guard/snapping.py)
+    snap_ratio: float = 0.85
 
 
 @dataclass
@@ -62,6 +64,21 @@ class AgentSection:
     candidates: int = 1  # U1: actions decoded per step (greedy + seeded samples), then voted
     filter_candidates: bool = True  # drop candidates that fail a hard guard check before the vote
     tie_break: str = "greedy"  # greedy | logprob
+    # Round 2, adaptive voting: draw `adaptive_first` candidates, add `adaptive_step` while the vote confidence is
+    # below `adaptive_confidence`, at most `candidates` in all (agent/select.py).
+    adaptive: bool = False
+    adaptive_first: int = 3
+    adaptive_step: int = 2
+    adaptive_confidence: float = 0.9
+
+
+@dataclass
+class VerifierSection:
+    """Round 2: yes/no verifier over the leading actions of a split vote (agent/verifier.py). The verifier is the
+    `verifier` role of llm.args.roles (a LoRA, Phase 3), or the base model when no adapter is set."""
+    enabled: bool = False
+    below: float = 0.9  # called when the vote confidence is below this
+    top: int = 3
 
 
 @dataclass
@@ -95,6 +112,7 @@ class SystemConfig:
     guard: GuardSection = field(default_factory=GuardSection)
     agent: AgentSection = field(default_factory=AgentSection)
     plan: PlanSection = field(default_factory=PlanSection)
+    verifier: VerifierSection = field(default_factory=VerifierSection)
     runtime: RuntimeSection = field(default_factory=RuntimeSection)
 
 

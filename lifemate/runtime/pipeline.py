@@ -17,11 +17,13 @@ from pathlib import Path
 
 from ..agent.loop import AgentConfig, run_agent
 from ..agent.plan import plan_schema
+from ..agent.select import AdaptiveConfig
 from ..asr import GoldASR, Transcripts, build_asr, transcribe_sample
 from ..asr.biasing import bias_text
 from ..config import SystemConfig
 from ..guard import Guard, GuardConfig
 from ..guard.grounding import Grounding
+from ..guard.snapping import Snapper
 from ..io.catalog import Catalog
 from ..io.dataset import Split, read_jsonl, write_jsonl
 from ..io.zaic import load_zaic_tools
@@ -56,6 +58,8 @@ def run_asr(config: SystemConfig, split: Split, samples: list[dict], cache_path:
                 cached[s["id"]] = Transcripts(final_nbest=[""])
             if (i + 1) % 50 == 0:
                 log.info("ASR %d/%d", i + 1, len(todo))
+                if cache_path:  # a crash or a disconnect keeps what is done; the next run resumes from the cache
+                    write_jsonl(cache_path, [{"id": k, **v.to_dict()} for k, v in cached.items()])
         del asr
         _free_gpu()
     if cache_path:
@@ -141,20 +145,27 @@ class Agent:
                                       check_repeat=g.check_repeat, check_ref=g.check_ref,
                                       check_grounding=g.check_grounding, max_env_calls=g.max_env_calls,
                                       ask_max_params=self.config.grammar.ask_max_params),
-                          grounding=grounding)
-            a, p = self.config.agent, self.config.plan
+                          grounding=grounding,
+                          snapper=Snapper.from_sample(sample, g.snap_ratio) if g.snap else None)
+            a, p, v = self.config.agent, self.config.plan, self.config.verifier
             plan = None
             if p.enabled:
                 schema = plan_schema(self.catalog, installed, p.request_chars, p.max_calls)
-                plan = lambda messages: llm.candidates(messages, schema, p.candidates)  # noqa: E731
-            trace = run_agent(conv, lambda messages: llm.candidates(messages, self._schema(installed, guard.ids),
-                                                                    a.candidates),
-                              env, guard, self.catalog, sample["context"]["current_time"],
+                plan = lambda messages: llm.candidates(messages, schema, p.candidates, role="plan")  # noqa: E731
+
+            def decode(messages, n=a.candidates, start=0):
+                return llm.candidates(messages, self._schema(installed, guard.ids), n, start=start, role="executor")
+
+            adaptive = AdaptiveConfig(a.adaptive_first, a.adaptive_step, a.candidates, a.adaptive_confidence) \
+                if a.adaptive else None
+            verify = getattr(llm, "verify", None) if v.enabled else None
+            trace = run_agent(conv, decode, env, guard, self.catalog, sample["context"]["current_time"],
                               AgentConfig(max_steps=a.max_steps, max_invalid=a.max_invalid,
                                           max_internal=a.max_internal, max_rejected=a.max_rejected,
                                           stop_after_ask=a.stop_after_ask, filter_candidates=a.filter_candidates,
-                                          tie_break=a.tie_break, plan_stop_on_none=p.stop_on_none),
-                              deadline, plan)
+                                          tie_break=a.tie_break, plan_stop_on_none=p.stop_on_none,
+                                          adaptive=adaptive, verify_below=v.below, verify_top=v.top),
+                              deadline, plan, verify)
             record["trace"] = trace.to_dict()
         except Exception:  # noqa: BLE001 - keep whatever was executed and move on
             record["error"] = traceback.format_exc()

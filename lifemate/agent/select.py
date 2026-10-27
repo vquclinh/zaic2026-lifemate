@@ -9,9 +9,15 @@ Recipe, following the evidence collected in the review:
 
 Only hard guard failures remove a candidate: a soft rejection (repeat, ref, ground) can still be right, and the loop
 lets the model insist on it.
+
+Adaptive voting (round-2 review; Adaptive-Consistency, Aggarwal et al., EMNLP 2023): candidates are drawn in rounds
+and drawing stops once the leading action is confidently the majority, P(p_first > p_second) under a uniform Beta
+prior. On math the paper cut samples 3.3 times (40 to 13.8) for a 0.1 point loss at threshold 0.95. With threshold
+0.9, three agreeing candidates stop at once (0.9375), and a split vote draws more, up to the maximum.
 """
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 from dataclasses import dataclass
 
@@ -23,6 +29,21 @@ from .actions import STOP, canonical_call, parse_action
 class SelectConfig:
     filter_guard: bool = True
     tie_break: str = "greedy"  # greedy | logprob
+
+
+@dataclass
+class AdaptiveConfig:
+    first: int = 3  # candidates of the first round (greedy first)
+    step: int = 2  # candidates added per further round
+    max: int = 8  # never more candidates than this
+    confidence: float = 0.9  # stop once the leading action is the majority with this probability
+
+
+def majority_confidence(first: int, second: int) -> float:
+    """P(p_first > p_second) for vote counts `first` and `second` under a uniform prior: the Beta(first+1, second+1)
+    stopping rule of Adaptive-Consistency, which equals P(Binomial(first+second+1, 1/2) <= first)."""
+    n = first + second + 1
+    return sum(math.comb(n, k) for k in range(first + 1)) / 2 ** n
 
 
 def action_key(text: str) -> str | None:
@@ -59,7 +80,9 @@ def select(candidates: list[Candidate], guard=None, config: SelectConfig | None 
     members: dict[str, list[int]] = defaultdict(list)
     for i in pool:
         members[keys[i]].append(i)
-    best = max(len(v) for v in members.values())
+    ranked = sorted(members, key=lambda k: (-len(members[k]), members[k][0]))
+    best = len(members[ranked[0]])
+    second = len(members[ranked[1]]) if len(ranked) > 1 else 0
     tied = [k for k, v in members.items() if len(v) == best]
     if len(tied) > 1 and config.tie_break == "logprob":
         def confidence(k):
@@ -69,5 +92,28 @@ def select(candidates: list[Candidate], guard=None, config: SelectConfig | None 
         chosen = min(tied, key=lambda k: members[k][0])  # the key that appears first (greedy when it survived)
     index = members[chosen][0]
     info = {"n": len(candidates), "valid": len(valid), "filtered": filtered, "votes": best, "pool": len(pool),
-            "distinct": len(members), "chosen": index}
+            "distinct": len(members), "chosen": index, "confidence": round(majority_confidence(best, second), 4),
+            "top": [members[k][0] for k in ranked[:4]]}  # one candidate per leading action, most votes first
     return candidates[index], info
+
+
+def adaptive_select(draw, guard=None, config: SelectConfig | None = None, adaptive: AdaptiveConfig | None = None,
+                    key=action_key, deadline=None) -> tuple[list[Candidate], Candidate, dict]:
+    """`draw(n, start)` decodes candidates start .. start+n-1 (candidate 0 is greedy). Returns all candidates drawn,
+    the chosen one and the vote log of the last round."""
+    adaptive = adaptive or AdaptiveConfig()
+    candidates = list(draw(min(adaptive.first, adaptive.max), 0)) or [Candidate("")]
+    rounds = 1
+    while True:
+        chosen, info = select(candidates, guard, config, key)
+        confidence = info.get("confidence", 1.0 if len(candidates) == 1 else 0.0)
+        if confidence >= adaptive.confidence or len(candidates) >= adaptive.max or \
+                (deadline is not None and deadline.expired()):
+            break
+        more = list(draw(min(adaptive.step, adaptive.max - len(candidates)), len(candidates)))
+        if not more:
+            break
+        candidates.extend(more)
+        rounds += 1
+    info = dict(info, rounds=rounds)
+    return candidates, chosen, info

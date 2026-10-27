@@ -10,8 +10,9 @@ from .checks import Guard, GuardConfig
 
 
 def calibrate(samples: list[dict], catalog: Catalog, zaic, config: GuardConfig | None = None,
-              grounding_of=None) -> dict:
-    """`grounding_of(sample)` gives the Grounding of a sample (needed when config.check_grounding is on)."""
+              grounding_of=None, snapper_of=None) -> dict:
+    """`grounding_of(sample)` gives the Grounding of a sample (needed when config.check_grounding is on);
+    `snapper_of(sample)` its Snapper: a gold value that snapping would change is counted as "snap"."""
     config = config or GuardConfig()
     fired: Counter = Counter()
     examples: dict[str, list] = {}
@@ -21,9 +22,15 @@ def calibrate(samples: list[dict], catalog: Catalog, zaic, config: GuardConfig |
         env = zaic.tool_env(sample["id"])
         guard = Guard(catalog, sample["context"].get("installed_apps") or {}, env.validate,
                       IdIndex.from_history(sample.get("history") or []), config,
-                      grounding=grounding_of(sample) if grounding_of else None)
+                      grounding=grounding_of(sample) if grounding_of else None,
+                      snapper=snapper_of(sample) if snapper_of else None)
         for call in gold:
             n_calls += 1
+            if guard.snapper is not None:
+                _, changed = guard.snapper.snap_call(catalog, call)
+                if changed:
+                    fired["snap"] += 1
+                    examples.setdefault("snap", []).append({"id": sample["id"], "call": call, "changed": changed})
             verdict = guard.check(call)
             if not verdict.ok:
                 tag = ("soft:" if verdict.soft else "hard:") + verdict.check

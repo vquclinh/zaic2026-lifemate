@@ -36,3 +36,42 @@ expected to flip from neutral or negative to positive.
 
 Measured so far (CPU, oracle backend): every switch keeps the oracle pipeline at 1.0 on dev; the grounding check
 fires on 6 of about 640 checked gold values in train with reference transcripts.
+
+## Round 2: streams, roles and training (Claude doc "LifeMate super-system review, round 2")
+
+The second review read 22 papers (ICLR, NeurIPS, ICML, EMNLP and the DSTC10 / DSTC11 winners). Its conclusion: the
+large gains come from training a small model on data verified by execution and then RL with an exact reward; at
+inference, compute is spent only where candidates disagree, and an ensemble helps only when its members were trained
+on different data. The inference side is split into four streams:
+
+1. Recognition: ASR N-best, then name snapping (and, after the ASR benchmark, number and time normalisation).
+2. Decision: the plan step is the router; `plan.candidates=3` votes on the mode (act / ask / none).
+3. Execution: per step, each executor adapter proposes candidates, hard guard checks filter them, an adaptive vote
+   picks one, and the verifier breaks split votes.
+4. Safety: guard, one ToolEnv, the 24 s watchdog (unchanged).
+
+Every role (plan, executor ensemble, verifier) is a LoRA adapter on the one base model, so the parameter total stays
+under the cap.
+
+| Upgrade | Switch | Code | Evidence |
+|---|---|---|---|
+| Adaptive voting | `agent.adaptive`, `agent.adaptive_first/step/confidence`, max = `agent.candidates` | `agent/select.py` (`adaptive_select`, `majority_confidence`) | Adaptive-Consistency (EMNLP 2023): 3.3x fewer samples for a 0.1 point loss |
+| Router vote | `plan.enabled`, `plan.candidates=3`, `plan.stop_on_none` | `agent/plan.py` | ToolBeHonest (EMNLP 2024); Learning to Ask (EMNLP 2025) |
+| LoRA roles and executor ensemble | `llm.args.adapters`, `llm.args.roles` | `llm/vllm_backend.py` | OLISIA (DSTC11 rank 1): 5 models on different data 40.2 to 43.5 JGA, on the same data 40.4; alpha-UMi (EMNLP 2024) |
+| Verifier on split votes | `verifier.enabled`, `verifier.below`, `verifier.top` | `agent/verifier.py`, `VLLMBackend.verify` | GenRM (ICLR 2025); ToolRM (arXiv 2509.11963) |
+| Name snapping | `guard.snap`, `guard.snap_ratio` | `guard/snapping.py` | DSTC11 speech-aware DST (rank 3): proper-noun post-processing 26.2 to 34.1 JGA; OLISIA noun correction |
+| Transcript cache of all train | `eval/cache_asr.py` (notebook 01, section 2) | `runtime/pipeline.py` (`run_asr`, resumable) | Apple N-best study; OLISIA: train on what the recogniser hears |
+
+Ensemble order: with k executor adapters, candidates 0 .. k-1 are the greedy outputs of the adapters and later ones
+are seeded samples taking the adapters in turn; `agent.adaptive_first = k` therefore starts with the plain ensemble
+vote. Without adapters every role runs on the base model, so all switches can be measured zero-shot now.
+
+Measured so far (CPU, oracle backend, train): the oracle pipeline with every switch on (round 1 and round 2) stays at
+1.0 on dev. Name snapping at ratio 0.85 changes none of the 3,541 gold calls of train (2 at ratio 0.8, an old e-mail
+and a similar café name; e-mail addresses and links are now never snapped). Snapping can only help values the phone
+has shown: about 80 of 782 free exact-match gold values are spelled out in the history or results.
+
+Training side (GĐ2 and GĐ3, next): SFT data built from the train transcript cache with targets rendered by the same
+code as the grammar, the blueprint-first data engine verified by execution, rejection-sampling fine-tuning, DPO on our
+own errors, GRPO with the competition metric as reward, three executor adapters on different data mixtures, and the
+verifier adapter trained on scored rollouts.

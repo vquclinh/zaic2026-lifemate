@@ -5,9 +5,9 @@ the tool calls a phone assistant must make. Cascade system: speech recognition (
 emits one JSON action per step under a grammar, with a guard layer in front of the organisers' tool runtime.
 
 The full design is in [docs/proposal/system_proposal.pdf](docs/proposal/system_proposal.pdf); facts measured while
-building Phase 1 are in [docs/phase1_findings.md](docs/phase1_findings.md). The upgrades chosen from the literature
-review (best-of-N per step, plan step, grounding check), each a config switch, are listed in
-[docs/architecture_v2.md](docs/architecture_v2.md).
+building Phase 1 are in [docs/phase1_findings.md](docs/phase1_findings.md). The upgrades chosen from the two literature
+reviews (best-of-N per step, plan step, grounding check; adaptive voting, LoRA roles and executor ensemble, verifier,
+name snapping), each a config switch, are listed in [docs/architecture_v2.md](docs/architecture_v2.md).
 
 > The organiser data must not be shared outside the team. It is never committed (see `.gitignore`).
 
@@ -19,12 +19,12 @@ review (best-of-N per step, plan step, grounding check), each a config switch, a
 | `lifemate/scoring` | exact local metric (bipartite matching, fuzzy F1, state hash), error taxonomy, reports |
 | `lifemate/prompt` | prompt builder shared by inference and training: compact schemas, calendar, history, ID index, token budget |
 | `lifemate/llm` | action grammar (XGrammar JSON schema), vLLM and transformers backends, scripted backends for tests |
-| `lifemate/agent` | action parsing, internal helpers (`local.calc`, `local.time`), plan step, candidate selection, the agent loop |
-| `lifemate/guard` | pre-execution checks (including grounding of exact-match text) and their calibration on gold calls |
+| `lifemate/agent` | action parsing, internal helpers (`local.calc`, `local.time`), plan step, candidate selection and adaptive voting, verifier, the agent loop |
+| `lifemate/guard` | pre-execution checks (including grounding of exact-match text), name snapping, and their calibration on gold calls |
 | `lifemate/asr` | Qwen3-ASR and PhoWhisper backends, bias text, WER / CER |
 | `lifemate/runtime` | two-phase pipeline (ASR, then agent), CLI, time budgets, determinism |
 | `configs` | `system_a.yaml`, `system_b.yaml`, `fallback_qwen3.yaml`, `oracle.yaml`, `gold_asr.yaml` |
-| `eval` | dev split, evaluation, scoring, ASR benchmark, token statistics, guard calibration |
+| `eval` | dev split, evaluation, scoring, ASR benchmark, transcript cache of a split, token statistics, guard calibration |
 | `notebooks` | Colab: 01 ASR benchmark, 02 zero-shot baselines, first public submission and upgrade ladder |
 | `docker` | scoring image skeleton (offline, models baked in) |
 | `scripts` | model download, parameter count from safetensors headers |
@@ -61,7 +61,8 @@ python -m lifemate.runtime.predict --data $LIFEMATE_DATA_ROOT/public_test --conf
 # ASR benchmark, token statistics, guard calibration, parameter count
 python eval/asr_benchmark.py --data $LIFEMATE_DATA_ROOT/train --ids eval/splits/train_dev.txt --out result/asr
 python eval/token_stats.py --data $LIFEMATE_DATA_ROOT/public_test --tokenizer Qwen/Qwen3.5-4B
-python eval/calibrate_guards.py --data $LIFEMATE_DATA_ROOT/train --grounding
+python eval/cache_asr.py --data $LIFEMATE_DATA_ROOT/train --config configs/system_a.yaml --out result/asr_cache/train.jsonl
+python eval/calibrate_guards.py --data $LIFEMATE_DATA_ROOT/train --grounding --snap
 python eval/compare_runs.py result/eval/a_dev result/eval/ablation/* --out result/eval/ablation/summary.md
 python scripts/param_count.py models/Qwen3.5-4B --exclude visual model.visual
 ```
@@ -74,7 +75,9 @@ The notebooks mount Google Drive and keep everything in the shared folder `MyDri
 every account): organiser data under `data/`, checkpoints under `models/`, every run under `runs/`. The data and the
 checkpoints are copied to the Colab disk only as a read cache. Drive is slow with thousands of small files, so
 uploading the organiser's original .zip to `data/` makes this copy take minutes instead of up to an hour; a runtime
-that already has the cache skips it.
+that already has the cache skips it. Runs are written to the Colab disk and copied to Drive by `sync()` at the end of
+each cell, so a Drive disconnect during a run loses nothing; the setup cell moves the leftovers of a dropped mount
+aside and mounts again.
 
 ## Runtime rules
 

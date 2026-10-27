@@ -4,6 +4,10 @@ The loop knows nothing about the model or the speech recogniser. `decode(message
 action, or a list of candidates (greedy first) from which agent/select.py picks one; the backend applies the grammar.
 `plan(messages)`, when given, returns the candidates of the plan step (agent/plan.py), decoded once before the first
 action. `env` is the sample's single ToolEnv session.
+
+Round-2 additions, each off by default: adaptive voting (`decode(messages, n, start)` is then called in rounds, see
+agent/select.py), a verifier for split votes (`verify`, agent/verifier.py), and name snapping of the chosen call
+(`guard.snapper`, guard/snapping.py).
 """
 from __future__ import annotations
 
@@ -18,7 +22,8 @@ from ..prompt.builder import Conversation, action_text
 from .actions import STOP, parse_action
 from .internal_tools import run_internal
 from .plan import choose_plan, plan_text
-from .select import SelectConfig, select
+from .select import AdaptiveConfig, SelectConfig, adaptive_select, select
+from .verifier import Verify, rerank
 
 
 @dataclass
@@ -31,6 +36,9 @@ class AgentConfig:
     filter_candidates: bool = True  # drop candidates that fail a hard guard check before voting
     tie_break: str = "greedy"  # greedy | logprob, between equally voted candidates
     plan_stop_on_none: bool = False  # a plan with mode "none" ends the sample without any call
+    adaptive: AdaptiveConfig | None = None  # None: decode(messages) once per step; else draw in rounds
+    verify_below: float = 0.9  # call the verifier when the vote confidence is below this
+    verify_top: int = 3  # leading actions shown to the verifier
 
 
 @dataclass
@@ -56,9 +64,14 @@ def _as_candidates(out: Decoded) -> list[Candidate]:
     return [Candidate(out)] if isinstance(out, str) else list(out) or [Candidate("")]
 
 
-def run_agent(conv: Conversation, decode: Callable[[list[dict]], Decoded], env, guard: Guard, catalog: Catalog,
+def _shown(text: str) -> str:
+    action = parse_action(text)
+    return action_text(action.name, action.arguments, action.thought) if action.kind != "invalid" else text
+
+
+def run_agent(conv: Conversation, decode: Callable[..., Decoded], env, guard: Guard, catalog: Catalog,
               now: str, config: AgentConfig | None = None, deadline=None,
-              plan: Callable[[list[dict]], Decoded] | None = None) -> AgentTrace:
+              plan: Callable[[list[dict]], Decoded] | None = None, verify: Verify | None = None) -> AgentTrace:
     config = config or AgentConfig()
     trace = AgentTrace()
     start = time.monotonic()
@@ -79,7 +92,19 @@ def run_agent(conv: Conversation, decode: Callable[[list[dict]], Decoded], env, 
         if deadline is not None and deadline.expired():
             trace.stop_reason = "deadline"
             break
-        candidate, vote_info = select(_as_candidates(decode(conv.messages())), guard, select_config)
+        messages = conv.messages()
+        if config.adaptive is not None:
+            candidates, candidate, vote_info = adaptive_select(
+                lambda n, start: _as_candidates(decode(messages, n, start)), guard, select_config, config.adaptive,
+                deadline=deadline)
+        else:
+            candidates = _as_candidates(decode(messages))
+            candidate, vote_info = select(candidates, guard, select_config)
+        if verify is not None and vote_info.get("distinct", 1) > 1 and \
+                vote_info.get("confidence", 1.0) < config.verify_below:
+            index, scores = rerank(messages, candidates, vote_info, verify, config.verify_top, _shown)
+            candidate = candidates[index]
+            vote_info = dict(vote_info, verifier=scores, chosen=index)
         raw = candidate.text
         action = parse_action(raw)
         record = {"step": step, "raw": raw, "kind": action.kind, "name": action.name,
@@ -87,6 +112,12 @@ def run_agent(conv: Conversation, decode: Callable[[list[dict]], Decoded], env, 
         if vote_info:
             record["vote"] = vote_info
         trace.steps.append(record)
+        if action.kind == "call" and guard.snapper is not None:
+            snapped, changed = guard.snapper.snap_call(catalog, action.call)
+            if changed:
+                action.arguments = snapped["arguments"]
+                record["arguments"] = action.arguments
+                record["snapped"] = {k: list(v) for k, v in changed.items()}
 
         if action.kind == "invalid":
             n_invalid += 1
