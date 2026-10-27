@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .audio import load_audio
+from .audio import cudnn_safe, load_audio
 from .base import dedupe
 
 
@@ -49,7 +49,7 @@ class Qwen3ASR:
         if nbest > 1:
             kwargs.update(num_beams=max(self.config.num_beams, nbest), num_return_sequences=nbest)
         with self.torch.inference_mode():
-            out = self.model.generate(**inputs, **kwargs)
+            out = cudnn_safe(self.torch, lambda: self.model.generate(**inputs, **kwargs))
         texts = self.processor.decode(out[:, inputs["input_ids"].shape[1]:], return_format="transcription_only")
         if isinstance(texts, str):
             texts = [texts]

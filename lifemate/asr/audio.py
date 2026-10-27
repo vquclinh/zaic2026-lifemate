@@ -2,6 +2,7 @@
 which is what both recognisers expect, so resampling is only a safety net."""
 from __future__ import annotations
 
+import logging
 import wave
 from pathlib import Path
 
@@ -37,3 +38,18 @@ def load_audio(path: str | Path, target_sr: int = TARGET_SR) -> np.ndarray:
 def duration(path: str | Path) -> float:
     with wave.open(str(path), "rb") as w:
         return w.getnframes() / w.getframerate()
+
+
+def cudnn_safe(torch, fn):
+    """Runs fn(); if cuDNN fails to load its kernels (Colab mixes the system cuDNN with the one torch ships:
+    CUDNN_STATUS_SUBLIBRARY_VERSION_MISMATCH), turns cuDNN off for this process and runs fn() again. Only the
+    convolution front-end of the speech encoders uses cuDNN, so the slowdown is small."""
+    try:
+        return fn()
+    except RuntimeError as err:
+        if "CUDNN" not in str(err).upper() or not torch.backends.cudnn.enabled:
+            raise
+        logging.getLogger("lifemate").warning("cuDNN failed (%s); retrying without cuDNN",
+                                              str(err).splitlines()[0][:160])
+        torch.backends.cudnn.enabled = False
+        return fn()

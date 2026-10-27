@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .audio import load_audio
+from .audio import cudnn_safe, load_audio
 from .base import dedupe
 
 
@@ -45,7 +45,7 @@ class PhoWhisper:
         if self.config.use_prompt and context:
             kwargs["prompt_ids"] = self.processor.get_prompt_ids(context, return_tensors="pt").to(self.config.device)
         with self.torch.inference_mode():
-            out = self.model.generate(input_features, **kwargs)
+            out = cudnn_safe(self.torch, lambda: self.model.generate(input_features, **kwargs))
         texts = self.processor.batch_decode(out, skip_special_tokens=True)
         return [dedupe(texts[i * nbest:(i + 1) * nbest], nbest) for i in range(len(audios))]
 
