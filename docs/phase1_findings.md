@@ -132,3 +132,6 @@ inserted pauses; A100.
   field is too slow (p95 23 s, max 30 s). Snapping changed no call.
 - Points are lost mainly on the decision to ask (ask_decision 0.31) and on the tool choice (wrong_tool 0.23), which is
   what fine-tuning (notebook 03) targets. The plan step and the N-best list are to be measured again after SFT.
+
+Public leaderboard (634 samples), same system: 3-best 0.3030, 1-best 0.3296 (dev: 0.2862 and 0.2970). Same direction
+and order of size as dev, with public about 2 to 3 points higher: dev is a usable guide for decisions.

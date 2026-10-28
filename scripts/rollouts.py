@@ -53,17 +53,17 @@ def main() -> None:
         "llm.args.greedy_first=false", f"llm.args.temperature={args.temperature}", "runtime.log_dir=null",
         "agent.candidates=1", "agent.adaptive=false", "verifier.enabled=false", "plan.candidates=1"])
     split = Split.load(args.data)
-    ids = [x.strip() for x in Path(args.ids).read_text().splitlines() if x.strip()]
+    ids = {x.strip() for x in Path(args.ids).read_text().splitlines() if x.strip()}
     dev = {x.strip() for x in (ROOT / "eval/splits/train_dev.txt").read_text().splitlines() if x.strip()}
-    assert not dev & set(ids), "dev ids must not be used for training"
-    samples = split.subset(ids)
+    samples = [s for s in split.samples if s["id"] in ids or s.get("source_id") in ids]  # synthetic: by source
+    assert not [s for s in samples if s["id"] in dev or s.get("source_id") in dev], "dev ids must not be used for training"
     cache = {r["id"]: r for r in read_jsonl(args.cache)} if args.cache else None
     source = "asr" if cache else "reference"
 
     def transcripts(s):
         if cache is None:
             return transcribe_sample(GoldASR(s), split, s, nbest=1)
-        row = cache[s["id"]]
+        row = cache.get(s["id"]) or cache[s["source_id"]]
         return Transcripts(final_nbest=row["final_nbest"] or [""],
                            history={int(k): v for k, v in row["history"].items()})
 

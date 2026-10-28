@@ -19,16 +19,17 @@ name snapping), each a config switch, are listed in [docs/architecture_v2.md](do
 | `lifemate/scoring` | exact local metric (bipartite matching, fuzzy F1, state hash), error taxonomy, reports |
 | `lifemate/prompt` | prompt builder shared by inference and training: compact schemas, calendar, history, ID index, token budget |
 | `lifemate/llm` | action grammar (XGrammar JSON schema), step-by-step chat rendering, vLLM and transformers backends, scripted backends for tests |
+| `lifemate/synth` | synthetic training splits: renamed worlds, augmentations checked by replay, split writer, `zaic_tools` shim |
 | `lifemate/training` | trajectories from gold replays and rollouts, training sequences, batched rollouts, RSFT / DPO / verifier sets |
 | `lifemate/agent` | action parsing, internal helpers (`local.calc`, `local.time`), plan step, candidate selection and adaptive voting, verifier, the agent loop |
 | `lifemate/guard` | pre-execution checks (including grounding of exact-match text), name snapping, and their calibration on gold calls |
 | `lifemate/asr` | Qwen3-ASR and PhoWhisper backends, bias text, WER / CER |
 | `lifemate/runtime` | two-phase pipeline (ASR, then agent), CLI, time budgets, determinism |
 | `configs` | `system_a.yaml`, `system_b.yaml`, `fallback_qwen3.yaml`, `oracle.yaml`, `gold_asr.yaml` |
-| `eval` | dev split, evaluation, scoring, ASR benchmark, transcript cache of a split, token statistics, guard calibration |
+| `eval` | dev split, unseen-app dev split, evaluation, scoring, ASR benchmark, transcript cache of a split, token statistics, guard calibration |
 | `notebooks` | Colab: 01 ASR benchmark and fine-tuning, 02 zero-shot baselines, first public submission and upgrade ladder, 03 LLM training (SFT, rollouts, RSFT, DPO, verifier) |
 | `docker` | scoring image skeleton (offline, models baked in) |
-| `scripts` | model download, parameter count, PhoWhisper fine-tuning, SFT data, LoRA trainer, scored rollouts, preference sets |
+| `scripts` | model download, parameter count, PhoWhisper fine-tuning, synthetic splits, SFT data, LoRA trainer, scored rollouts, preference sets |
 | `tests` | unit tests; data tests run when `LIFEMATE_DATA_ROOT` is set |
 
 ## Setup
@@ -67,6 +68,9 @@ python eval/cache_asr.py --data $LIFEMATE_DATA_ROOT/train --config configs/syste
 python eval/calibrate_guards.py --data $LIFEMATE_DATA_ROOT/train --grounding --snap
 python eval/compare_runs.py result/eval/a_dev result/eval/ablation/* --out result/eval/ablation/summary.md
 python scripts/param_count.py models/Qwen3.5-4B --exclude visual model.visual
+python eval/build_unseen_split.py --data $LIFEMATE_DATA_ROOT/train      # already committed in eval/splits/
+python scripts/make_synth.py --base $LIFEMATE_DATA_ROOT/train --ids eval/splits/train_fit_seen.txt \
+    --holdout eval/splits/holdout_apps.txt --worlds 0-15 --out result/synth
 ```
 
 Any config field can be overridden with `--set key.sub=value` (YAML values, e.g. `runtime.sample_seconds=null`).

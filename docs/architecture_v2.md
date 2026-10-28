@@ -87,6 +87,24 @@ annotations and action texts are those of inference.
 Dev is refused by every training script. LoRA defaults: rank 32, alpha 64, attention and MLP projections
 (`--gdn` adds the linear-attention projections); SFT lr 2e-4, DPO lr 2e-5 and beta 0.1.
 
-Later (GĐ2 from 31 Oct, then GĐ3): the blueprint-first data engine for the unseen apps (verified by execution), three
-executor adapters on different data mixtures for the ensemble vote, and GRPO with the leaderboard metric as reward
-once RSFT and DPO have been measured.
+## Synthetic data (GĐ2)
+
+The private test may hold apps that no training sample uses, so the model must read each tool's schema rather than
+recall names. Synthetic samples are written as ordinary splits (`lifemate/synth/split.py`): every script reads them
+like train, and a small `zaic_tools` shim (`lifemate/synth/shim`) translates the calls back to the base names and runs
+them in the organisers' own runtime, so tool results, rejections and state hashes are theirs. Synthetic data is
+training data only; nothing of it is read at inference.
+
+| Step | Script | Code | What it makes |
+|---|---|---|---|
+| A · renamed worlds | `scripts/make_synth.py` | `synth/world.py`, `synth/augment.py` | one split per world: train_fit samples with apps, tools and parameters renamed (synonyms, word order, snake or camel case; types, enums, descriptions and x- annotations kept), IDs renumbered, unused apps dropped, unrelated apps added (other catalog group, keywords not in the request), and negatives whose apps were uninstalled (gold: no call). Each sample is replayed and kept only if every result equals the source result once IDs are mapped |
+| Unseen-app dev | `eval/build_unseen_split.py` | | 4 train-only apps held out: their 142 train_fit samples are a dev set, all training uses `train_fit_seen.txt`, and the synthetic samples uninstall those apps |
+| B · public-test apps | (next) | | scenarios for the 11 apps of the public test catalog, from the copy of their tool definitions and simulator code (never their states or labels) |
+| C · invented apps | (next) | | new apps written as simulator classes with catalog entries |
+| D · speech noise | (next) | | TTS → ASR, or text noise, for requests that have no recording |
+
+Notebook 03 trains round 1 with and without the synthetic trajectories and scores both on dev, the unseen-app dev
+set and two renamed dev splits (`make_synth.py --eval`, made from dev and never trained on).
+
+Later (GĐ3): three executor adapters on different data mixtures for the ensemble vote, and GRPO with the leaderboard
+metric as reward once RSFT and DPO have been measured.

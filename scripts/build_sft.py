@@ -6,7 +6,9 @@ results and the action texts are those of inference. Transcripts come from the c
 from the reference transcripts as well (one more trajectory per sample). A replay that does not reach the gold
 state is dropped and counted.
 
-The dev ids are refused: dev stays out of every training set.
+The dev ids are refused: dev stays out of every training set, and so does a synthetic sample made from a dev sample
+(its source_id). A synthetic split (scripts/make_synth.py) is read like train; its transcripts are looked up by id,
+then by source_id, so the source split's cache can be passed as --cache.
 
     python scripts/build_sft.py --data /content/data/train --config runs/asr_choice/system_a_asr.yaml \
         --ids eval/splits/train_fit.txt --cache runs/asr_cache/train_system_a_phowhisper_ft_bias10.jsonl \
@@ -40,7 +42,8 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", required=True)
     parser.add_argument("--config", required=True)
-    parser.add_argument("--ids", required=True)
+    parser.add_argument("--ids", default=None,
+                        help="sample ids (all samples when left out); a synthetic sample is also selected by its source_id")
     parser.add_argument("--cache", default=None, help="transcript cache of the split (eval/cache_asr.py)")
     parser.add_argument("--reference", action="store_true", help="also replay on the reference transcripts")
     parser.add_argument("--keep-guard", action="store_true",
@@ -56,18 +59,24 @@ def main() -> None:
         overrides.append("guard.enabled=false")
     config = load_config(args.config, overrides)
     split = Split.load(args.data)
-    ids = read_ids(args.ids)
     dev = set(read_ids(ROOT / "eval/splits/train_dev.txt"))
-    assert not dev & set(ids), "dev ids must not be used for training"
-    samples = split.subset(ids)
+    if args.ids:
+        ids = set(read_ids(args.ids))
+        samples = [s for s in split.samples if s["id"] in ids or s.get("source_id") in ids]
+    else:
+        samples = list(split.samples)
+    leaked = [s["id"] for s in samples if s["id"] in dev or s.get("source_id") in dev]
+    assert not leaked, f"dev samples must not be used for training, e.g. {leaked[:3]}"
     sources = []
     if args.cache:
         cache = {r["id"]: r for r in read_jsonl(args.cache)}
-        missing = [s["id"] for s in samples if s["id"] not in cache]
+
+        def cached(s):
+            return cache.get(s["id"]) or cache.get(s.get("source_id"))
+        missing = [s["id"] for s in samples if cached(s) is None]
         assert not missing, f"{len(missing)} samples are not in the cache, e.g. {missing[:3]}"
-        sources.append(("asr", lambda s: Transcripts(final_nbest=cache[s["id"]]["final_nbest"] or [""],
-                                                     history={int(k): v for k, v in
-                                                              cache[s["id"]]["history"].items()})))
+        sources.append(("asr", lambda s: Transcripts(final_nbest=cached(s)["final_nbest"] or [""],
+                                                     history={int(k): v for k, v in cached(s)["history"].items()})))
     if args.reference or not sources:
         sources.append(("reference", lambda s: transcribe_sample(GoldASR(s), split, s, nbest=1)))
 
