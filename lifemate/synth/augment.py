@@ -58,6 +58,20 @@ KEYWORDS = {
     "learning": ["hoc", "khoa hoc", "tu vung", "bai"], "bike_rental": ["xe dap", "thue xe", "tram"],
     "home_automation": ["tu dong", "hen gio", "quy tac"], "household_chores": ["viec nha", "phan cong", "don dep", "rua bat"],
     "library": ["sach", "thu vien", "muon"], "subscriptions": ["goi", "dang ky", "netflix", "spotify", "huy goi"],
+    # public test apps
+    "stocks": ["co phieu", "chung khoan", "ma", "danh muc"], "translator": ["dich", "tieng", "nghia"],
+    "grocery": ["mua", "di cho", "giao", "sieu thi", "gio"], "recipes": ["nau", "cong thuc", "mon"],
+    "public_transit": ["xe buyt", "metro", "tuyen", "tram", "the xe"], "parking": ["do xe", "gui xe", "bai", "dau xe"],
+    "train_bus_tickets": ["ve", "tau", "xe khach"], "ecommerce": ["mua", "dat", "san", "don", "gio"],
+    "event_tickets": ["ve", "show", "su kien", "concert", "kich"], "habit_tracker": ["thoi quen", "danh dau", "chuoi"],
+    "pantry": ["bep", "con", "tu"],
+    # invented apps (lifemate/synth/invented)
+    "hotel_booking": ["khach san", "phong", "dat phong", "nghi"], "clinic_booking": ["kham", "bac si", "nha si", "phong kham", "benh vien"],
+    "table_booking": ["dat ban", "nha hang", "ban", "quan"], "car_rental": ["thue xe", "tu lai", "xe"],
+    "pet_care": ["cho", "meo", "thu cung", "tam", "be"], "laundry": ["giat", "ui", "giat ui", "do"],
+    "traffic_fines": ["phat nguoi", "phat", "bien so", "nop phat"], "air_quality": ["khong khi", "aqi", "bui min", "o nhiem", "khau trang"],
+    "sports": ["tran", "da", "doi", "bong da", "lich thi dau"], "home_delivery": ["gas", "binh", "nuoc", "giao"],
+    "school_portal": ["diem", "hoc", "co giao", "chu nhiem", "thoi khoa bieu"], "gym_classes": ["lop", "tap", "yoga", "gym", "zumba"],
 }
 
 
@@ -423,7 +437,7 @@ def augment(base: Base, source: dict, world: World, rng: random.Random, recipe: 
     sample["label"] = {"tool_calls": [world.call(c) for c in calls], "tool_results": results,
                        "final_state": {world.app_map.get(a, a): st for a, st in changed.items()}}
     sample["id"] = new_id
-    sample["source_id"] = source["id"]
+    sample["source_id"] = source.get("source_id", source["id"]) if source.get("carrier_id") else source["id"]
     state["_meta"] = dict(state["_meta"], question_id=new_id,
                           aliases=world.aliases(sorted(state["_meta"].get("tools", []))))
     if world.index:

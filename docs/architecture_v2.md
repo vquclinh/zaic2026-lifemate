@@ -99,12 +99,15 @@ training data only; nothing of it is read at inference.
 |---|---|---|---|
 | A · renamed worlds | `scripts/make_synth.py` | `synth/world.py`, `synth/augment.py` | one split per world: train_fit samples with apps, tools and parameters renamed (synonyms, word order, snake or camel case; types, enums, descriptions and x- annotations kept), IDs renumbered, unused apps dropped, unrelated apps added (other catalog group, keywords not in the request), and negatives whose apps were uninstalled (gold: no call). Each sample is replayed and kept only if every result equals the source result once IDs are mapped |
 | Unseen-app dev | `eval/build_unseen_split.py` | | 4 train-only apps held out: their 142 train_fit samples are a dev set, all training uses `train_fit_seen.txt`, and the synthetic samples uninstall those apps |
-| B · public-test apps | (next) | | scenarios for the 11 apps of the public test catalog, from the copy of their tool definitions and simulator code (never their states or labels) |
-| C · invented apps | (next) | | new apps written as simulator classes with catalog entries |
-| D · speech noise | (next) | | TTS → ASR, or text noise, for requests that have no recording |
+| B · public-test apps | `scripts/make_scenarios.py --set public` | `synth/scenarios/__init__.py`, `public_apps.py`, `vi.py`, `common.py`, `synth/runtime.py` | 59 templates for the 11 apps of the public test catalog, run on the copy of their tool definitions and simulator code (never their states or labels). A template generates the app state, writes the request (regional styles, one pronoun per speaker, spoken numbers, times and days) and makes the gold calls in the simulator, so IDs come from real results; the rest of the sample comes from a train_fit carrier. Act, ask and withdrawal labels, and combinations with calendar, reminders, SMS and chat |
+| C · invented apps | `scripts/make_scenarios.py --set invented` | `synth/invented/*.py`, `synth/invented_catalog.py`, `synth/scenarios/invented_apps.py` | 12 apps written as organiser-style simulator classes with catalog entries (hotel, clinic, table and car booking, pets, laundry, traffic fines, air quality, sports, gas and water delivery, school portal, gym classes), 42 templates. Three of them stay out of training: their requests on dev carriers are the new-app set `evalscen_invented` |
+| Renamed scenario worlds | `scripts/make_synth.py --base <scenario split>` | | the step A renaming and augmentations applied to the B and C splits |
+| D · speech noise | `scripts/noisy_cache.py` | `synth/noise.py` | a synthetic N-best for requests without a recording, from an error model learned on the cross-fitted cache of train_fit (chunk confusions, per-word error rates, tone and diacritic errors on rare words, N-best length), calibrated to the real 1-best WER on held-out train_fit. History turns keep the carrier's real transcripts |
 
-Notebook 03 trains round 1 with and without the synthetic trajectories and scores both on dev, the unseen-app dev
-set and two renamed dev splits (`make_synth.py --eval`, made from dev and never trained on).
+Every scenario sample is replayed by the oracle agent and kept only if it reaches the gold state (all kept in the
+local runs). Notebook 03 trains round 1 three ways (real only, plus A, plus A to D) and scores each on dev, the
+unseen-app dev set, two renamed dev splits (`make_synth.py --eval`, made from dev and never trained on) and the
+new-app set; a component stays only if it helps on the new sets without a significant loss on dev.
 
 Later (GĐ3): three executor adapters on different data mixtures for the ensemble vote, and GRPO with the leaderboard
 metric as reward once RSFT and DPO have been measured.

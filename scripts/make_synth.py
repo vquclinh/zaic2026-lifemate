@@ -45,7 +45,7 @@ def parse_range(text: str) -> list[int]:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--base", required=True, help="labelled split folder (train)")
-    parser.add_argument("--ids", required=True, help="source sample ids")
+    parser.add_argument("--ids", default=None, help="source sample ids (all samples of --base when left out)")
     parser.add_argument("--holdout", default=None, help="file of held-out app names (uninstalled everywhere)")
     parser.add_argument("--worlds", default="0-15")
     parser.add_argument("--copies", type=int, default=1, help="copies of each source sample per world")
@@ -59,14 +59,15 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=2026)
     args = parser.parse_args()
 
-    ids = read_ids(args.ids)
+    ids = read_ids(args.ids) if args.ids else None
     dev = set(read_ids(ROOT / "eval/splits/train_dev.txt"))
-    if not args.eval:
-        assert not dev & set(ids), "dev ids must not be used for training data (use --eval for evaluation splits)"
     prefix = args.prefix or ("evalsynth" if args.eval else "synth")
     holdout = set(read_ids(args.holdout)) if args.holdout else set()
     base = Base.load(args.base, ids)
     sources = [s for s in base.samples(ids) if not used_apps(s) & holdout]
+    if not args.eval:
+        leaked = [s["id"] for s in sources if {s["id"], s.get("source_id"), s.get("carrier_id")} & dev]
+        assert not leaked, f"dev samples must not be used for training data (use --eval), e.g. {leaked[:3]}"
     pool = distractor_pool(base, [s["id"] for s in sources], holdout)
     caches = [{r["id"]: {k: v for k, v in r.items() if k != "id"} for r in read_jsonl(p)} for p in args.cache]
     stats = {}

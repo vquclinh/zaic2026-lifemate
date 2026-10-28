@@ -6,6 +6,10 @@ names and run by the base split's own zaic_tools package (lifemate_base.json say
 rejections and state hashes are the organisers' logic. The session records the calls as the agent made them, and
 rejects a base name that the synthetic catalog renamed, as the real runtime would reject an unknown tool.
 
+The base runtime can be extended (lifemate_base.json "extra_apps", "extra_catalogs") with app modules and catalog
+entries from elsewhere: the public test apps (from the copy of their tool definitions and simulator code) or apps
+invented for synthetic data.
+
 Per-sample translation table, in state.json: _meta.aliases = {synthetic tool: [base tool, {synthetic param: base param}]}.
 """
 from __future__ import annotations
@@ -31,13 +35,43 @@ else:
     sys.modules[_ALIAS] = base
     _spec.loader.exec_module(base)
 
+
+def _load_extra_apps(paths) -> None:
+    """Load app modules written for another zaic_tools version (the public test apps) or for synthetic data (invented
+    apps) as modules of the base apps package, so their relative imports (.base, ._shop_match, ..utils) resolve to
+    the base runtime, and register their App classes in the base APPS and TOOLS."""
+    apps_pkg = base.apps
+    for path in sorted(paths, key=lambda p: (not Path(p).name.startswith("_"), Path(p).name)):  # helpers first
+        path = Path(path)
+        name = f"{apps_pkg.__name__}.{path.stem}"
+        if name in sys.modules:
+            continue
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+        for obj in vars(module).values():
+            if isinstance(obj, type) and issubclass(obj, apps_pkg.App) and obj is not apps_pkg.App and obj.name:
+                apps_pkg.APPS[obj.name] = obj
+                for m in dir(obj):
+                    fn = getattr(obj, m)
+                    if not m.startswith("_") and callable(fn) and hasattr(fn, "kind"):
+                        apps_pkg.TOOLS[f"{obj.name}.{m}"] = fn.kind
+
+
+_load_extra_apps(_CONF.get("extra_apps") or [])
 executor = base.executor
+Session = base.Session
 state_hash = base.state_hash
 LIVE_APPS = base.LIVE_APPS
 FREE_TEXT_KEYS = base.FREE_TEXT_KEYS
 ASK = "sys.ask_missing_info"
 _BASE_CATALOG = json.loads((_BASE_DIR / (_CONF.get("base_catalog") or f"{_CONF['base_split']}_tools_catalog.json"))
                            .read_text(encoding="utf-8"))
+for _extra in _CONF.get("extra_catalogs") or []:  # [{"path": catalog file, "apps": [app ids]}]
+    _apps = json.loads(Path(_extra["path"]).read_text(encoding="utf-8"))["apps"]
+    _known = {a["id"] for a in _BASE_CATALOG["apps"]}
+    _BASE_CATALOG["apps"] += [a for a in _apps if a["id"] in set(_extra["apps"]) and a["id"] not in _known]
 
 
 class AliasSession:

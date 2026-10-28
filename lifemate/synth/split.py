@@ -21,9 +21,22 @@ from ..io.dataset import write_jsonl
 SHIM = Path(__file__).resolve().parent / "shim" / "__init__.py"
 
 
+def runtime_conf(base_dir, base_split) -> dict:
+    """lifemate_base.json for a split made from `base_dir`: the organisers' runtime of that split, or the runtime of
+    the synthetic split it is made from."""
+    base_dir = Path(base_dir).resolve()
+    conf_path = base_dir / "zaic_tools" / "lifemate_base.json"
+    if conf_path.is_file():
+        return json.loads(conf_path.read_text(encoding="utf-8"))
+    return {"base_split_dir": str(base_dir), "base_split": base_split}
+
+
 def write_split(out_dir: str | Path, name: str, samples: list[dict], states: dict, catalog: dict,
                 base_dir: str | Path, base_split: str, base_catalog: str | None = None,
-                caches: list[dict] | None = None) -> Path:
+                caches: list[dict] | None = None, extra: dict | None = None) -> Path:
+    """`base_dir` is the labelled split the samples come from. When it is itself a synthetic split, the new split runs
+    on that split's runtime (its lifemate_base.json is carried over). `extra`: {"apps": [module files],
+    "catalogs": [{"path", "apps"}]} added to the runtime (lifemate/synth/shim)."""
     root = Path(out_dir) / name
     if root.exists():
         shutil.rmtree(root)
@@ -41,9 +54,21 @@ def write_split(out_dir: str | Path, name: str, samples: list[dict], states: dic
     pkg = root / "zaic_tools"
     pkg.mkdir()
     shutil.copy(SHIM, pkg / "__init__.py")
-    conf = {"base_split_dir": str(base_dir), "base_split": base_split}
+    conf = runtime_conf(base_dir, base_split)
     if base_catalog:
         conf["base_catalog"] = base_catalog
+    if extra:  # copied into the split, so it does not depend on where they were read from
+        conf.setdefault("extra_apps", [])
+        conf.setdefault("extra_catalogs", [])
+        extra_dir = pkg / "extra"
+        extra_dir.mkdir()
+        for path in extra.get("apps", []):
+            shutil.copy(path, extra_dir / Path(path).name)
+            conf["extra_apps"].append(str((extra_dir / Path(path).name).resolve()))
+        for i, cat in enumerate(extra.get("catalogs", [])):
+            target = extra_dir / f"catalog_{i}.json"
+            shutil.copy(cat["path"], target)
+            conf["extra_catalogs"].append({"path": str(target.resolve()), "apps": list(cat["apps"])})
     (pkg / "lifemate_base.json").write_text(json.dumps(conf, indent=1))
     if caches:
         rows = []

@@ -19,7 +19,7 @@ name snapping), each a config switch, are listed in [docs/architecture_v2.md](do
 | `lifemate/scoring` | exact local metric (bipartite matching, fuzzy F1, state hash), error taxonomy, reports |
 | `lifemate/prompt` | prompt builder shared by inference and training: compact schemas, calendar, history, ID index, token budget |
 | `lifemate/llm` | action grammar (XGrammar JSON schema), step-by-step chat rendering, vLLM and transformers backends, scripted backends for tests |
-| `lifemate/synth` | synthetic training splits: renamed worlds, augmentations checked by replay, split writer, `zaic_tools` shim |
+| `lifemate/synth` | synthetic training splits: renamed worlds, augmentations checked by replay, scenario templates for the public-test apps and 12 invented apps (`invented/`), speech noise model, split writer, `zaic_tools` shim |
 | `lifemate/training` | trajectories from gold replays and rollouts, training sequences, batched rollouts, RSFT / DPO / verifier sets |
 | `lifemate/agent` | action parsing, internal helpers (`local.calc`, `local.time`), plan step, candidate selection and adaptive voting, verifier, the agent loop |
 | `lifemate/guard` | pre-execution checks (including grounding of exact-match text), name snapping, and their calibration on gold calls |
@@ -71,6 +71,14 @@ python scripts/param_count.py models/Qwen3.5-4B --exclude visual model.visual
 python eval/build_unseen_split.py --data $LIFEMATE_DATA_ROOT/train      # already committed in eval/splits/
 python scripts/make_synth.py --base $LIFEMATE_DATA_ROOT/train --ids eval/splits/train_fit_seen.txt \
     --holdout eval/splits/holdout_apps.txt --worlds 0-15 --out result/synth
+python scripts/make_scenarios.py --base $LIFEMATE_DATA_ROOT/train --ids eval/splits/train_fit_seen.txt \
+    --holdout eval/splits/holdout_apps.txt --public-tools $PUBLIC_TOOLS --set public --n 6000 --out result/synth
+python scripts/make_scenarios.py --base $LIFEMATE_DATA_ROOT/train --ids eval/splits/train_fit_seen.txt \
+    --holdout eval/splits/holdout_apps.txt --set invented --exclude-apps clinic_booking school_portal traffic_fines \
+    --n 6000 --out result/synth
+python scripts/noisy_cache.py --cache result/asr_cache/train.jsonl --base $LIFEMATE_DATA_ROOT/train \
+    --ids eval/splits/train_fit_seen.txt --split result/synth/scen_public result/synth/scen_invented \
+    --out result/asr_cache/scen_noisy.jsonl
 ```
 
 Any config field can be overridden with `--set key.sub=value` (YAML values, e.g. `runtime.sample_seconds=null`).

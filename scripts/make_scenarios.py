@@ -1,0 +1,145 @@
+"""Scenario splits (synthetic data, steps B and C): new requests for apps train does not use, on carrier samples from
+train_fit, labelled by gold programs run in the simulator (lifemate/synth/scenarios).
+
+    python scripts/make_scenarios.py --base /content/data/train --ids eval/splits/train_fit_seen.txt \
+        --holdout eval/splits/holdout_apps.txt --public-tools /content/drive/MyDrive/ZAIC-LifeMate/public_tools \
+        --set public --n 6000 --out /content/synth
+
+writes /content/synth/scen_public (a split in the organisers' layout; its runtime is the train runtime plus the public
+apps' simulator code, loaded by the split's zaic_tools shim). `--set invented` uses the invented apps
+(lifemate/synth/invented) instead, `--exclude-apps` keeps some apps for an evaluation set, and `--eval --apps ...`
+writes that set on dev carriers. make_synth.py can then take it as --base to make
+renamed worlds of it. The final requests have no recording: build_sft uses their text (and noisy versions, step D).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import random
+import sys
+from collections import Counter
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from lifemate.synth.augment import Base, distractor_pool, used_apps  # noqa: E402
+from lifemate.synth.invented_catalog import INVENTED_APPS, invented_catalog, invented_modules  # noqa: E402
+from lifemate.synth.runtime import extend_runtime  # noqa: E402
+from lifemate.synth.scenarios import REGISTRY, Ctx, Skip  # noqa: E402
+from lifemate.synth.split import write_split  # noqa: E402
+from lifemate.synth.world import make_world  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+PUBLIC_APPS = ["stocks", "translator", "grocery", "recipes", "public_transit", "parking", "train_bus_tickets",
+               "ecommerce", "event_tickets", "habit_tracker", "pantry"]
+
+
+def read_ids(path) -> list[str]:
+    return [x.strip() for x in Path(path).read_text().splitlines() if x.strip()]
+
+
+def public_extra(public_tools: Path) -> tuple[list[Path], dict, list[dict]]:
+    """Module files, catalog file and catalog entries of the public test apps (from the copy in public_tools)."""
+    apps_dir = public_tools / "zaic_tools" / "apps"
+    modules = [apps_dir / f"{a}.py" for a in PUBLIC_APPS] + sorted(apps_dir.glob("_*.py"))
+    modules = [m for m in modules if m.name != "__init__.py"]
+    catalog_path = next(public_tools.glob("*_tools_catalog.json"))
+    entries = [a for a in json.loads(catalog_path.read_text(encoding="utf-8"))["apps"] if a["id"] in PUBLIC_APPS]
+    return modules, {"path": str(catalog_path.resolve()), "apps": PUBLIC_APPS}, entries
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--base", required=True, help="train split folder (carriers and runtime)")
+    parser.add_argument("--ids", required=True, help="carrier ids (train_fit or train_fit_seen)")
+    parser.add_argument("--holdout", default=None)
+    parser.add_argument("--public-tools", default=None, help="copy of the public test tool definitions and code (--set public/all)")
+    parser.add_argument("--set", default="public", choices=["public", "invented", "all"], help="template set")
+    parser.add_argument("--apps", nargs="*", default=None, help="only the templates of these apps")
+    parser.add_argument("--exclude-apps", nargs="*", default=(), help="leave these apps out (kept for an evaluation set)")
+    parser.add_argument("--eval", action="store_true", help="an evaluation set: carriers may be dev samples")
+    parser.add_argument("--n", type=int, default=6000)
+    parser.add_argument("--withdraw", type=float, default=0.05, help="share of act samples turned into withdrawals")
+    parser.add_argument("--out", required=True)
+    parser.add_argument("--name", default=None)
+    parser.add_argument("--seed", type=int, default=7)
+    args = parser.parse_args()
+
+    from lifemate.synth.scenarios import invented_apps, public_apps  # noqa: F401  (registers the templates)
+    ids = read_ids(args.ids)
+    dev = set(read_ids(ROOT / "eval/splits/train_dev.txt"))
+    assert args.eval or not dev & set(ids), "dev samples must not be carriers of training data"
+    holdout = set(read_ids(args.holdout)) if args.holdout else set()
+    base = Base.load(args.base, ids)
+    name = args.name or f"scen_{args.set}"
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    modules, catalogs, entries, apps = [], [], [], []
+    if args.set in ("public", "all"):
+        if not args.public_tools:
+            parser.error("--public-tools is needed for the public apps")
+        m, cat, e = public_extra(Path(args.public_tools))
+        modules += m
+        catalogs.append(cat)
+        entries += e
+        apps += PUBLIC_APPS
+    if args.set in ("invented", "all"):
+        inv = invented_catalog()
+        path = out / f"{name}_invented_catalog.json"
+        path.write_text(json.dumps(inv, ensure_ascii=False, indent=1), encoding="utf-8")
+        modules += invented_modules()
+        catalogs.append({"path": str(path.resolve()), "apps": INVENTED_APPS})
+        entries += inv["apps"]
+        apps += INVENTED_APPS
+    if args.apps is not None:
+        apps = [a for a in apps if a in args.apps]
+    apps = [a for a in apps if a not in set(args.exclude_apps)]
+    entries = [e for e in entries if e["id"] in apps]
+    extend_runtime(base.module, modules)
+    known = {a["id"] for a in base.catalog["apps"]}
+    base.catalog = dict(base.catalog, apps=base.catalog["apps"] + [e for e in entries if e["id"] not in known])
+    for app in entries:
+        base.app_tools[app["id"]] = [t["name"] for t in app["tools"]]
+        base.groups[app["id"]] = app.get("group", app["id"])
+        base.refs[app["id"]] = {p["x-ref"].split(".")[0] for t in app["tools"]
+                                for p in t.get("parameters", {}).get("properties", {}).values()
+                                if isinstance(p, dict) and "x-ref" in p} - {app["id"]}
+    carriers = [s for s in base.samples(ids) if not used_apps(s) & holdout]
+    pool = distractor_pool(base, [c["id"] for c in carriers], holdout)
+    templates = [t for t in REGISTRY if t.app in apps]
+    assert templates, "no template left"
+    weights = [t.weight for t in templates]
+    rng = random.Random(args.seed)
+    world = make_world(base.catalog, 0)
+    samples, states, skipped, made = [], {}, Counter(), Counter()
+    attempts = 0
+    while len(samples) < args.n and attempts < args.n * 20:
+        attempts += 1
+        t = rng.choices(templates, weights)[0]
+        carrier = rng.choice(carriers)
+        sid = f"{name}_{len(samples):05d}"
+        ctx = Ctx(base, pool, carrier, random.Random(rng.random()), sid, base.app_tools, holdout)
+        try:
+            t.fn(ctx)
+            withdraw = bool(ctx.calls) and t.kind == "act" and rng.random() < args.withdraw
+            sample, state = ctx.build(t.name, withdraw)
+        except Skip as e:
+            skipped[f"{t.name}: {e}"] += 1
+            continue
+        state["_meta"]["aliases"] = world.aliases(state["_meta"].get("tools", []))
+        samples.append(sample)
+        states[sid] = state
+        made[t.name] += 1
+    write_split(args.out, name, samples, states, base.catalog, args.base, base.split.name,
+                extra={"apps": [str(m) for m in modules], "catalogs": catalogs})
+    kinds = Counter("none" if not s["label"]["tool_calls"] else
+                    "ask" if s["label"]["tool_calls"][-1]["name"] == "sys.ask_missing_info" else "act" for s in samples)
+    stats = {"apps": apps, "samples": len(samples), "attempts": attempts, "kinds": dict(kinds), "per_template": dict(made),
+             "skipped": dict(skipped.most_common(30))}
+    (out / f"{name}_stats.json").write_text(json.dumps(stats, indent=1, ensure_ascii=False))
+    print(json.dumps({k: v for k, v in stats.items() if k != "skipped"}, ensure_ascii=False))
+    print("most skipped:", skipped.most_common(8))
+
+
+if __name__ == "__main__":
+    main()
