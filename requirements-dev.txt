@@ -1,2 +1,3 @@
 -r requirements.txt
 pytest
+peft==0.21.2

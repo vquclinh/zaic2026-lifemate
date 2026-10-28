@@ -22,6 +22,13 @@ Roles (round-2 review): `adapters` maps a name to a LoRA folder and `roles` maps
 adapter name (executor: a list, the ensemble). A role without an adapter uses the base model. With k executor
 adapters, candidates 0 .. k-1 are the greedy outputs of each adapter and later candidates are seeded samples taking
 the adapters in turn, so a 3-candidate vote with 3 adapters is the ensemble vote of OLISIA (DSTC11 rank 1).
+
+Rendering (`render`, llm/chat.py): "template" renders the whole conversation with the chat template at every step;
+"incremental" extends the previous prompt with the decoded action and the new tool message and passes token ids, the
+rendering the trainer uses (scripts/train_lora.py), so adapters are served with render: incremental.
+
+Training rollouts (scripts/rollouts.py) use `prepare` / `collect` through a batcher (training/batching.py) and pass
+their own seed, with `greedy_first: false` so that candidate 0 is sampled as well.
 """
 from __future__ import annotations
 
@@ -30,6 +37,7 @@ import math
 from dataclasses import dataclass, field
 
 from .base import Candidate, vote
+from .chat import ChatRenderer
 
 
 @dataclass
@@ -57,6 +65,8 @@ class VLLMConfig:
     adapters: dict = field(default_factory=dict)  # name -> LoRA folder
     roles: dict = field(default_factory=dict)  # plan / verifier -> adapter name; executor -> name or list of names
     max_lora_rank: int = 64
+    render: str = "template"  # template | incremental (llm/chat.py)
+    greedy_first: bool = True  # False: every candidate is sampled (training rollouts)
 
 
 def _structured(schema: dict | None, sampling_kwargs: dict):
@@ -93,16 +103,20 @@ class VLLMBackend:
             self.loras = {name: LoRARequest(name, i + 1, path) for i, (name, path) in enumerate(config.adapters.items())}
         self._yes_no = None
         self.tokenizer = self.llm.get_tokenizer()
-        self.template = open(config.chat_template, encoding="utf-8").read() if config.chat_template else None
+        template = open(config.chat_template, encoding="utf-8").read() if config.chat_template else None
+        self.renderer = ChatRenderer(self.tokenizer, config.chat_template_kwargs, template, config.render)
 
     def render(self, messages: list[dict]) -> str:
-        kwargs = dict(self.config.chat_template_kwargs)
-        if self.template:
-            kwargs["chat_template"] = self.template
-        return self.tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True, **kwargs)
+        return self.renderer.prompt_text(messages)
+
+    def prompt(self, messages: list[dict]):
+        """What generate() is given: the rendered text (template mode) or the token ids (incremental mode)."""
+        if self.renderer.mode == "incremental":
+            return {"prompt_token_ids": self.renderer.prompt_ids(messages)}
+        return self.renderer.text(messages)
 
     def count_tokens(self, messages: list[dict]) -> int:
-        return len(self.tokenizer(self.render(messages), add_special_tokens=False)["input_ids"])
+        return self.renderer.count_tokens(messages)
 
     def _adapters(self, role: str) -> list:
         names = self.config.roles.get(role)
@@ -115,20 +129,30 @@ class VLLMBackend:
         """Candidates start .. start+n-1: the greedy output of each adapter of the role first, then seeded samples,
         decoded in one batch (the shared prompt is computed once thanks to prefix caching). Seeds are fixed, so the
         sequence is reproducible and adaptive voting can extend it."""
-        prompt = self.render(messages)
+        prompts, requests, loras = self.prepare(messages, schema, n, start, role)
+        kwargs = {"lora_request": loras} if self.loras else {}
+        return self.collect(self.llm.generate(prompts, requests, use_tqdm=False, **kwargs))
+
+    def prepare(self, messages: list[dict], schema: dict | None, n: int = 1, start: int = 0,
+                role: str = "executor", seed: int | None = None) -> tuple[list, list, list]:
+        """(prompts, sampling parameters, LoRA requests) of candidates start .. start+n-1."""
+        prompt = self.prompt(messages)
+        seed = self.config.seed if seed is None else seed
         adapters = self._adapters(role)
         common = dict(max_tokens=self.config.max_tokens, logprobs=0 if start + n > 1 else None)
         requests, loras = [], []
         for i in range(start, start + max(n, 1)):
-            if i < len(adapters):
-                requests.append(_structured(schema, dict(common, temperature=0.0, seed=self.config.seed)))
+            if i < len(adapters) and self.config.greedy_first:
+                requests.append(_structured(schema, dict(common, temperature=0.0, seed=seed)))
             else:
                 requests.append(_structured(schema, dict(common, temperature=self.config.temperature,
                                                          top_p=self.config.top_p, top_k=self.config.top_k,
-                                                         seed=self.config.seed + i)))
+                                                         seed=seed + i)))
             loras.append(adapters[i % len(adapters)])
-        kwargs = {"lora_request": loras} if self.loras else {}
-        outputs = self.llm.generate([prompt] * len(requests), requests, use_tqdm=False, **kwargs)
+        return [prompt] * len(requests), requests, loras
+
+    @staticmethod
+    def collect(outputs) -> list[Candidate]:
         result = []
         for o in outputs:
             out = o.outputs[0]
@@ -144,7 +168,7 @@ class VLLMBackend:
                 return {self.tokenizer.encode(w, add_special_tokens=False)[0] for w in words}
             self._yes_no = (first_ids(["yes", "Yes", " yes", " Yes"]), first_ids(["no", "No", " no", " No"]))
         yes, no = self._yes_no
-        prompts = [self.render(m) for m in conversations]
+        prompts = [self.prompt(m) for m in conversations]
         params = SamplingParams(max_tokens=1, temperature=0.0, logprobs=20, seed=self.config.seed)
         kwargs = {"lora_request": [self._adapters(role)[0]] * len(prompts)} if self.loras else {}
         outputs = self.llm.generate(prompts, [params] * len(prompts), use_tqdm=False, **kwargs)

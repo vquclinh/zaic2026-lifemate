@@ -71,7 +71,22 @@ Measured so far (CPU, oracle backend, train): the oracle pipeline with every swi
 and a similar café name; e-mail addresses and links are now never snapped). Snapping can only help values the phone
 has shown: about 80 of 782 free exact-match gold values are spelled out in the history or results.
 
-Training side (GĐ2 and GĐ3, next): SFT data built from the train transcript cache with targets rendered by the same
-code as the grammar, the blueprint-first data engine verified by execution, rejection-sampling fine-tuning, DPO on our
-own errors, GRPO with the competition metric as reward, three executor adapters on different data mixtures, and the
-verifier adapter trained on scored rollouts.
+## Training pipeline (GĐ2)
+
+Notebook 03 runs it on an A100. Every training row is made by running the real agent, so prompts, tool results,
+annotations and action texts are those of inference.
+
+| Step | Script | Code | Notes |
+|---|---|---|---|
+| Step-by-step rendering | `llm.args.render: incremental` | `llm/chat.py` | the prompt of step k+1 extends step k token for token; the Qwen3 template renders earlier actions of a turn without the think block, so with the plain template a trajectory is not one sequence |
+| SFT data from gold | `scripts/build_sft.py` | `training/trajectories.py` | oracle replay of the gold calls on cross-fitted ASR transcripts and on reference transcripts; the plan's request is the reference transcript; replays that miss the gold state are dropped |
+| LoRA trainer (SFT, DPO) | `scripts/train_lora.py` | `training/sequences.py` | loss on action tokens and end-of-turn only, logits only at target positions; DPO reference = starting adapter, optional NLL term (RPO); export renames weights to the checkpoint names vLLM maps |
+| Scored rollouts | `scripts/rollouts.py` | `training/batching.py` | k sampled rollouts per sample, 64 agent loops in threads sharing batched vLLM calls; reward = 1[hash] x F1 |
+| RSFT, DPO pairs, verifier rows | `scripts/build_preferences.py` | `training/preferences.py` | RSFT: perfect rollouts (STaR; ReST-EM); DPO at the first wrong step (Step-DPO), steps compared with the scorer's rules; verifier yes/no rows on the same contexts |
+
+Dev is refused by every training script. LoRA defaults: rank 32, alpha 64, attention and MLP projections
+(`--gdn` adds the linear-attention projections); SFT lr 2e-4, DPO lr 2e-5 and beta 0.1.
+
+Later (GĐ2 from 31 Oct, then GĐ3): the blueprint-first data engine for the unseen apps (verified by execution), three
+executor adapters on different data mixtures for the ensemble vote, and GRPO with the leaderboard metric as reward
+once RSFT and DPO have been measured.

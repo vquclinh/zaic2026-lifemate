@@ -107,6 +107,7 @@ class Agent:
                                                                 tool_role=config.prompt.tool_role,
                                                                 plan=config.plan.enabled))
         self._schema_cache: dict[str, dict] = {}
+        self.keep_messages = False  # training: put the final conversation in the log record (training/trajectories.py)
 
     def _schema(self, installed_apps: dict, ids: IdIndex) -> dict | None:
         g = self.config.grammar
@@ -167,6 +168,8 @@ class Agent:
                                           adaptive=adaptive, verify_below=v.below, verify_top=v.top),
                               deadline, plan, verify)
             record["trace"] = trace.to_dict()
+            if self.keep_messages:
+                record["messages"] = conv.messages()
         except Exception:  # noqa: BLE001 - keep whatever was executed and move on
             record["error"] = traceback.format_exc()
             log.error("agent failed on %s\n%s", sample["id"], record["error"])

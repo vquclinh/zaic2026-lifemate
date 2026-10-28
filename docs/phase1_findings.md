@@ -90,3 +90,45 @@ All numbers come from the organiser release v3.2.0 (train 1,545 samples, public_
   TTS audio join in GĐ2.
 - Transcripts used to train the LLM come from cross-fitting (two models, each trained on one half of train_fit,
   transcribe the other half), so they keep realistic recognition errors.
+
+## PhoWhisper fine-tuned on the train audio (notebook 01, section 2; dev never used for training)
+
+3 epochs, lr 1e-5, effective batch 16, 4,327 turns of train_fit, augmentation with the organisers' own noise and
+inserted pauses; A100.
+
+| variant | WER | CER | final WER | final oracle WER (3-best) | s / turn |
+|---|---|---|---|---|---|
+| phowhisper_large_bias10 (base) | 0.2567 | 0.1726 | 0.2452 | 0.2452 | 1.929 |
+| phowhisper_ft | 0.0890 | 0.0634 | 0.0860 | 0.0697 | 1.285 |
+| phowhisper_ft_bias10 | 0.0819 | 0.0591 | 0.0819 | 0.0660 | 1.280 |
+
+- Final-request WER 24.5% to 8.2%; part of the gain is the transcript style of the references (digits for amounts and
+  times), which is also how gold arguments are written. The N-best fix works: the oracle 3-best is 1.6 points better.
+- After fine-tuning, pauses no longer matter (WER 7.4% to 8.8% across pause lengths); the remaining errors grow with
+  noise (7.0% on clean files, 13.4% with a noise floor above -35 dB).
+- Audio front-end on the base model (section 3): shortening pauses 24.5% to 24.1% final WER; trim + pauses + level
+  24.9%. Not adopted: fine-tuning removes the pause effect and gains far more.
+
+## Zero-shot System A on dev (notebook 02, A100; fine-tuned PhoWhisper bias10 transcripts, Qwen3.5-4B zero-shot)
+
+| run | score | F1 no hash | hash acc | s mean | s p95 | s max |
+|---|---|---|---|---|---|---|
+| reference transcripts, 1-best (3a) | 0.3331 | 0.4459 | 0.5129 | 1.22 | 2.61 | 6.15 |
+| ASR 3-best (3b, base) | 0.2862 | 0.3969 | 0.4526 | 1.10 | 2.46 | 5.93 |
+| ASR 1-best (3c) | 0.2970 | 0.4178 | 0.4655 | 1.26 | 3.50 | 5.91 |
+| + grounding check | 0.2883 | 0.4006 | 0.4569 | 1.11 | 2.46 | 5.93 |
+| + best-of-4 / best-of-8 / best-of-8 logprob | 0.2809 / 0.2782 / 0.2811 | | | 1.76 / 2.12 / 2.13 | | |
+| + adaptive 8 | 0.2745 | 0.3856 | 0.4440 | 3.10 | 9.23 | 15.09 |
+| + adaptive 8 + verifier (base model) | 0.2997 | 0.4131 | 0.4612 | 3.28 | 9.59 | 17.24 |
+| + plan / plan + stop on none / plan vote 3 | 0.2476 / 0.2476 / 0.2401 | 0.3944 | 0.4569 | 1.81 | 3.30 | 6.60 |
+| + thought 64 | 0.2965 | 0.3916 | 0.4828 | 7.88 | 23.28 | 30.33 |
+| + name snapping | 0.2862 | 0.3969 | 0.4526 | 1.10 | 2.48 | 5.96 |
+| best-of-8 + plan + grounding | 0.2442 | 0.3912 | 0.4569 | 3.10 | 6.68 | 13.28 |
+
+- With 232 samples one standard error of the score is about 3 points, so only the plan step's loss (-4 to -5 points,
+  wrong_tool 0.23 to 0.34) is clearly real. Recognition errors cost about 4 points (3a to 3c).
+- Zero-shot, the 1-best transcript beats the 3-best list (+1.1), as the Apple N-best study predicts; voting does not
+  help a model whose errors are systematic; the base model as verifier gains 1.4 points at 3x the time; the thought
+  field is too slow (p95 23 s, max 30 s). Snapping changed no call.
+- Points are lost mainly on the decision to ask (ask_decision 0.31) and on the tool choice (wrong_tool 0.23), which is
+  what fine-tuning (notebook 03) targets. The plan step and the N-best list are to be measured again after SFT.

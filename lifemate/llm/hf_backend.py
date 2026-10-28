@@ -15,6 +15,8 @@ class HFConfig:
     chat_template_kwargs: dict = field(default_factory=lambda: {"enable_thinking": False})
     chat_template: str | None = None
     trust_remote_code: bool = False
+    render: str = "template"  # template | incremental (llm/chat.py)
+    adapter: str | None = None  # a LoRA folder from scripts/train_lora.py, applied with peft
 
 
 class HFBackend:
@@ -29,22 +31,24 @@ class HFBackend:
         self.tokenizer = AutoTokenizer.from_pretrained(config.model, trust_remote_code=remote)
         self.model = AutoModelForCausalLM.from_pretrained(config.model, dtype=getattr(torch, config.dtype),
                                                           device_map=config.device, trust_remote_code=remote)
+        if config.adapter:
+            from peft import PeftModel
+            self.model = PeftModel.from_pretrained(self.model, config.adapter)
         self.model.eval()
         model_config = AutoConfig.from_pretrained(config.model, trust_remote_code=remote)
         text_config = getattr(model_config, "text_config", model_config)
         info = xgr.TokenizerInfo.from_huggingface(self.tokenizer, vocab_size=text_config.vocab_size)
         self.compiler = xgr.GrammarCompiler(info)
         self._cache: dict[str, object] = {}
-        self.template = open(config.chat_template, encoding="utf-8").read() if config.chat_template else None
+        template = open(config.chat_template, encoding="utf-8").read() if config.chat_template else None
+        from .chat import ChatRenderer
+        self.renderer = ChatRenderer(self.tokenizer, config.chat_template_kwargs, template, config.render)
 
     def render(self, messages: list[dict]) -> str:
-        kwargs = dict(self.config.chat_template_kwargs)
-        if self.template:
-            kwargs["chat_template"] = self.template
-        return self.tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True, **kwargs)
+        return self.renderer.prompt_text(messages)
 
     def count_tokens(self, messages: list[dict]) -> int:
-        return len(self.tokenizer(self.render(messages), add_special_tokens=False)["input_ids"])
+        return self.renderer.count_tokens(messages)
 
     def _grammar(self, schema: dict):
         key = json.dumps(schema, sort_keys=True)
@@ -61,8 +65,8 @@ class HFBackend:
 
     def step(self, messages: list[dict], schema: dict | None) -> str:
         from xgrammar.contrib.hf import LogitsProcessor
-        inputs = self.tokenizer(self.render(messages), return_tensors="pt", add_special_tokens=False)
-        inputs = inputs.to(self.model.device)
+        ids = self.torch.tensor([self.renderer.prompt_ids(messages)], device=self.model.device)
+        inputs = {"input_ids": ids, "attention_mask": self.torch.ones_like(ids)}
         processors = [LogitsProcessor(self._grammar(schema))] if schema is not None else None
         with self.torch.inference_mode():
             out = self.model.generate(**inputs, max_new_tokens=self.config.max_tokens, do_sample=False,

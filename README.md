@@ -18,16 +18,17 @@ name snapping), each a config switch, are listed in [docs/architecture_v2.md](do
 | `lifemate/io` | split detection, sample reading, tool catalog, loading the split's own `zaic_tools` |
 | `lifemate/scoring` | exact local metric (bipartite matching, fuzzy F1, state hash), error taxonomy, reports |
 | `lifemate/prompt` | prompt builder shared by inference and training: compact schemas, calendar, history, ID index, token budget |
-| `lifemate/llm` | action grammar (XGrammar JSON schema), vLLM and transformers backends, scripted backends for tests |
+| `lifemate/llm` | action grammar (XGrammar JSON schema), step-by-step chat rendering, vLLM and transformers backends, scripted backends for tests |
+| `lifemate/training` | trajectories from gold replays and rollouts, training sequences, batched rollouts, RSFT / DPO / verifier sets |
 | `lifemate/agent` | action parsing, internal helpers (`local.calc`, `local.time`), plan step, candidate selection and adaptive voting, verifier, the agent loop |
 | `lifemate/guard` | pre-execution checks (including grounding of exact-match text), name snapping, and their calibration on gold calls |
 | `lifemate/asr` | Qwen3-ASR and PhoWhisper backends, bias text, WER / CER |
 | `lifemate/runtime` | two-phase pipeline (ASR, then agent), CLI, time budgets, determinism |
 | `configs` | `system_a.yaml`, `system_b.yaml`, `fallback_qwen3.yaml`, `oracle.yaml`, `gold_asr.yaml` |
 | `eval` | dev split, evaluation, scoring, ASR benchmark, transcript cache of a split, token statistics, guard calibration |
-| `notebooks` | Colab: 01 ASR benchmark, 02 zero-shot baselines, first public submission and upgrade ladder |
+| `notebooks` | Colab: 01 ASR benchmark and fine-tuning, 02 zero-shot baselines, first public submission and upgrade ladder, 03 LLM training (SFT, rollouts, RSFT, DPO, verifier) |
 | `docker` | scoring image skeleton (offline, models baked in) |
-| `scripts` | model download, parameter count from safetensors headers, PhoWhisper fine-tuning on the train audio |
+| `scripts` | model download, parameter count, PhoWhisper fine-tuning, SFT data, LoRA trainer, scored rollouts, preference sets |
 | `tests` | unit tests; data tests run when `LIFEMATE_DATA_ROOT` is set |
 
 ## Setup
