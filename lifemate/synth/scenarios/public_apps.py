@@ -607,9 +607,18 @@ def parking_reserve_ask(ctx: Ctx):
     ctx.install("parking", st)
     area, _ = ctx.rng.choice(places)
     lot = next(l for l in st["lots"] if l["area"] == area)
-    ctx.say(ctx.pick(f"đặt cho {ctx.voice.me()} một chỗ ở {lot['name']} chiều nay", f"giữ chỗ đỗ xe ở {lot['name']}"))
+    if ctx.chance(0.5):  # one missing value per request: train asks always name exactly one parameter
+        hour = ctx.rng.choice([14, 15, 16, 17])
+        if at(ctx, ctx.now, hour) <= ctx.now:
+            raise Skip("past")
+        ctx.say(ctx.pick(f"đặt cho {ctx.voice.me()} một chỗ ở {lot['name']} lúc {say_time(hour, 0, ctx.rng)} nay",
+                         f"giữ chỗ đỗ xe ở {lot['name']} từ {say_time(hour, 0, ctx.rng)} hôm nay"))
+        missing = "hours"
+    else:
+        ctx.say(ctx.pick(f"giữ chỗ đỗ xe ở {lot['name']} {say_int(ctx.rng.choice([2, 3]), ctx.rng)} tiếng", f"đặt một chỗ ở {lot['name']} cho {ctx.voice.me()} đỗ hai tiếng"))
+        missing = "from_time"
     ctx.call("parking.find", near=lot["name"])
-    ctx.ask("parking.reserve", "from_time", "hours") if "chiều nay" not in ctx.text else ctx.ask("parking.reserve", "hours")
+    ctx.ask("parking.reserve", missing)
 
 
 @template("parking", 0.8)

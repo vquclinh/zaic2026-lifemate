@@ -20,6 +20,28 @@ STYLES = {
               "close": ["", " nha", " nghen", " giùm {me} nha", " dùm {me} nha", " nha em", " đi nha"],
               "please": ["giùm", "dùm", "giùm {me}", "dùm {me}", ""], "me": ["tui", "anh", "chị", "tôi"]},
 }
+# Questions end with a question particle, not with a request ("... bao nhiêu với" sounds wrong).
+QUESTION_CLOSE = {"north": ["", "", "", " vậy", " nhỉ", " thế"], "central": ["", "", " rứa", " hè", " vậy"],
+                  "south": ["", "", " vậy", " ta", " ha", " vậy ta"]}
+IMPERATIVES = ("đặt", "đăng", "bật", "tắt", "mở", "xem", "kiểm", "tra ", "nạp", "ghi", "thêm", "huỷ", "hủy", "xoá", "xóa", "tìm", "nhắn",
+               "gửi", "chỉnh", "để ", "giảm", "tăng", "chuyển", "gọi", "hẹn", "đếm", "bấm", "báo", "nhắc", "mua", "gia hạn", "theo dõi", "phát",
+               "lưu", "liệt kê", "tổng kết", "so sánh", "dịch", "cho ", "giữ", "thuê", "đổi", "đánh dấu", "nộp", "tạo", "chặn", "khoá", "khóa",
+               "giới hạn", "đưa", "lấy", "gom", "nhờ", "giúp", "đọc", "mời", "dọn", "rửa", "xin", "trả")
+QUESTION_END = ("không", "chưa", "bao nhiêu", "mấy", "nào", "gì", "đâu", "vậy", "bao lâu", "thế nào", "ra sao", "mấy giờ")
+QUESTION_WORDS = ("bao nhiêu", "bao lâu", "bao giờ", "khi nào", "thế nào", "ra sao", "ở đâu", "thứ mấy", "ngày mấy", "mấy giờ", " mấy ",
+                  " nào ", " gì ", " ai ", "tại sao", "vì sao")
+COMMAND_END = (" đi", " luôn", " giúp", " hộ", " giùm", " dùm", " nhé", " nha")
+
+
+def is_question(core: str) -> bool:
+    """Whether a request is said as a question, judged on its last clause ("làm hộ chiếu cần bao lâu, lệ phí bao nhiêu" is one,
+    "kiểm tra xem còn bao nhiêu data" is not)."""
+    clause = " " + " ".join(core.lower().strip().rstrip(".!?").split(",")[-1].split()) + " "
+    if clause.strip().startswith(IMPERATIVES) or clause.rstrip().endswith(COMMAND_END):
+        return False
+    return clause.rstrip().endswith(QUESTION_END) or any(w in clause for w in QUESTION_WORDS)
+
+
 WITHDRAW = [". À thôi khỏi, không cần đâu.", "... à thôi, để sau đi.", ", à mà thôi khỏi nha.", ". Ờ mà thôi, chưa cần đâu.",
             ". À khoan, thôi khỏi làm nha.", ". Mà thôi, để tự làm."]
 
@@ -104,11 +126,14 @@ def future_day(now: datetime, rng: random.Random, max_days: int = 9) -> datetime
 
 
 class Voice:
-    """One speaker: a regional style and a pronoun used for the whole request."""
+    """One speaker: a regional style and a pronoun used for the whole request. Version 1 is the round-1 wording (no
+    question closings, the first letter after an opening lowered), kept so the round-1 new-app set can be rebuilt as it was."""
 
-    def __init__(self, rng: random.Random):
+    def __init__(self, rng: random.Random, version: int = 2):
         self.rng = rng
-        self.style = STYLES[rng.choice(["north", "north", "central", "south", "south"])]
+        self.version = version
+        self.region = rng.choice(["north", "north", "central", "south", "south"])
+        self.style = STYLES[self.region]
         self.me_word = rng.choice(self.style["me"])
 
     def wrap(self, core: str) -> str:
@@ -120,13 +145,21 @@ class Voice:
             openings = [o for o in openings if not o.startswith("Con ")]
         if any(w in f" {core} " for w in (" giúp ", " hộ ", " giùm ", " dùm ", f" cho {self.me_word} ")):
             closings = [c for c in closings if "{me}" not in c and not any(w in c for w in ("giúp", "hộ", "giùm", "dùm"))]
+        question = self.version >= 2 and is_question(core)
+        if question:
+            closings = QUESTION_CLOSE[self.region]
         opening = self.rng.choice(openings)
         closing = self.rng.choice(closings).format(me=self.me_word)
-        core = core.strip().rstrip(".!")
-        if opening and not core[:2].isupper():
-            core = core[:1].lower() + core[1:]
+        if self.version == 1:
+            core = core.strip().rstrip(".!")
+            if opening and not core[:2].isupper():
+                core = core[:1].lower() + core[1:]
+        else:  # templates write cores in lower case, so a capital letter here starts a name: keep it
+            core = core.strip().rstrip(".!?")
         text = opening + core + closing
         text = text[:1].upper() + text[1:]
+        if question:
+            return text + self.rng.choice(["?", "?", "?", ""])
         return text if text.endswith((".", "?", "!")) else text + self.rng.choice([".", ".", "!", ""])
 
     def please(self) -> str:

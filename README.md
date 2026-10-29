@@ -19,7 +19,7 @@ name snapping), each a config switch, are listed in [docs/architecture_v2.md](do
 | `lifemate/scoring` | exact local metric (bipartite matching, fuzzy F1, state hash), error taxonomy, reports |
 | `lifemate/prompt` | prompt builder shared by inference and training: compact schemas, calendar, history, ID index, token budget |
 | `lifemate/llm` | action grammar (XGrammar JSON schema), step-by-step chat rendering, vLLM and transformers backends, scripted backends for tests |
-| `lifemate/synth` | synthetic training splits: renamed worlds, augmentations checked by replay, scenario templates for the public-test apps and 12 invented apps (`invented/`), speech noise model, split writer, `zaic_tools` shim |
+| `lifemate/synth` | synthetic training splits: renamed worlds, augmentations checked by replay, scenario templates for the public-test apps and 37 invented apps (`invented/`), speech noise model, split writer, `zaic_tools` shim |
 | `lifemate/training` | trajectories from gold replays and rollouts, training sequences, batched rollouts, RSFT / DPO / verifier sets |
 | `lifemate/agent` | action parsing, internal helpers (`local.calc`, `local.time`), plan step, candidate selection and adaptive voting, verifier, the agent loop |
 | `lifemate/guard` | pre-execution checks (including grounding of exact-match text), name snapping, and their calibration on gold calls |

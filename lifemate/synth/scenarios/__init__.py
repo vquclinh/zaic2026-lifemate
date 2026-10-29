@@ -45,7 +45,7 @@ def template(app: str, weight: float = 1.0, kind: str = "act"):
 
 class Ctx:
     def __init__(self, base: Base, pool: dict, carrier: dict, rng: random.Random, sample_id: str,
-                 app_tools: dict, holdout=()):
+                 app_tools: dict, holdout=(), voice: int = 2):
         self.base = base
         self.pool = pool
         self.rng = rng
@@ -57,7 +57,7 @@ class Ctx:
         self.carrier_id = carrier["id"]
         self.now = datetime.fromisoformat(self.sample["context"]["current_time"])
         self.profile = self.sample["context"].get("user_profile") or {}
-        self.voice = Voice(rng)
+        self.voice = Voice(rng, voice)
         self.session = None
         self.calls: list[dict] = []
         self.results: list[dict] = []
@@ -120,8 +120,9 @@ class Ctx:
         self.results.append(copy.deepcopy(result))
         return result
 
-    def ask(self, tool: str, *params: str) -> None:
-        self.call(ASK, tool_name=tool, params=list(params))
+    def ask(self, tool: str, param: str) -> None:
+        """Every gold ask in train names exactly one missing parameter (217 of 217), so a template asks for one."""
+        self.call(ASK, tool_name=tool, params=[param])
 
     # -- text ---------------------------------------------------------------------------------------
     def say(self, core: str, wrap: bool = True) -> None:

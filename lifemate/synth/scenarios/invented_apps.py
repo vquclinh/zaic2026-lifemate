@@ -80,10 +80,20 @@ def hotel_book(ctx: Ctx):
 @template("hotel_booking", 0.6, "ask")
 def hotel_book_ask(ctx: Ctx):
     city = ctx.rng.choice(CITIES)
-    ctx.install("hotel_booking", hotel_state(ctx, city))
-    ctx.say(ctx.pick(f"đặt cho {ctx.voice.me()} một phòng khách sạn ở {city}", f"tìm rồi đặt khách sạn {city} giúp {ctx.voice.me()}"))
+    st = hotel_state(ctx, city)
+    ctx.install("hotel_booking", st)
+    h = ctx.rng.choice([x for x in st["hotels"] if x["city"] == city])
+    which = "k" + h["name"].replace(f" {city}", "")[1:]
+    day = _day(ctx)
+    if ctx.chance(0.5):  # one missing value per request: train asks always name exactly one parameter
+        ctx.say(ctx.pick(f"đặt {which} ở {city} từ {say_day(ctx.now, day, ctx.rng)}", f"{say_day(ctx.now, day, ctx.rng)} {ctx.voice.me()} đi {city}, đặt phòng {which}"))
+        missing = "nights"
+    else:
+        nights = ctx.rng.choice([2, 3])
+        ctx.say(ctx.pick(f"đặt {which} ở {city} {say_int(nights, ctx.rng, 0.8)} đêm", f"giữ cho {ctx.voice.me()} phòng {which} ở {city} {say_int(nights, ctx.rng, 0.8)} đêm"))
+        missing = "check_in"
     ctx.call("hotel_booking.search_hotels", city=city)
-    ctx.ask("hotel_booking.book", "hotel_id", "check_in", "nights")
+    ctx.ask("hotel_booking.book", missing)
 
 
 @template("hotel_booking", 0.7)
@@ -222,9 +232,15 @@ def table_reserve_ask(ctx: Ctx):
     st = table_state(ctx)
     ctx.install("table_booking", st)
     r = ctx.rng.choice(st["restaurants"])
-    ctx.say(ctx.pick(f"đặt bàn ở {r['name']} tối nay", f"giữ một bàn ở {r['name']} giúp {ctx.voice.me()}"))
+    if ctx.chance(0.5):  # "tối nay" has no hour: the time is the one missing value
+        people = ctx.rng.choice([2, 4, 6])
+        ctx.say(ctx.pick(f"đặt bàn {say_int(people, ctx.rng, 0.8)} người ở {r['name']} tối nay", f"giữ một bàn {say_int(people, ctx.rng, 0.8)} người ở {r['name']} giúp {ctx.voice.me()}"))
+        missing = "time"
+    else:
+        ctx.say(ctx.pick(f"đặt bàn ở {r['name']} lúc {say_time(19, 0, ctx.rng)} mai", f"mai bảy giờ tối giữ một bàn ở {r['name']}"))
+        missing = "people"
     ctx.call("table_booking.search", query=r["name"])
-    ctx.ask("table_booking.reserve", "time", "people")  # "tối nay" has no hour
+    ctx.ask("table_booking.reserve", missing)
 
 
 @template("table_booking", 0.6)
@@ -360,8 +376,15 @@ def laundry_pickup(ctx: Ctx):
 @template("laundry", 0.4, "ask")
 def laundry_pickup_ask(ctx: Ctx):
     ctx.install("laundry", {"orders": []})
-    ctx.say(ctx.pick("gọi bên giặt ủi tới lấy đồ", "đặt giặt ủi lấy tận nhà giúp tôi"))
-    ctx.ask("laundry.schedule_pickup", "pickup_time", "bags")
+    if ctx.chance(0.5):  # one missing value per request: train asks always name exactly one parameter
+        bags = ctx.rng.choice([1, 2, 3])
+        ctx.say(ctx.pick(f"gọi bên giặt ủi tới lấy {say_int(bags, ctx.rng, 0.8)} túi đồ", f"đặt giặt ủi lấy tận nhà {say_int(bags, ctx.rng, 0.8)} túi đồ giúp tôi"))
+        missing = "pickup_time"
+    else:
+        hour = ctx.rng.choice([8, 18])
+        ctx.say(ctx.pick(f"hẹn giặt ủi tới lấy đồ lúc {say_time(hour, 0, ctx.rng)} mai", f"mai {say_time(hour, 0, ctx.rng)} gọi người tới lấy đồ giặt"))
+        missing = "bags"
+    ctx.ask("laundry.schedule_pickup", missing)
 
 
 @template("laundry", 0.5)

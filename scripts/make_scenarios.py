@@ -68,9 +68,11 @@ def main() -> None:
     parser.add_argument("--out", required=True)
     parser.add_argument("--name", default=None)
     parser.add_argument("--seed", type=int, default=7)
+    parser.add_argument("--voice", type=int, default=None, choices=[1, 2],
+                        help="wording version (default 2, or 1 with --eval: the round-1 new-app set is rebuilt unchanged)")
     args = parser.parse_args()
 
-    from lifemate.synth.scenarios import invented_apps, public_apps  # noqa: F401  (registers the templates)
+    from lifemate.synth.scenarios import invented_apps, invented_family, invented_services, invented_utilities, public_apps  # noqa: F401  (registers the templates)
     ids = read_ids(args.ids)
     dev = set(read_ids(ROOT / "eval/splits/train_dev.txt"))
     assert args.eval or not dev & set(ids), "dev samples must not be carriers of training data"
@@ -88,17 +90,22 @@ def main() -> None:
         catalogs.append(cat)
         entries += e
         apps += PUBLIC_APPS
+
+    def chosen(app_ids):
+        return [a for a in app_ids if (args.apps is None or a in args.apps) and a not in set(args.exclude_apps)]
+
+    apps = chosen(apps)
     if args.set in ("invented", "all"):
-        inv = invented_catalog()
+        # only the chosen invented apps (and the helper modules) go into the split's runtime
+        mine = chosen(INVENTED_APPS)
+        inv = dict(invented_catalog())
+        inv["apps"] = [a for a in inv["apps"] if a["id"] in mine]
         path = out / f"{name}_invented_catalog.json"
         path.write_text(json.dumps(inv, ensure_ascii=False, indent=1), encoding="utf-8")
-        modules += invented_modules()
-        catalogs.append({"path": str(path.resolve()), "apps": INVENTED_APPS})
+        modules += [m for m in invented_modules() if m.stem.startswith("_") or m.stem in mine]
+        catalogs.append({"path": str(path.resolve()), "apps": mine})
         entries += inv["apps"]
-        apps += INVENTED_APPS
-    if args.apps is not None:
-        apps = [a for a in apps if a in args.apps]
-    apps = [a for a in apps if a not in set(args.exclude_apps)]
+        apps += mine
     entries = [e for e in entries if e["id"] in apps]
     extend_runtime(base.module, modules)
     known = {a["id"] for a in base.catalog["apps"]}
@@ -115,6 +122,7 @@ def main() -> None:
     assert templates, "no template left"
     weights = [t.weight for t in templates]
     rng = random.Random(args.seed)
+    voice = args.voice or (1 if args.eval else 2)
     world = make_world(base.catalog, 0)
     samples, states, skipped, made = [], {}, Counter(), Counter()
     attempts = 0
@@ -123,7 +131,7 @@ def main() -> None:
         t = rng.choices(templates, weights)[0]
         carrier = rng.choice(carriers)
         sid = f"{name}_{len(samples):05d}"
-        ctx = Ctx(base, pool, carrier, random.Random(rng.random()), sid, base.app_tools, holdout)
+        ctx = Ctx(base, pool, carrier, random.Random(rng.random()), sid, base.app_tools, holdout, voice)
         try:
             t.fn(ctx)
             withdraw = bool(ctx.calls) and t.kind == "act" and rng.random() < args.withdraw

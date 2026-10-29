@@ -73,3 +73,33 @@ def test_noise_model_learns_chunk_confusions():
     assert model.chunks["zalo"][(("zalo",), ("da", "lô"))] == 30 and model.p_wrong("zalo") > 0.8 > 0.1 > model.p_wrong("đèn")
     hyps = model.nbest("nhắn Zalo cho mẹ", random.Random(1), k=3)
     assert 1 <= len(hyps) <= 3 and len(set(hyps)) == len(hyps) and "da lô" in " ".join(hyps)
+
+
+def test_lunar_calendar_round_trips_and_knows_tet():
+    import datetime as dt
+
+    from lifemate.synth.invented._lunar import to_lunar, to_solar
+    for tet in ("2023-01-22", "2024-02-10", "2025-01-29", "2026-02-17"):
+        day = dt.date.fromisoformat(tet)
+        assert to_lunar(day)[:2] == (1, 1) and to_solar(1, 1, day.year) == day
+    assert to_lunar(dt.date(2025, 7, 25))[1:] == (6, 2025, True)
+    day = dt.date(2020, 1, 1)
+    while day.year < 2031:
+        d, m, y, leap = to_lunar(day)
+        assert to_solar(d, m, y, leap) == day, day
+        day += dt.timedelta(days=1)
+
+
+def test_question_detection_reads_the_last_clause():
+    from lifemate.synth.scenarios.vi import is_question
+    assert is_question("số dư tài khoản giao thông còn bao nhiêu")
+    assert is_question("điện có bị cắt ở Bình Thạnh không")
+    for core in ("mua hai bình nước", "khách sạn 4 sao", "gửi yêu cầu sửa máy lạnh ở nhà", "không xài gói data nữa, huỷ đi"):
+        assert not is_question(core), core
+
+
+def test_templates_ask_for_one_parameter():
+    import inspect
+
+    from lifemate.synth.scenarios import Ctx
+    assert list(inspect.signature(Ctx.ask).parameters) == ["self", "tool", "param"]
