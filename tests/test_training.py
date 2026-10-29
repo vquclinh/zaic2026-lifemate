@@ -245,3 +245,39 @@ def test_gold_replay_trajectories(train, dev_ids, tok):
         ids, labels = renderer.training_ids(row["messages"], row["targets"])
         assert sum(1 for x in labels if x != -100) > 0
     assert build_sets(rows, [], catalog.fuzzy_params)["stats"]["pairs"] == 0
+
+
+def test_interrupted_training_resumes_exactly(tmp_path):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    torch = pytest.importorskip("torch")
+    from toy_chat import toy_tokenizer
+    from transformers import Qwen2Config, Qwen2ForCausalLM
+    tok = toy_tokenizer()
+    torch.manual_seed(0)
+    Qwen2ForCausalLM(Qwen2Config(vocab_size=len(tok), hidden_size=32, intermediate_size=64, num_hidden_layers=2,
+                                 num_attention_heads=4, num_key_value_heads=2)).save_pretrained(tmp_path / "tiny")
+    tok.save_pretrained(tmp_path / "tiny")
+    rows = [{"id": f"s{i}", "messages": HEAD[:1] + [{"role": "user", "content": f"nhắn tin cho mẹ {i}"}] + TRAJ[2:]}
+            for i in range(12)]
+    (tmp_path / "data.jsonl").write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows))
+    script = Path(__file__).resolve().parents[1] / "scripts" / "train_lora.py"
+    common = [sys.executable, str(script), "--model", str(tmp_path / "tiny"), "--data", str(tmp_path / "data.jsonl"),
+              "--epochs", "2", "--accum", "2", "--dropout", "0", "--device", "cpu", "--dtype", "float32"]
+
+    def run(out, *extra):
+        return subprocess.run(common + ["--out", str(tmp_path / out), *extra], check=True, capture_output=True,
+                              text=True).stdout
+
+    run("full")
+    resume = tmp_path / "resume"
+    log = run("cut", "--resume-dir", str(resume), "--stop-after", "5")
+    assert "stopped at step 5/12" in log and (resume / "state.pt").is_file()
+    log = run("cut", "--resume-dir", str(resume), "--save-every", "4")
+    assert "resumed from" in log and "at step 5/12" in log and not resume.exists()
+    from safetensors.torch import load_file
+    a = load_file(str(tmp_path / "full" / "adapter_model.safetensors"))
+    b = load_file(str(tmp_path / "cut" / "adapter_model.safetensors"))
+    assert all(torch.equal(a[k], b[k]) for k in a)

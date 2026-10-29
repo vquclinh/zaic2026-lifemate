@@ -19,6 +19,10 @@ DPO (Rafailov et al., NeurIPS 2023): reference log-probabilities are those of th
 Export: the adapter is saved with peft, then its weight names are renamed to the base checkpoint's names (Qwen3.5
 checkpoints are multimodal: model.language_model.layers.N...; transformers loads the text model as model.layers.N),
 so vLLM maps the adapter like the base weights. Every adapted module is checked to exist in the checkpoint.
+
+Resume: with --resume-dir (on Drive in the notebooks), the adapter, optimizer state and step are saved there every
+--save-every steps; a run started again with the same arguments loads them and skips the finished steps (the data
+order is fixed by --seed, so it continues exactly where it stopped). The folder is removed once the run is done.
 """
 from __future__ import annotations
 
@@ -26,6 +30,7 @@ import argparse
 import json
 import math
 import re
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -121,6 +126,10 @@ def main() -> None:
     parser.add_argument("--limit", type=int, default=None, help="first N rows only (smoke test)")
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--dtype", default="bfloat16")
+    parser.add_argument("--resume-dir", default=None, help="checkpoint folder to save to and resume from")
+    parser.add_argument("--save-every", type=int, default=100, help="steps between resume checkpoints")
+    parser.add_argument("--stop-after", type=int, default=None,
+                        help="save a resume checkpoint at this step and exit (split a long run into sessions)")
     args = parser.parse_args()
 
     import torch
@@ -188,13 +197,35 @@ def main() -> None:
             return lr * (step + 1) / warmup
         return lr * 0.5 * (1 + math.cos(math.pi * (step - warmup) / max(1, total - warmup)))
 
+    step, history = 0, []
+    resume = Path(args.resume_dir) if args.resume_dir else None
+    if resume and (resume / "state.pt").is_file():
+        from peft import set_peft_model_state_dict
+        from safetensors.torch import load_file
+        state = torch.load(resume / "state.pt", map_location=device, weights_only=False)
+        set_peft_model_state_dict(model, load_file(str(resume / "adapter" / "adapter_model.safetensors"), device=str(device)))
+        optimizer.load_state_dict(state["optimizer"])
+        step, history = state["step"], state["history"]
+        print(f"resumed from {resume} at step {step}/{total}", flush=True)
+    start_step = step
+
+    def save_resume():
+        tmp = resume.with_name(resume.name + ".tmp")
+        shutil.rmtree(tmp, ignore_errors=True)
+        model.save_pretrained(tmp / "adapter")
+        torch.save({"optimizer": optimizer.state_dict(), "step": step, "history": history}, tmp / "state.pt")
+        shutil.rmtree(resume, ignore_errors=True)
+        tmp.rename(resume)
+
     model.train()
-    step, seen, t_start = 0, 0, time.monotonic()
-    history = []
+    seen, t_start, done = 0, time.monotonic(), 0
     for epoch in range(n_epochs):
         for group in groups(indices, args.accum, args.seed + epoch):
             if step >= total:
                 break
+            done += 1
+            if done <= start_step:  # finished before the resume
+                continue
             for g in optimizer.param_groups:
                 g["lr"] = lr_at(step)
             loss_sum, stats = 0.0, {}
@@ -229,13 +260,18 @@ def main() -> None:
             optimizer.zero_grad(set_to_none=True)
             step += 1
             history.append({"step": step, **{k: round(v, 5) for k, v in stats.items()}})
+            if resume and step < total and (step % args.save_every == 0 or step == args.stop_after):
+                save_resume()
+                if step == args.stop_after:
+                    print(f"stopped at step {step}/{total}; run again to continue", flush=True)
+                    return
             if step % 10 == 0 or step == total:
                 rate = seen / (time.monotonic() - t_start)
-                eta = (total - step) * (time.monotonic() - t_start) / step
+                eta = (total - step) * (time.monotonic() - t_start) / (step - start_step)
                 print(f"step {step}/{total} epoch {epoch} lr {lr_at(step - 1):.2e} "
                       + " ".join(f"{k} {v:.4f}" for k, v in stats.items())
                       + f" | {rate:.0f} tok/s, eta {eta / 60:.0f} min", flush=True)
-        if epoch + 1 < n_epochs and step < total:
+        if epoch + 1 < n_epochs and step < total and done > start_step:
             model.save_pretrained(out / f"epoch{epoch + 1}")
             export_for_vllm(out / f"epoch{epoch + 1}", model_dir)
 
@@ -250,6 +286,8 @@ def main() -> None:
     print("export:", report)
     if report["n_missing"]:
         print("WARNING: adapted modules not found in the base checkpoint; vLLM will not apply them")
+    if resume:
+        shutil.rmtree(resume, ignore_errors=True)
     print(f"saved {out}")
 
 
