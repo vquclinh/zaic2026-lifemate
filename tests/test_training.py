@@ -253,6 +253,11 @@ def test_interrupted_training_resumes_exactly(tmp_path):
     from pathlib import Path
 
     torch = pytest.importorskip("torch")
+    from peft.import_utils import is_torchao_available
+    try:
+        is_torchao_available()
+    except ImportError as e:  # Colab ships a torchao older than peft accepts; notebook 03 uninstalls it
+        pytest.skip(f"peft cannot load with this torchao: {e}")
     from toy_chat import toy_tokenizer
     from transformers import Qwen2Config, Qwen2ForCausalLM
     tok = toy_tokenizer()
