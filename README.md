@@ -85,7 +85,7 @@ Any config field can be overridden with `--set key.sub=value` (YAML values, e.g.
 
 ## Colab
 
-The notebooks mount Google Drive and keep everything in the shared folder `MyDrive/ZAIC-LifeMate` (the same path in
+The notebooks mount Google Drive and keep everything in the shared folder `MyDrive/ZAIC-LifeMate` or one folder below My Drive (the same path in
 every account): organiser data under `data/`, checkpoints under `models/`, every run under `runs/`. The data and the
 checkpoints are copied to the Colab disk only as a read cache. Drive is slow with thousands of small files, so
 uploading the organiser's original .zip to `data/` makes this copy take minutes instead of up to an hour; a runtime
