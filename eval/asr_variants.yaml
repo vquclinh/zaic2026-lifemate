@@ -42,3 +42,19 @@ phowhisper_ft_bias10:
   kind: phowhisper
   args: {model: local/PhoWhisper-large-ft, num_beams: 5, use_prompt: true}
   bias_terms: 10
+# Notebook 04, G2 (dev final requests): a longer bias list with the names the assistant read back and the profile
+# places, and a wider beam whose N-best is picked from all 12 beams instead of the top 3 (often case variants).
+phowhisper_ft_bias30x:
+  kind: phowhisper
+  args: {model: local/PhoWhisper-large-ft, num_beams: 5, use_prompt: true}
+  bias_terms: 30
+  bias_extended: true
+phowhisper_ft_bias10_beam12:
+  kind: phowhisper
+  args: {model: local/PhoWhisper-large-ft, num_beams: 12, nbest_pool: 12, use_prompt: true}
+  bias_terms: 10
+phowhisper_ft_bias30x_beam12:
+  kind: phowhisper
+  args: {model: local/PhoWhisper-large-ft, num_beams: 12, nbest_pool: 12, use_prompt: true}
+  bias_terms: 30
+  bias_extended: true

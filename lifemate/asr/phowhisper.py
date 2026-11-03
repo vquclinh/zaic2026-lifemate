@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 from .audio import cudnn_safe, load_for_asr
 from .base import dedupe
 
+MAX_PROMPT_TOKENS = 200  # with 4 task tokens and max_new_tokens 200, within the 448 decoder positions
+
 
 @dataclass
 class PhoWhisperConfig:
@@ -27,6 +29,7 @@ class PhoWhisperConfig:
     dtype: str = "float16"
     device: str = "cuda"
     num_beams: int = 5
+    nbest_pool: int = 0  # >nbest: decode this many beams, then keep the first `nbest` distinct ones (0: nbest)
     max_new_tokens: int = 200
     use_prompt: bool = False
     batch_size: int = 8
@@ -43,11 +46,16 @@ class PhoWhisper:
         self.model = AutoModelForSpeechSeq2Seq.from_pretrained(config.model, dtype=getattr(torch, config.dtype))
         self.model.to(config.device).eval()
 
+    def _prompt_ids(self, context: str, return_tensors: str):
+        # Whisper's decoder holds 448 positions: the prompt, the 4 task tokens and up to max_new_tokens must fit
+        ids = self.processor.get_prompt_ids(context, return_tensors=return_tensors)
+        return ids[:MAX_PROMPT_TOKENS] if len(ids) > MAX_PROMPT_TOKENS else ids
+
     def _prefix(self, context: str | None) -> list[int]:
         tok = self.processor.tokenizer
         prompt = []
         if self.config.use_prompt and context:
-            prompt = [int(i) for i in self.processor.get_prompt_ids(context, return_tensors="np")]
+            prompt = [int(i) for i in self._prompt_ids(context, "np")]
         return prompt + tok.convert_tokens_to_ids(["<|startoftranscript|>", "<|vi|>", "<|transcribe|>",
                                                    "<|notimestamps|>"])
 
@@ -59,8 +67,7 @@ class PhoWhisper:
             kwargs = dict(language="vi", task="transcribe", max_new_tokens=self.config.max_new_tokens,
                           num_beams=beams)
             if self.config.use_prompt and context:
-                kwargs["prompt_ids"] = self.processor.get_prompt_ids(context, return_tensors="pt").to(
-                    self.config.device)
+                kwargs["prompt_ids"] = self._prompt_ids(context, "pt").to(self.config.device)
             with self.torch.inference_mode():
                 out = cudnn_safe(self.torch, lambda: self.model.generate(input_features, **kwargs))
             texts = self.processor.batch_decode(out, skip_special_tokens=True)
@@ -69,15 +76,17 @@ class PhoWhisper:
 
     def _run_nbest(self, input_features, context: str | None, nbest: int, beams: int) -> list[list[str]]:
         from transformers.generation.utils import GenerationMixin
+        pool = max(nbest, self.config.nbest_pool or nbest)  # beams often differ only in case or spacing
+        beams = max(beams, pool)
         prefix = self._prefix(context)
         decoder_input_ids = self.torch.tensor([prefix] * input_features.shape[0], device=input_features.device)
         with self.torch.inference_mode():
             out = cudnn_safe(self.torch, lambda: GenerationMixin.generate(
                 self.model, input_features=input_features, decoder_input_ids=decoder_input_ids,
-                num_beams=beams, num_return_sequences=nbest, max_new_tokens=self.config.max_new_tokens,
+                num_beams=beams, num_return_sequences=pool, max_new_tokens=self.config.max_new_tokens,
                 do_sample=False))
         texts = self.processor.batch_decode(out[:, len(prefix):], skip_special_tokens=True)
-        return [dedupe(texts[i * nbest:(i + 1) * nbest], nbest) for i in range(input_features.shape[0])]
+        return [dedupe(texts[i * pool:(i + 1) * pool], nbest) for i in range(input_features.shape[0])]
 
     def transcribe(self, paths, nbest=1, contexts=None):
         contexts = list(contexts) if contexts is not None else [None] * len(paths)

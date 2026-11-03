@@ -17,6 +17,7 @@ class ASRSection:
     nbest: int = 3
     bias_terms: int = 0
     history_bias: bool = False
+    bias_extended: bool = False  # also names in the assistant's replies and the profile places (asr/biasing.py)
 
 
 @dataclass

@@ -85,7 +85,8 @@ def main() -> None:
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     n = carried = 0
-    with out.open("w", encoding="utf-8") as f:
+    tmp = out.with_name(out.name + ".partial")   # renamed when complete: an interrupted run leaves no file that looks done
+    with tmp.open("w", encoding="utf-8") as f:
         for split_dir in args.split:
             split = Split.load(split_dir)
             for s in split.samples:
@@ -102,6 +103,7 @@ def main() -> None:
                 n += 1
     report.update(samples=n, history_turns_from_carriers=carried)
     out.with_suffix(".report.json").write_text(json.dumps(report, indent=1, ensure_ascii=False))
+    tmp.replace(out)
     print(json.dumps(report, ensure_ascii=False))
 
 

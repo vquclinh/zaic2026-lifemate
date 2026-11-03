@@ -50,7 +50,7 @@ def run_asr(config: SystemConfig, split: Split, samples: list[dict], cache_path:
     elif todo:
         asr = build_asr(config.asr.kind, **config.asr.args)
         for i, s in enumerate(todo):
-            context = bias_text(s, config.asr.bias_terms)
+            context = bias_text(s, config.asr.bias_terms, extended=config.asr.bias_extended)
             try:
                 cached[s["id"]] = transcribe_sample(asr, split, s, config.asr.nbest, context, config.asr.history_bias)
             except Exception:  # noqa: BLE001 - a broken audio file must not stop the run

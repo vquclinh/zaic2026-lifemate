@@ -96,7 +96,8 @@ def main() -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
     counts = Counter()
     targets = Counter()
-    with open(out, "w", encoding="utf-8") as f:
+    tmp = out.with_name(out.name + ".partial")   # renamed when complete: an interrupted run leaves no file that looks done
+    with open(tmp, "w", encoding="utf-8") as f:
         for name, get in sources:
             for s in samples:
                 row, record = gold_trajectory(agent, scorer, s, get(s), name, count_tokens)
@@ -106,6 +107,7 @@ def main() -> None:
                 counts[f"{name}: kept"] += 1
                 targets[len(row["targets"])] += 1
                 f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    tmp.replace(out)
     for key, value in sorted(counts.items()):
         print(f"{key}: {value}")
     print("actions per trajectory:", dict(sorted(targets.items())))
