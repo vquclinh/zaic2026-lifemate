@@ -7,8 +7,9 @@ train_fit, labelled by gold programs run in the simulator (lifemate/synth/scenar
 
 writes /content/synth/scen_public (a split in the organisers' layout; its runtime is the train runtime plus the public
 apps' simulator code, loaded by the split's zaic_tools shim). `--set invented` uses the invented apps
-(lifemate/synth/invented) instead, `--exclude-apps` keeps some apps for an evaluation set, and `--eval --apps ...`
-writes that set on dev carriers. make_synth.py can then take it as --base to make
+(lifemate/synth/invented) instead, `--set hard` the round-3 contrastive templates for the train apps
+(lifemate/synth/scenarios/hard_v3.py: ask or act, conditions on results, choosing by a criterion, time arithmetic),
+`--exclude-apps` keeps some apps for an evaluation set, and `--eval --apps ...` writes that set on dev carriers. make_synth.py can then take it as --base to make
 renamed worlds of it. The final requests have no recording: build_sft uses their text (and noisy versions, step D).
 """
 from __future__ import annotations
@@ -59,9 +60,10 @@ def main() -> None:
     parser.add_argument("--ids", required=True, help="carrier ids (train_fit or train_fit_seen)")
     parser.add_argument("--holdout", default=None)
     parser.add_argument("--public-tools", default=None, help="copy of the public test tool definitions and code (--set public/all)")
-    parser.add_argument("--set", default="public", choices=["public", "invented", "all"], help="template set")
+    parser.add_argument("--set", default="public", choices=["public", "invented", "all", "hard"], help="template set")
     parser.add_argument("--apps", nargs="*", default=None, help="only the templates of these apps")
     parser.add_argument("--exclude-apps", nargs="*", default=(), help="leave these apps out (kept for an evaluation set)")
+    parser.add_argument("--skip-templates", nargs="*", default=(), help="leave these templates out (ones already mastered)")
     parser.add_argument("--eval", action="store_true", help="an evaluation set: carriers may be dev samples")
     parser.add_argument("--n", type=int, default=6000)
     parser.add_argument("--withdraw", type=float, default=0.05, help="share of act samples turned into withdrawals")
@@ -72,7 +74,7 @@ def main() -> None:
                         help="wording version (default 2, or 1 with --eval: the round-1 new-app set is rebuilt unchanged)")
     args = parser.parse_args()
 
-    from lifemate.synth.scenarios import invented_apps, invented_family, invented_services, invented_utilities, public_apps  # noqa: F401  (registers the templates)
+    from lifemate.synth.scenarios import hard_v3, invented_apps, invented_family, invented_services, invented_utilities, public_apps  # noqa: F401  (registers the templates)
     ids = read_ids(args.ids)
     dev = set(read_ids(ROOT / "eval/splits/train_dev.txt"))
     assert args.eval or not dev & set(ids), "dev samples must not be carriers of training data"
@@ -118,7 +120,14 @@ def main() -> None:
                                 if isinstance(p, dict) and "x-ref" in p} - {app["id"]}
     carriers = [s for s in base.samples(ids) if not used_apps(s) & holdout]
     pool = distractor_pool(base, [c["id"] for c in carriers], holdout)
-    templates = [t for t in REGISTRY if t.app in apps]
+    if args.set == "hard":  # train apps only: the runtime and catalog stay those of train
+        templates = [t for t in REGISTRY if t.name.startswith(hard_v3.HARD) and t.app in chosen([t.app for t in REGISTRY])]
+        apps = sorted({t.app for t in templates})
+    else:
+        templates = [t for t in REGISTRY if t.app in apps and not t.name.startswith(hard_v3.HARD)]
+    unknown = set(args.skip_templates) - {t.name for t in REGISTRY}
+    assert not unknown, f"unknown templates: {sorted(unknown)}"
+    templates = [t for t in templates if t.name not in set(args.skip_templates)]
     assert templates, "no template left"
     weights = [t.weight for t in templates]
     rng = random.Random(args.seed)

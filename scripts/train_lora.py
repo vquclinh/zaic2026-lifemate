@@ -90,6 +90,36 @@ def export_for_vllm(out: Path, model_dir: Path) -> dict:
             "n_missing": len(missing)}
 
 
+NESTED = r"^base_model\.model\.model\.language_model\.layers\."
+
+
+def load_init_adapter(model, path: str):
+    """The starting adapter of --init-adapter, trainable. An adapter this script saved carries the base checkpoint's
+    weight names (export_for_vllm: model.language_model.layers.N), while transformers names the text model's modules
+    model.layers.N; PEFT then loads none of the weights and only warns, so the run would start from a zero adapter.
+    The names are mapped back, and every weight of the file must be in the model afterwards, or the run stops."""
+    import torch
+    from peft import PeftModel
+    from safetensors import safe_open
+    nested = any(".language_model.layers." in name for name, _ in model.named_modules())
+    mapping = None if nested else {r"^model\.language_model\.layers\.": "model.layers."}
+    peft_model = PeftModel.from_pretrained(model, path, is_trainable=True, key_mapping=mapping)
+    params = dict(peft_model.named_parameters())
+    bad, n = [], 0
+    with safe_open(str(Path(path) / "adapter_model.safetensors"), "pt") as f:
+        for key in f.keys():
+            n += 1
+            name = key if nested else re.sub(NESTED, "base_model.model.model.layers.", key)
+            name = re.sub(r"\.(lora_[AB])\.weight$", r".\1.default.weight", name)
+            saved, live = f.get_tensor(key).float(), params.get(name)
+            if live is None or live.shape != saved.shape or not torch.allclose(live.detach().float().cpu(), saved, rtol=1e-2, atol=1e-3):
+                bad.append(key)
+    if bad or not n:
+        raise SystemExit(f"--init-adapter {path}: {len(bad)} of {n} weights did not load (e.g. {bad[:2]})")
+    print(f"init adapter: all {n} weights loaded from {path}", flush=True)
+    return peft_model
+
+
 def log_probs(model, torch, seq, device):
     """Sum of the log-probabilities of the labelled tokens of one sequence, and their count."""
     ids = torch.tensor([seq.ids], device=device)
@@ -133,7 +163,7 @@ def main() -> None:
     args = parser.parse_args()
 
     import torch
-    from peft import LoraConfig, PeftModel, get_peft_model
+    from peft import LoraConfig, get_peft_model
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
     torch.manual_seed(args.seed)
@@ -164,7 +194,7 @@ def main() -> None:
     model = AutoModelForCausalLM.from_pretrained(args.model, dtype=dtype, device_map=args.device)
     model.config.use_cache = False
     if args.init_adapter:
-        model = PeftModel.from_pretrained(model, args.init_adapter, is_trainable=True)
+        model = load_init_adapter(model, args.init_adapter)
     else:
         model = get_peft_model(model, LoraConfig(r=args.rank, lora_alpha=args.alpha, lora_dropout=args.dropout,
                                                  target_modules=target_regex(args.gdn), task_type="CAUSAL_LM"))
