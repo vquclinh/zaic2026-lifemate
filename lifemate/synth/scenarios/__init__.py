@@ -17,7 +17,7 @@ from datetime import datetime
 from typing import Callable
 
 from ..augment import ASK, Base, remove_apps, used_apps
-from .vi import WITHDRAW, Voice, iso
+from .vi import REPAIRS, WITHDRAW, Voice, iso
 
 
 class Skip(Exception):
@@ -45,7 +45,7 @@ def template(app: str, weight: float = 1.0, kind: str = "act"):
 
 class Ctx:
     def __init__(self, base: Base, pool: dict, carrier: dict, rng: random.Random, sample_id: str,
-                 app_tools: dict, holdout=(), voice: int = 2):
+                 app_tools: dict, holdout=(), voice: int = 2, disfluent: float = 0.0, drng: random.Random | None = None):
         self.base = base
         self.pool = pool
         self.rng = rng
@@ -57,7 +57,7 @@ class Ctx:
         self.carrier_id = carrier["id"]
         self.now = datetime.fromisoformat(self.sample["context"]["current_time"])
         self.profile = self.sample["context"].get("user_profile") or {}
-        self.voice = Voice(rng, voice)
+        self.voice = Voice(rng, voice, disfluent, drng)
         self.session = None
         self.calls: list[dict] = []
         self.results: list[dict] = []
@@ -158,6 +158,9 @@ class Ctx:
         sample["source_id"] = self.id
         sample["carrier_id"] = self.carrier_id
         sample["synth"] = {"template": template_name, "apps": self.new_apps, "withdraw": withdraw}
+        marks = list(self.voice.marks) + (["repair"] if any(r in text for r in REPAIRS) else [])
+        if self.voice.disfluent and marks:
+            sample["synth"]["disfluent"] = marks
         state = copy.deepcopy(self.state)
         state["_meta"] = dict(state["_meta"], question_id=self.id)
         return sample, state

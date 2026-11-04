@@ -46,6 +46,15 @@ WITHDRAW = [". À thôi khỏi, không cần đâu.", "... à thôi, để sau �
             ". À khoan, thôi khỏi làm nha.", ". Mà thôi, để tự làm."]
 
 
+# Disfluencies (make_scenarios.py --disfluent): in train about 12% of the requests have a filler ("Ờ à, ...") and 9% a
+# self-correction ("5 giờ nhé, à không, 5 rưỡi"). Fillers, a word said twice and a pause keep the label; a repair says a
+# wrong value first and the label follows the value said last.
+FILLERS = ["ờ", "ừm", "ờ à", "à ừm", "ơ", "à", "ờ thì", "ừ", "à ờ"]
+PAUSE_AFTER = {"cho", "lúc", "là", "ở", "tới", "đến", "với", "bằng", "của", "trước", "sau", "vào", "vô", "nhắn", "gọi", "đặt", "bật",
+               "tắt", "chuyển", "nhắc", "mua", "trả", "đổi", "xem", "gửi", "hẹn", "ghi", "thêm", "huỷ", "hủy", "mở", "tìm", "khoá"}
+REPAIRS = [", à không, ", ", à nhầm, ", "... à không phải, ", ", ờ không, ", ", à quên, ", ", không không, ", "... à mà không, "]
+
+
 def number_words(n: int) -> str:
     """Vietnamese reading of 0 <= n < 1000."""
     if n < 10:
@@ -129,12 +138,16 @@ class Voice:
     """One speaker: a regional style and a pronoun used for the whole request. Version 1 is the round-1 wording (no
     question closings, the first letter after an opening lowered), kept so the round-1 new-app set can be rebuilt as it was."""
 
-    def __init__(self, rng: random.Random, version: int = 2):
+    def __init__(self, rng: random.Random, version: int = 2, disfluent: float = 0.0, drng: random.Random | None = None):
         self.rng = rng
         self.version = version
         self.region = rng.choice(["north", "north", "central", "south", "south"])
         self.style = STYLES[self.region]
         self.me_word = rng.choice(self.style["me"])
+        # disfluencies draw from their own generator, so a set made without them is the same as before
+        self.disfluent = disfluent
+        self.drng = drng if drng is not None or not disfluent else random.Random(rng.random())
+        self.marks: list[str] = []  # the disfluencies of the last wrap
 
     def wrap(self, core: str) -> str:
         openings, closings = self.style["open"], self.style["close"]
@@ -156,11 +169,49 @@ class Voice:
                 core = core[:1].lower() + core[1:]
         else:  # templates write cores in lower case, so a capital letter here starts a name: keep it
             core = core.strip().rstrip(".!?")
+        self.marks = []
+        if self.disfluent and self.drng.random() < self.disfluent:
+            opening, core = self._disfluency(opening, core)
         text = opening + core + closing
         text = text[:1].upper() + text[1:]
         if question:
             return text + self.rng.choice(["?", "?", "?", ""])
         return text if text.endswith((".", "?", "!")) else text + self.rng.choice([".", ".", "!", ""])
+
+    def _disfluency(self, opening: str, core: str) -> tuple[str, str]:
+        """One or two of: a filler before the request, a pause with a filler inside it, the first word said twice."""
+        r = self.drng
+        ops = ["open", "pause", "restart"]
+        weights = [3, 4, 2]
+        chosen = []
+        for _ in range(2 if r.random() < 0.2 else 1):
+            op = r.choices(ops, weights)[0]
+            i = ops.index(op)
+            ops.pop(i), weights.pop(i), chosen.append(op)
+        for op in chosen:
+            words = core.split(" ")
+            if op == "open" and not opening.lower().startswith(("ờ", "ừ", "ơ")):
+                opening = r.choice(FILLERS) + r.choice([", ", "... ", " "]) + opening[:1].lower() + opening[1:]
+            elif op == "restart" and words[0].isalpha() and words[0].islower():
+                core = words[0] + r.choice([", ", "... ", " "]) + core
+            elif op == "pause":  # where people stop to think: before a number or a name, or after a verb or preposition
+                spots = [i for i in range(1, len(words)) if words[i - 1].isalpha() and words[i - 1].islower()
+                         and (words[i][:1].isdigit() or words[i][:1].isupper() or words[i - 1] in PAUSE_AFTER)]
+                if not spots:
+                    continue
+                i = r.choice(spots)
+                f = r.choice(FILLERS)
+                core = " ".join(words[:i]) + r.choice([f" {f}... ", f", {f}, ", f"... {f}, ", f" {f} "]) + " ".join(words[i:])
+            else:
+                continue
+            self.marks.append(op)
+        return opening, core
+
+    def repair(self, real: str, decoy: str | None) -> str:
+        """'5 giờ, à không, 5 rưỡi': a wrong value said first (for a share of the slots), the one meant said last."""
+        if not self.disfluent or not decoy or decoy == real or self.drng.random() >= 0.6 * self.disfluent:
+            return real
+        return decoy + self.drng.choice(REPAIRS) + real
 
     def please(self) -> str:
         return self.rng.choice(self.style["please"]).format(me=self.me_word)

@@ -27,10 +27,10 @@ def test_hard_templates_stay_off_the_held_out_apps():
     assert not [a for a in holdout if f'"{a}' in source]
 
 
-def _make(split_dir, out, n, seed):
+def _make(split_dir, out, n, seed, *extra):
     subprocess.run([sys.executable, str(ROOT / "scripts/make_scenarios.py"), "--base", str(split_dir),
                     "--ids", str(ROOT / "eval/splits/train_fit_seen.txt"), "--holdout", str(ROOT / "eval/splits/holdout_apps.txt"),
-                    "--set", "hard", "--n", str(n), "--seed", str(seed), "--withdraw", "0", "--name", "hard", "--out", str(out)],
+                    "--set", "hard", "--n", str(n), "--seed", str(seed), "--withdraw", "0", "--name", "hard", "--out", str(out), *extra],
                    check=True, capture_output=True)
     return [json.loads(x) for x in (out / "hard" / "hard.jsonl").read_text(encoding="utf-8").splitlines() if x.strip()]
 
@@ -68,3 +68,31 @@ def test_hard_samples_replay_in_the_train_runtime(train, tmp_path):
     for s in synth.samples:
         row, record = gold_trajectory(agent, scorer, s, transcribe_sample(GoldASR(s), synth, s, nbest=1), "reference")
         assert row is not None, (s["id"], s["synth"]["template"], record.get("error"))
+
+
+@needs_data
+def test_disfluent_requests_keep_their_labels(train, tmp_path):
+    """--disfluent adds fillers, pauses, a word said twice and corrected values; the gold program, and so the label, is
+    the one of the value said last, and the requests still replay."""
+    from lifemate.asr import GoldASR, transcribe_sample
+    from lifemate.config import load_config
+    from lifemate.io.dataset import Split
+    from lifemate.runtime.pipeline import Agent
+    from lifemate.scoring.scorer import Scorer
+    from lifemate.synth.scenarios.vi import REPAIRS
+    from lifemate.training.trajectories import gold_trajectory
+    split, _, _ = train
+    clean = _make(split.split_dir, tmp_path / "clean", 120, 9)
+    assert not [r for r in clean if "disfluent" in r["synth"]]
+    rows = _make(split.split_dir, tmp_path, 200, 9, "--disfluent", "0.6")
+    marks = Counter(m for r in rows for m in r["synth"].get("disfluent", []))
+    assert set(marks) == {"open", "pause", "restart", "repair"}, marks
+    assert all(any(x in r["audio_text"] for x in REPAIRS) for r in rows if "repair" in r["synth"].get("disfluent", []))
+    synth = Split.load(tmp_path / "hard")
+    config = load_config(None, ["llm.kind=oracle", "guard.enabled=false", "plan.enabled=true", "runtime.log_dir=null"])
+    agent = Agent(config, synth, None)
+    scorer = Scorer(agent.zaic, agent.catalog)
+    for s in synth.samples:
+        if s["synth"].get("disfluent"):
+            row, record = gold_trajectory(agent, scorer, s, transcribe_sample(GoldASR(s), synth, s, nbest=1), "reference")
+            assert row is not None, (s["id"], s["synth"]["template"], record.get("error"))

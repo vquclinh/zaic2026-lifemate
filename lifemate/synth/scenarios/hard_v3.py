@@ -52,22 +52,44 @@ def clock(day: datetime, hour: int, minute: int = 0) -> datetime:
 
 
 def when(ctx: Ctx, dt: datetime) -> str:
-    """'8 giờ tối nay', '6 rưỡi sáng mai', '9 giờ sáng thứ bảy này'."""
+    """'8 giờ tối nay', '6 rưỡi sáng mai', '9 giờ sáng thứ bảy này' (with --disfluent sometimes '7 giờ, à không, 8 giờ
+    tối nay')."""
     day = say_day(ctx.now, dt, ctx.rng)
     if day in ("hôm nay", "nay", "bữa nay"):
         day = ctx.pick("nay", "hôm nay")
-    return f"{say_time(dt.hour, dt.minute, ctx.rng)} {day}"
+    said = say_time(dt.hour, dt.minute, ctx.rng)
+    if ctx.voice.disfluent:
+        d = dt + timedelta(minutes=ctx.voice.drng.choice([-60, -30, 30, 60]))
+        if d.date() == dt.date():
+            said = ctx.voice.repair(said, say_time(d.hour, d.minute, ctx.voice.drng))
+    return f"{said} {day}"
 
 
 def say_minutes(n: int, ctx: Ctx) -> str:
     """15 -> 'mười lăm phút', 30 -> 'nửa tiếng', 90 -> 'một tiếng rưỡi', 120 -> 'hai tiếng'."""
     if n == 30 and ctx.chance(0.6):
-        return "nửa tiếng"
-    if n == 90 and ctx.chance(0.6):
-        return ctx.pick("một tiếng rưỡi", "tiếng rưỡi")
-    if n % 60 == 0 and ctx.chance(0.8):
-        return f"{say_int(n // 60, ctx.rng, 0.8)} tiếng"
-    return f"{say_int(n, ctx.rng)} phút"
+        said = "nửa tiếng"
+    elif n == 90 and ctx.chance(0.6):
+        said = ctx.pick("một tiếng rưỡi", "tiếng rưỡi")
+    elif n % 60 == 0 and ctx.chance(0.8):
+        said = f"{say_int(n // 60, ctx.rng, 0.8)} tiếng"
+    else:
+        said = f"{say_int(n, ctx.rng)} phút"
+    if ctx.voice.disfluent:
+        d = n + ctx.voice.drng.choice([-10, -5, 5, 10, 15])
+        if d > 0:
+            said = ctx.voice.repair(said, f"{say_int(d, ctx.voice.drng)} phút")
+    return said
+
+
+def money(ctx: Ctx, amount: int) -> str:
+    """An amount to send (with --disfluent sometimes a wrong amount first, then the one meant)."""
+    said = say_money(amount, ctx.rng)
+    if ctx.voice.disfluent:
+        d = amount + ctx.voice.drng.choice([-1, 1, 2]) * (100_000 if amount < 1_000_000 else 500_000)
+        if d > 0:
+            said = ctx.voice.repair(said, say_money(d, ctx.voice.drng))
+    return said
 
 
 def next_id(items: list[dict], fallback: str) -> str:
@@ -362,8 +384,8 @@ def h3_missing_value(ctx: Ctx):
         wallet["balance"] = amount + ctx.rng.randint(50, 900) * 1000
         who = spoken_name(name)
         if given:
-            ctx.say(ctx.pick(f"chuyển {say_money(amount, ctx.rng)} qua ví cho {who}", f"chuyển ví cho {who} {say_money(amount, ctx.rng)}",
-                             f"gửi {who} {say_money(amount, ctx.rng)} bằng ví điện tử"))
+            ctx.say(ctx.pick(f"chuyển {money(ctx, amount)} qua ví cho {who}", f"chuyển ví cho {who} {money(ctx, amount)}",
+                             f"gửi {who} {money(ctx, amount)} bằng ví điện tử"))
             ctx.call("contacts.search", query=query)
             ctx.call("ewallet.transfer", contact_id=person["id"], amount=amount)
         else:
@@ -584,8 +606,8 @@ def h3_bank_condition(ctx: Ctx):
     small = ctx.rng.choice([300, 500, 800]) * 1000
     otherwise = ctx.chance(0.5)
     rest = f", không thì chuyển {say_money(small, ctx.rng)} thôi" if otherwise else ", không thì thôi"
-    ctx.say(ctx.pick(f"tài khoản thanh toán còn trên {say_money(limit, ctx.rng)} thì chuyển {say_money(big, ctx.rng)} cho {name}{rest}",
-                     f"nếu số dư tài khoản thanh toán hơn {say_money(limit, ctx.rng)} thì chuyển cho {name} {say_money(big, ctx.rng)}{rest}"))
+    ctx.say(ctx.pick(f"tài khoản thanh toán còn trên {say_money(limit, ctx.rng)} thì chuyển {money(ctx, big)} cho {name}{rest}",
+                     f"nếu số dư tài khoản thanh toán hơn {say_money(limit, ctx.rng)} thì chuyển cho {name} {money(ctx, big)}{rest}"))
     ctx.call("banking.get_balance")
     if not above and not otherwise:
         return
@@ -660,14 +682,18 @@ def h3_weather_branch(ctx: Ctx):
         cal["events"].append({"id": i, "title": t, "start": ctx.iso(s), "end": ctx.iso(s + timedelta(hours=1)), "location": "", "status": "confirmed"})
     ctx.rng.shuffle(cal["events"])
     who, send = message_to(ctx)
-    ctx.say(ctx.pick(f"{dword} mưa thì huỷ lịch {title} {dword}, không mưa thì nhắn {who} là {title} vẫn như cũ",
-                     f"xem {dword} có mưa không, mưa thì xoá lịch {title}, còn không thì nhắn {who} là vẫn đi {title}"))
+    # the message is what is said after "là"
+    message = ctx.pick(f"{title} vẫn như cũ", f"vẫn {title}" if title.startswith("đi ") else f"vẫn đi {title}")
+    if message.endswith("như cũ"):
+        ctx.say(f"{dword} mưa thì huỷ lịch {title} {dword}, không mưa thì nhắn {who} là {message}")
+    else:
+        ctx.say(f"xem {dword} có mưa không, mưa thì xoá lịch {title}, còn không thì nhắn {who} là {message}")
     ctx.call("weather.get_forecast", date=ymd(day))
     if rain:
         ctx.call("calendar.list_events")
         ctx.call("calendar.cancel_event", event_id=ids[0])
     else:
-        send(f"{dword} {title} vẫn như cũ")
+        send(message)
 
 
 @template("door_lock", 1.0)
@@ -1022,10 +1048,14 @@ def h3_task_before_event(ctx: Ctx):
         raise Skip("due in the past")
     item = ctx.rng.choice(ITEMS)
     before = ctx.pick("hôm trước", "ngày hôm trước", "trước một ngày") if back == 1 else ctx.pick("hai hôm trước", "trước hai ngày")
-    ctx.say(ctx.pick(f"thêm việc {item} cho buổi {e['title']}, hạn {say_time(h, 0, ctx.rng)} {before}",
-                     f"tạo việc {item}, hạn là {say_time(h, 0, ctx.rng)} {before} buổi {e['title']}"))
+    first = f"thêm việc {item} cho buổi {e['title']}, hạn {say_time(h, 0, ctx.rng)} {before}"
+    second = f"tạo việc {item}, hạn là {say_time(h, 0, ctx.rng)} {before} buổi {e['title']}"
+    said = ctx.pick(first, second)
+    ctx.say(said)
     ctx.call("calendar.list_events")
-    ctx.call("tasks.add", title=item, due=ctx.iso(due))
+    # the title is the task as said, with what it is for when that is said with it (train titles keep it:
+    # "Chuẩn bị tài liệu đào tạo an toàn", "Kiểm tra lại phòng tiếp khách sau khi robot dọn")
+    ctx.call("tasks.add", title=f"{item} cho buổi {e['title']}" if said == first else item, due=ctx.iso(due))
 
 
 PLACES = {"Hà Nội": ["Bệnh viện Bạch Mai", "Nhà hát Lớn", "Công viên Thống Nhất", "Bến xe Mỹ Đình", "Sân bay Nội Bài", "Hồ Gươm"],

@@ -72,6 +72,9 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--voice", type=int, default=None, choices=[1, 2],
                         help="wording version (default 2, or 1 with --eval: the round-1 new-app set is rebuilt unchanged)")
+    parser.add_argument("--disfluent", type=float, default=0.0,
+                        help="share of requests with fillers, a pause or a word said twice; 0.6 times it per spoken value "
+                             "said wrong first and then corrected (default 0: the sets are made as before)")
     args = parser.parse_args()
 
     from lifemate.synth.scenarios import hard_v3, invented_apps, invented_family, invented_services, invented_utilities, public_apps  # noqa: F401  (registers the templates)
@@ -140,7 +143,8 @@ def main() -> None:
         t = rng.choices(templates, weights)[0]
         carrier = rng.choice(carriers)
         sid = f"{name}_{len(samples):05d}"
-        ctx = Ctx(base, pool, carrier, random.Random(rng.random()), sid, base.app_tools, holdout, voice)
+        drng = random.Random(rng.random()) if args.disfluent else None
+        ctx = Ctx(base, pool, carrier, random.Random(rng.random()), sid, base.app_tools, holdout, voice, args.disfluent, drng)
         try:
             t.fn(ctx)
             withdraw = bool(ctx.calls) and t.kind == "act" and rng.random() < args.withdraw
@@ -158,6 +162,8 @@ def main() -> None:
                     "ask" if s["label"]["tool_calls"][-1]["name"] == "sys.ask_missing_info" else "act" for s in samples)
     stats = {"apps": apps, "samples": len(samples), "attempts": attempts, "kinds": dict(kinds), "per_template": dict(made),
              "skipped": dict(skipped.most_common(30))}
+    if args.disfluent:
+        stats["disfluent"] = dict(Counter(m for s in samples for m in s["synth"].get("disfluent", [])))
     (out / f"{name}_stats.json").write_text(json.dumps(stats, indent=1, ensure_ascii=False))
     print(json.dumps({k: v for k, v in stats.items() if k != "skipped"}, ensure_ascii=False))
     print("most skipped:", skipped.most_common(8))
