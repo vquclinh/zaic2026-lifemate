@@ -19,17 +19,17 @@ name snapping), each a config switch, are listed in [docs/architecture_v2.md](do
 | `lifemate/scoring` | exact local metric (bipartite matching, fuzzy F1, state hash), error taxonomy, reports |
 | `lifemate/prompt` | prompt builder shared by inference and training: compact schemas, calendar, history, ID index, token budget |
 | `lifemate/llm` | action grammar (XGrammar JSON schema), step-by-step chat rendering, vLLM and transformers backends, scripted backends for tests |
-| `lifemate/synth` | synthetic training splits: renamed worlds, augmentations checked by replay, scenario templates for the public-test apps and 37 invented apps (`invented/`), speech noise model, split writer, `zaic_tools` shim |
+| `lifemate/synth` | synthetic training splits: renamed worlds, augmentations checked by replay, scenario templates for the public-test apps and the invented apps (`invented/`; round 4: `v4_catalog.py`, eight held out of training), speech noise model, split writer, `zaic_tools` shim |
 | `lifemate/training` | trajectories from gold replays and rollouts, training sequences, batched rollouts, RSFT / DPO / verifier sets |
 | `lifemate/agent` | action parsing, internal helpers (`local.calc`, `local.time`), plan step, candidate selection and adaptive voting, verifier, the agent loop |
 | `lifemate/guard` | pre-execution checks (including grounding of exact-match text), name snapping, and their calibration on gold calls |
 | `lifemate/asr` | Qwen3-ASR and PhoWhisper backends, bias text, WER / CER |
 | `lifemate/runtime` | two-phase pipeline (ASR, then agent), CLI, time budgets, determinism |
 | `configs` | `system_a.yaml`, `system_b.yaml`, `fallback_qwen3.yaml`, `oracle.yaml`, `gold_asr.yaml` |
-| `eval` | dev split, unseen-app dev split, evaluation, scoring, ASR benchmark, transcript cache of a split, token statistics, guard calibration |
-| `notebooks` | Colab: 01 ASR benchmark and fine-tuning, 02 zero-shot baselines, first public submission and upgrade ladder, 03 LLM training (SFT, rollouts, RSFT, DPO, verifier) |
+| `eval` | dev split, unseen-app dev split, evaluation, scoring, ASR benchmark, transcript cache of a split, token statistics, guard calibration, error types and habits of a run |
+| `notebooks` | Colab: 01 ASR benchmark and fine-tuning, 02 zero-shot baselines, first public submission and upgrade ladder, 03 LLM training (SFT, rollouts, RSFT, DPO, verifier), 04 measurements, 05 round 3 (hard requests), 06 round 4 (new apps) |
 | `docker` | scoring image skeleton (offline, models baked in) |
-| `scripts` | model download, parameter count, PhoWhisper fine-tuning, synthetic splits, SFT data, LoRA trainer, scored rollouts, preference sets |
+| `scripts` | model download, parameter count, PhoWhisper fine-tuning, synthetic splits, label checker, SFT data, LoRA trainer, scored rollouts, preference sets |
 | `tests` | unit tests; data tests run when `LIFEMATE_DATA_ROOT` is set |
 
 ## Setup
@@ -79,6 +79,12 @@ python scripts/make_scenarios.py --base $LIFEMATE_DATA_ROOT/train --ids eval/spl
 python scripts/noisy_cache.py --cache result/asr_cache/train.jsonl --base $LIFEMATE_DATA_ROOT/train \
     --ids eval/splits/train_fit_seen.txt --split result/synth/scen_public result/synth/scen_invented \
     --out result/asr_cache/scen_noisy.jsonl
+
+# Round 4: the gate set of the eight held-out apps, the label checker, and the habits of a run's errors
+python scripts/make_scenarios.py --eval --base $LIFEMATE_DATA_ROOT/train --ids eval/splits/train_dev.txt \
+    --holdout eval/splits/holdout_apps.txt --set v4eval --per-app --seed 31 --n 320 --name v4_gate --out result/synth
+python scripts/lint_labels.py --split $LIFEMATE_DATA_ROOT/train result/synth/v4_gate
+python eval/habits.py --run result/eval/v4_gate_sft2 --data result/synth/v4_gate --out result/eval/v4_gate_habits
 ```
 
 Any config field can be overridden with `--set key.sub=value` (YAML values, e.g. `runtime.sample_seconds=null`).

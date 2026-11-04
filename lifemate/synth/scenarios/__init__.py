@@ -64,6 +64,8 @@ class Ctx:
         self.text: str | None = None
         self.allow_noop = False
         self.new_apps: list[str] = []
+        self.authored = False  # round 4: the history was written with the request (Ctx.past), not the carrier's
+        self.noise: list[str] = []  # round 4: the kinds of noise a hand-written request carries (Ctx.say_as)
 
     # -- apps ---------------------------------------------------------------------------------------
     def installed(self, app: str) -> bool:
@@ -120,6 +122,34 @@ class Ctx:
         self.results.append(copy.deepcopy(result))
         return result
 
+    def past(self, user: str, reply: str, *calls: tuple[str, dict]) -> list[dict]:
+        """An earlier turn of this conversation, written with the request (round 4): what the user said, the calls the
+        assistant made (run now, so their effects are already in the state the request starts from, as in train) and its
+        reply. The first such turn replaces the carrier's history, which is unrelated to the request. Returns the results."""
+        if self.calls:
+            raise RuntimeError("history turns come before the request's calls")
+        if not self.authored:
+            self.sample["history"] = []
+            self.authored = True
+        session = self.base.session(self.id, self.state)
+        made, results = [], []
+        for tool, arguments in calls:
+            arguments = {k: v for k, v in arguments.items() if v is not None}
+            result = session.call(tool, arguments)
+            if result.get("ok") is False or result.get("done") is False:
+                raise Skip(f"history call failed: {tool} {result.get('error') or result.get('message')}")
+            made.append({"name": tool, "arguments": copy.deepcopy(arguments)})
+            results.append(copy.deepcopy(result))
+        turn_no = sum(t.get("role") == "user" for t in self.sample["history"]) + 1
+        self.sample["history"].append({"role": "user", "audio": f"audio/{self.id}/{self.id}_u{turn_no}.wav", "audio_text": user})
+        turn = {"role": "assistant", "text": reply}
+        if made:
+            turn["tool_calls"], turn["tool_results"] = made, results
+        self.sample["history"].append(turn)
+        self.state = {app: (st if app == "_meta" else copy.deepcopy(session.states.get(app, st))) for app, st in self.state.items()}
+        self.session = None
+        return results
+
     def ask(self, tool: str, param: str) -> None:
         """Every gold ask in train names exactly one missing parameter (217 of 217), so a template asks for one."""
         self.call(ASK, tool_name=tool, params=[param])
@@ -127,6 +157,15 @@ class Ctx:
     # -- text ---------------------------------------------------------------------------------------
     def say(self, core: str, wrap: bool = True) -> None:
         self.text = self.voice.wrap(core) if wrap else core
+
+    def say_as(self, variants: dict, *noise: str) -> None:
+        """A hand-written request (round 4): `variants` maps a region (north, central, south) to the ways a speaker of that
+        region says it, written whole (opening, particles, pronouns, noise); one is drawn for this speaker's region. `noise`
+        names the kinds of noise the text carries (filler, repair, drop, replace, keep, afterthought, english...)."""
+        options = variants.get(self.voice.region) or [v for vs in variants.values() for v in vs]
+        text = " ".join(self.rng.choice(options).split())
+        self.text = text[:1].upper() + text[1:]
+        self.noise = list(noise)
 
     def pick(self, *options):
         return self.rng.choice(options)
@@ -161,6 +200,10 @@ class Ctx:
         marks = list(self.voice.marks) + (["repair"] if any(r in text for r in REPAIRS) else [])
         if self.voice.disfluent and marks:
             sample["synth"]["disfluent"] = marks
+        if self.authored:
+            sample["synth"]["history"] = "authored"
+        if self.noise:
+            sample["synth"]["noise"] = list(self.noise)
         state = copy.deepcopy(self.state)
         state["_meta"] = dict(state["_meta"], question_id=self.id)
         return sample, state

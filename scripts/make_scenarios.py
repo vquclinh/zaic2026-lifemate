@@ -10,7 +10,10 @@ apps' simulator code, loaded by the split's zaic_tools shim). `--set invented` u
 (lifemate/synth/invented) instead, `--set hard` the round-3 contrastive templates for the train apps
 (lifemate/synth/scenarios/hard_v3.py: ask or act, conditions on results, choosing by a criterion, time arithmetic),
 `--exclude-apps` keeps some apps for an evaluation set, and `--eval --apps ...` writes that set on dev carriers. make_synth.py can then take it as --base to make
-renamed worlds of it. The final requests have no recording: build_sft uses their text (and noisy versions, step D).
+renamed worlds of it. `--set v4` uses the round-4 apps (lifemate/synth/v4_catalog.py: hand-written multi-app
+scenarios with their own history, and templates) except the held-out ones; `--set v4eval --eval` uses only the held-out
+round-4 apps (the gate and evaluation set of notebook 06). The final requests have no recording: build_sft uses their text
+(and noisy versions, step D).
 """
 from __future__ import annotations
 
@@ -33,6 +36,7 @@ from lifemate.synth.invented_catalog import INVENTED_APPS, invented_catalog, inv
 from lifemate.synth.runtime import extend_runtime  # noqa: E402
 from lifemate.synth.scenarios import REGISTRY, Ctx, Skip  # noqa: E402
 from lifemate.synth.split import write_split  # noqa: E402
+from lifemate.synth.v4_catalog import V4_HELDOUT, V4_TRAIN, v4_catalog, v4_modules  # noqa: E402
 from lifemate.synth.world import make_world  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -60,7 +64,8 @@ def main() -> None:
     parser.add_argument("--ids", required=True, help="carrier ids (train_fit or train_fit_seen)")
     parser.add_argument("--holdout", default=None)
     parser.add_argument("--public-tools", default=None, help="copy of the public test tool definitions and code (--set public/all)")
-    parser.add_argument("--set", default="public", choices=["public", "invented", "all", "hard"], help="template set")
+    parser.add_argument("--set", default="public", choices=["public", "invented", "all", "hard", "v4", "v4eval"],
+                        help="template set")
     parser.add_argument("--apps", nargs="*", default=None, help="only the templates of these apps")
     parser.add_argument("--exclude-apps", nargs="*", default=(), help="leave these apps out (kept for an evaluation set)")
     parser.add_argument("--skip-templates", nargs="*", default=(), help="leave these templates out (ones already mastered)")
@@ -70,6 +75,8 @@ def main() -> None:
     parser.add_argument("--out", required=True)
     parser.add_argument("--name", default=None)
     parser.add_argument("--seed", type=int, default=7)
+    parser.add_argument("--per-app", action="store_true",
+                        help="take the apps in turn (each gets the same number of samples), and a template of the app by weight")
     parser.add_argument("--voice", type=int, default=None, choices=[1, 2],
                         help="wording version (default 2, or 1 with --eval: the round-1 new-app set is rebuilt unchanged)")
     parser.add_argument("--disfluent", type=float, default=0.0,
@@ -78,6 +85,9 @@ def main() -> None:
     args = parser.parse_args()
 
     from lifemate.synth.scenarios import hard_v3, invented_apps, invented_family, invented_services, invented_utilities, public_apps  # noqa: F401  (registers the templates)
+    from lifemate.synth.scenarios import v4_heldout  # noqa: F401  (round 4; its templates only serve the v4 apps)
+    if args.set == "v4eval" and not args.eval:
+        parser.error("--set v4eval is an evaluation set: add --eval")
     ids = read_ids(args.ids)
     dev = set(read_ids(ROOT / "eval/splits/train_dev.txt"))
     assert args.eval or not dev & set(ids), "dev samples must not be carriers of training data"
@@ -111,6 +121,16 @@ def main() -> None:
         catalogs.append({"path": str(path.resolve()), "apps": mine})
         entries += inv["apps"]
         apps += mine
+    if args.set in ("v4", "v4eval"):  # round 4: training apps, or only the held-out ones
+        mine = chosen(V4_TRAIN if args.set == "v4" else V4_HELDOUT)
+        cat = dict(v4_catalog())
+        cat["apps"] = [a for a in cat["apps"] if a["id"] in mine]
+        path = out / f"{name}_v4_catalog.json"
+        path.write_text(json.dumps(cat, ensure_ascii=False, indent=1), encoding="utf-8")
+        modules += v4_modules(mine)
+        catalogs.append({"path": str(path.resolve()), "apps": mine})
+        entries += cat["apps"]
+        apps += mine
     entries = [e for e in entries if e["id"] in apps]
     extend_runtime(base.module, modules)
     known = {a["id"] for a in base.catalog["apps"]}
@@ -140,7 +160,12 @@ def main() -> None:
     attempts = 0
     while len(samples) < args.n and attempts < args.n * 20:
         attempts += 1
-        t = rng.choices(templates, weights)[0]
+        if args.per_app:  # the apps in turn, so that each gets the same number of samples
+            app_list = sorted({t.app for t in templates})
+            app_t = [t for t in templates if t.app == app_list[len(samples) % len(app_list)]]
+            t = rng.choices(app_t, [t.weight for t in app_t])[0]
+        else:
+            t = rng.choices(templates, weights)[0]
         carrier = rng.choice(carriers)
         sid = f"{name}_{len(samples):05d}"
         drng = random.Random(rng.random()) if args.disfluent else None

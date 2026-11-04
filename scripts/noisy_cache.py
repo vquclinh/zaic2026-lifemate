@@ -7,7 +7,8 @@ build_sft.py --cache like a real one.
         --out runs/asr_cache/scen_noisy.jsonl
 
 The final request gets a synthetic N-best. History turns are the carrier's (a train_fit sample), so they get the
-carrier's real cached transcripts. The model is calibrated so the synthetic 1-best WER matches the real one on a
+carrier's real cached transcripts; a history written with the request (round 4, synth.history == "authored") gets
+synthetic noise like the request. The model is calibrated so the synthetic 1-best WER matches the real one on a
 held-out fifth of train_fit, and the report (printed, and written next to --out) compares the two.
 """
 from __future__ import annotations
@@ -90,7 +91,9 @@ def main() -> None:
         for split_dir in args.split:
             split = Split.load(split_dir)
             for s in split.samples:
-                carrier = cache.get(s.get("carrier_id") or "")
+                # a history written with the request (round 4) is not the carrier's: it gets synthetic noise too
+                authored = (s.get("synth") or {}).get("history") == "authored"
+                carrier = None if authored else cache.get(s.get("carrier_id") or "")
                 turns = user_turns(s)
                 history = {}
                 for t in turns[:-1]:
