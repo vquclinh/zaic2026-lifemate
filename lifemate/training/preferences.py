@@ -12,6 +12,12 @@
 
 Contexts are compared with the plan's free "request" text left out (only its mode and calls), since the gold plan's
 request is the reference transcript and a rollout writes its own.
+
+Round 5 (scripts/dpo_pairs.py) sorts the pairs by the error they correct (pair_kind): the decisions (ask or act, go on
+or stop, the plan's mode) and the rest (another tool, other arguments, unparsable output). A pair at the plan step
+gets the chosen plan's request on both sides (align_plan_request): the request tokens are then the same in both
+sequences and cancel in the DPO margin, so the pair teaches the mode and the calls only and never pushes down the
+model's own rewrite of what it heard.
 """
 from __future__ import annotations
 
@@ -19,9 +25,16 @@ import hashlib
 import json
 
 from ..agent.actions import STOP, parse_action
-from ..agent.plan import parse_plan
+from ..agent.plan import parse_plan, plan_text
 from ..agent.verifier import verifier_messages
+from ..io.catalog import ASK_TOOL
 from ..scoring.matching import calls_match
+
+# decisions first: the error type round 5 targets (about 40% of sft2's errors on dev and unseen-app dev)
+DECISION_KINDS = ("should_ask", "should_not_ask", "should_stop", "stopped_early",
+                  "plan_should_ask", "plan_should_not_ask", "plan_mode")
+OTHER_KINDS = ("plan_calls", "wrong_tool", "wrong_args", "invalid")
+PAIR_KINDS = DECISION_KINDS + OTHER_KINDS
 
 
 def _plan_key(text: str) -> str | None:
@@ -130,3 +143,75 @@ def build_sets(gold_rows: list[dict], rollout_rows: list[dict], fuzzy_of, perfec
     stats["pairs"] = len(dpo)
     stats["rsft"] = len(rsft)
     return {"rsft": rsft, "dpo": dpo, "verifier": verifier, "stats": stats}
+
+
+def pair_kind(chosen: str, rejected: str) -> str:
+    """The error a pair corrects (one of PAIR_KINDS), from the good action and the rollout's action at that step:
+
+    - plan step: plan_should_ask (asked for nothing where the gold plan asks), plan_should_not_ask, plan_mode (act
+      against none), plan_calls (same mode, other tools);
+    - actions: should_ask (acted where gold asks), should_not_ask (asked where gold acts or stops), should_stop (one
+      more call where gold ends), stopped_early (ended where gold calls), wrong_tool, wrong_args;
+    - invalid: the rollout's output did not parse as an action (or as a plan at the plan step).
+    """
+    plan_c, plan_r = parse_plan(chosen), parse_plan(rejected)
+    if plan_c is not None:
+        if plan_r is None:
+            return "invalid"
+        if plan_c["mode"] == plan_r["mode"]:
+            return "plan_calls"
+        if plan_c["mode"] == "ask":
+            return "plan_should_ask"
+        if plan_r["mode"] == "ask":
+            return "plan_should_not_ask"
+        return "plan_mode"
+    good, bad = parse_action(chosen), parse_action(rejected)
+    if bad.kind == "invalid" or plan_r is not None:
+        return "invalid"
+    if good.name == ASK_TOOL and bad.name != ASK_TOOL:
+        return "should_ask"
+    if bad.name == ASK_TOOL and good.name != ASK_TOOL:
+        return "should_not_ask"
+    if good.kind == STOP and bad.kind != STOP:
+        return "should_stop"
+    if bad.kind == STOP and good.kind != STOP:
+        return "stopped_early"
+    if good.name != bad.name:
+        return "wrong_tool"
+    return "wrong_args"
+
+
+def align_plan_request(chosen: str, rejected: str) -> str:
+    """The rejected plan with the chosen plan's request (both plans), else `rejected` unchanged."""
+    plan_c, plan_r = parse_plan(chosen), parse_plan(rejected)
+    if plan_c is None or plan_r is None:
+        return rejected
+    return plan_text(plan_c["request"], plan_r["mode"], plan_r["calls"])
+
+
+def select_pairs(rows: list[dict], max_per_sample: int = 2) -> tuple[list[dict], dict]:
+    """Pairs for training from build_sets' DPO rows: each row gets its "kind" and an aligned plan request, exact
+    duplicates are dropped, and each sample keeps at most `max_per_sample` pairs, decisions first (then in the order
+    of PAIR_KINDS, then file order). Returns the kept rows and counts of what was left out."""
+    order = {k: i for i, k in enumerate(PAIR_KINDS)}
+    by_sample: dict[tuple, list[dict]] = {}
+    dropped = {"duplicate": 0, "same_after_alignment": 0, "over_cap": 0}
+    seen = set()
+    for row in rows:
+        rejected = align_plan_request(row["chosen"], row["rejected"])
+        if rejected == row["chosen"]:
+            dropped["same_after_alignment"] += 1
+            continue
+        key = (row["id"], context_key(row["messages"]), row["chosen"], rejected)
+        if key in seen:
+            dropped["duplicate"] += 1
+            continue
+        seen.add(key)
+        new = dict(row, rejected=rejected, kind=pair_kind(row["chosen"], rejected))
+        by_sample.setdefault((row["id"], row.get("transcripts")), []).append(new)
+    kept = []
+    for group in by_sample.values():
+        group = sorted(group, key=lambda r: order[r["kind"]])  # stable: file order within a kind
+        kept += group[:max_per_sample]
+        dropped["over_cap"] += max(0, len(group) - max_per_sample)
+    return kept, dropped

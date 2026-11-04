@@ -171,7 +171,7 @@ def lint_split(split_dir: str | Path) -> dict:
             if LEVEL[rule] == "error":
                 bad.add(s["id"])
     n = sum("label" in s for s in split.samples)
-    return {"split": str(split_dir), "samples": n, "samples_with_errors": len(bad),
+    return {"split": str(split_dir), "samples": n, "samples_with_errors": len(bad), "error_ids": sorted(bad),
             "rules": {r: {"level": LEVEL[r], "count": per_rule.get(r, 0), "examples": examples.get(r, [])} for r in LEVEL}}
 
 

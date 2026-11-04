@@ -27,7 +27,7 @@ name snapping), each a config switch, are listed in [docs/architecture_v2.md](do
 | `lifemate/runtime` | two-phase pipeline (ASR, then agent), CLI, time budgets, determinism |
 | `configs` | `system_a.yaml`, `system_b.yaml`, `fallback_qwen3.yaml`, `oracle.yaml`, `gold_asr.yaml` |
 | `eval` | dev split, unseen-app dev split, evaluation, scoring, ASR benchmark, transcript cache of a split, token statistics, guard calibration, error types and habits of a run |
-| `notebooks` | Colab: 01 ASR benchmark and fine-tuning, 02 zero-shot baselines, first public submission and upgrade ladder, 03 LLM training (SFT, rollouts, RSFT, DPO, verifier), 04 measurements, 05 round 3 (hard requests), 06 round 4 (new apps) |
+| `notebooks` | Colab: 01 ASR benchmark and fine-tuning, 02 zero-shot baselines, first public submission and upgrade ladder, 03 LLM training (SFT, rollouts, RSFT, DPO, verifier), 04 measurements, 05 round 3 (hard requests), 06 round 4 (new apps), 07 round 5 (on-policy DPO on sft2's own errors) |
 | `docker` | scoring image skeleton (offline, models baked in) |
 | `scripts` | model download, parameter count, PhoWhisper fine-tuning, synthetic splits, label checker, SFT data, LoRA trainer, scored rollouts, preference sets |
 | `tests` | unit tests; data tests run when `LIFEMATE_DATA_ROOT` is set |
@@ -85,6 +85,11 @@ python scripts/make_scenarios.py --eval --base $LIFEMATE_DATA_ROOT/train --ids e
     --holdout eval/splits/holdout_apps.txt --set v4eval --per-app --seed 31 --n 320 --name v4_gate --out result/synth
 python scripts/lint_labels.py --split $LIFEMATE_DATA_ROOT/train result/synth/v4_gate
 python eval/habits.py --run result/eval/v4_gate_sft2 --data result/synth/v4_gate --out result/eval/v4_gate_habits
+
+# Round 5: pairs at the first wrong step of the model's own rollouts, sorted by the error they correct, and the gate
+python scripts/build_preferences.py --data result/synth/dpo_hard --gold result/sft/dpo_hard.jsonl \
+    --rollouts result/rollouts/dpo_hard.jsonl --out result/pref/dpo_hard
+python scripts/dpo_pairs.py --pref result/pref/dpo_hard --data result/synth/dpo_hard --out result/pairs
 ```
 
 Any config field can be overridden with `--set key.sub=value` (YAML values, e.g. `runtime.sample_seconds=null`).
