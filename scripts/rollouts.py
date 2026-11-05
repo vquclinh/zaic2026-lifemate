@@ -9,6 +9,10 @@ threads and share batched vLLM calls (training/batching.py). Reward = 1[state ha
         --ids eval/splits/train_fit.txt --cache runs/asr_cache/train_system_a_phowhisper_ft_bias10.jsonl \
         --k 4 --out runs/rollouts/sft1.jsonl --set llm.args.adapters={executor:/content/adapters/executor_sft} \
         llm.args.roles={executor:executor,plan:executor} llm.args.render=incremental plan.enabled=true
+
+--measure (round 8: how much a selector could gain on dev and unseen) allows measurement ids (dev, unseen) and writes
+only {"id", "rollout", "seed", "score", "calls", "measure": true} per rollout, without the conversation, so the rows
+cannot become training data (eval/ceiling.py reads them).
 """
 from __future__ import annotations
 
@@ -46,6 +50,8 @@ def main() -> None:
     parser.add_argument("--temperature", type=float, default=1.0)
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--out", required=True)
+    parser.add_argument("--measure", action="store_true",
+                        help="measurement only: dev/unseen ids allowed, rows carry scores and calls, no conversation")
     parser.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE")
     args = parser.parse_args()
 
@@ -56,7 +62,9 @@ def main() -> None:
     ids = {x.strip() for x in Path(args.ids).read_text().splitlines() if x.strip()}
     dev = {x.strip() for x in (ROOT / "eval/splits/train_dev.txt").read_text().splitlines() if x.strip()}
     samples = [s for s in split.samples if s["id"] in ids or s.get("source_id") in ids]  # synthetic: by source
-    assert not [s for s in samples if s["id"] in dev or s.get("source_id") in dev], "dev ids must not be used for training"
+    if not args.measure:
+        assert not [s for s in samples if s["id"] in dev or s.get("source_id") in dev], \
+            "dev ids must not be used for training"
     cache = {r["id"]: r for r in read_jsonl(args.cache)} if args.cache else None
     source = "asr" if cache else "reference"
 
@@ -80,7 +88,7 @@ def main() -> None:
         s, k = job
         if not hasattr(local, "agent"):
             local.agent = Agent(config, split, None)
-            local.agent.keep_messages = True
+            local.agent.keep_messages = not args.measure
             local.scorer = Scorer(local.agent.zaic, local.agent.catalog)
         agent = local.agent
         seed = args.seed * 1_000_003 + zlib.crc32(s["id"].encode()) % 100_000 * 101 + k
@@ -91,8 +99,12 @@ def main() -> None:
         finally:
             batcher.leave()
         score = local.scorer.score(s, line["tool_calls"], line["state_hash"])
-        row = trajectory(s, record, score, "rollout", source, config.plan.enabled, rollout=k, seed=seed,
-                         stop_trace=[st.get("kind") for st in record.get("trace", {}).get("steps", [])])
+        if args.measure:
+            row = {"id": s["id"], "rollout": k, "seed": seed, "score": score.to_dict(), "calls": line["tool_calls"],
+                   "measure": True}
+        else:
+            row = trajectory(s, record, score, "rollout", source, config.plan.enabled, rollout=k, seed=seed,
+                             stop_trace=[st.get("kind") for st in record.get("trace", {}).get("steps", [])])
         with write_lock:
             scores.append(score.score)
             by_id.setdefault(s["id"], []).append(score.score)

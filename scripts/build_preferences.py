@@ -27,9 +27,11 @@ def main() -> None:
     parser.add_argument("--rollouts", nargs="+", required=True)
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
+    rollouts = [r for p in args.rollouts for r in read_jsonl(p)]
+    if any(r.get("measure") for r in rollouts):  # rollouts.py --measure rows come from dev / unseen
+        raise SystemExit("measurement rollouts (rollouts.py --measure) are never training data")
     catalog = Catalog.load(Split.load(args.data).catalog_path)
     gold = [r for p in args.gold for r in read_jsonl(p)]
-    rollouts = [r for p in args.rollouts for r in read_jsonl(p)]
     sets = build_sets(gold, rollouts, catalog.fuzzy_params)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
