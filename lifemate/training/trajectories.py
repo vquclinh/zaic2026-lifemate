@@ -42,8 +42,8 @@ class GoldLLM(OracleLLM):
     def count_tokens(self, messages: list[dict]) -> int:
         return self.counter(messages) if self.counter else super().count_tokens(messages)
 
-    def plan(self) -> str:
-        plan = json.loads(super().plan())
+    def plan(self, modes: list[str] | None = None) -> str:
+        plan = json.loads(super().plan(modes))
         return plan_text(self.request, plan["mode"], plan["calls"])
 
 

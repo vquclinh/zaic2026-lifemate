@@ -93,17 +93,22 @@ def export_for_vllm(out: Path, model_dir: Path) -> dict:
 NESTED = r"^base_model\.model\.model\.language_model\.layers\."
 
 
-def load_init_adapter(model, path: str):
+def load_init_adapter(model, path: str, dropout: float | None = None):
     """The starting adapter of --init-adapter, trainable. An adapter this script saved carries the base checkpoint's
     weight names (export_for_vllm: model.language_model.layers.N), while transformers names the text model's modules
     model.layers.N; PEFT then loads none of the weights and only warns, so the run would start from a zero adapter.
-    The names are mapped back, and every weight of the file must be in the model afterwards, or the run stops."""
+    The names are mapped back, and every weight of the file must be in the model afterwards, or the run stops.
+    `dropout` replaces the adapter's LoRA dropout (GRPO: 0, so the trained policy is the sampled one)."""
     import torch
-    from peft import PeftModel
+    from peft import PeftConfig, PeftModel
     from safetensors import safe_open
     nested = any(".language_model.layers." in name for name, _ in model.named_modules())
     mapping = None if nested else {r"^model\.language_model\.layers\.": "model.layers."}
-    peft_model = PeftModel.from_pretrained(model, path, is_trainable=True, key_mapping=mapping)
+    config = None
+    if dropout is not None:
+        config = PeftConfig.from_pretrained(path)
+        config.lora_dropout = dropout
+    peft_model = PeftModel.from_pretrained(model, path, is_trainable=True, key_mapping=mapping, config=config)
     params = dict(peft_model.named_parameters())
     bad, n = [], 0
     with safe_open(str(Path(path) / "adapter_model.safetensors"), "pt") as f:

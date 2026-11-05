@@ -88,22 +88,33 @@ class Batcher:
 
 
 class ThreadLLM:
-    """The backend one rollout sees: the shared engine through the batcher, with the rollout's own seed."""
+    """The backend one rollout sees: the shared engine through the batcher, with the rollout's own seed.
 
-    def __init__(self, batcher: Batcher, seed: int):
+    With `keep_samples`, every decode call is recorded in `samples` (GRPO, training/grpo.py): the decoded text, the
+    token ids and the engine's log-probability of them (log-probabilities are requested for this; they do not change
+    what is sampled)."""
+
+    def __init__(self, batcher: Batcher, seed: int, keep_samples: bool = False):
         self.batcher = batcher
         self.backend = batcher.backend
         self.seed = seed
         self.n_calls = 0
+        self.samples: list[dict] | None = [] if keep_samples else None
 
     def candidates(self, messages: list[dict], schema: dict | None, n: int = 1, start: int = 0,
                    role: str = "executor", top_logprobs: int | None = None) -> list[Candidate]:
         seed = self.seed + 7919 * self.n_calls  # a new seed at every step of the rollout
         self.n_calls += 1
-        top = {"top_logprobs": top_logprobs} if top_logprobs is not None else {}
-        prompts, params, loras = self.backend.prepare(messages, schema, n, start, role, seed=seed, **top)
+        logprobs = top_logprobs if top_logprobs is not None else (0 if self.samples is not None else None)
+        extra = {"top_logprobs": logprobs} if logprobs is not None else {}
+        prompts, params, loras = self.backend.prepare(messages, schema, n, start, role, seed=seed, **extra)
         outputs = self.batcher.submit(prompts, params, loras)
-        return self.backend.collect(outputs, top=True) if top else self.backend.collect(outputs)
+        if self.samples is not None:
+            for o in outputs:
+                out = o.outputs[0]
+                self.samples.append({"text": out.text, "ids": [int(t) for t in out.token_ids or []],
+                                     "logprob": out.cumulative_logprob, "finish": out.finish_reason})
+        return self.backend.collect(outputs, top=True) if top_logprobs is not None else self.backend.collect(outputs)
 
     def count_tokens(self, messages: list[dict]) -> int:
         return self.backend.count_tokens(messages)
