@@ -149,10 +149,14 @@ class Agent:
                           grounding=grounding,
                           snapper=Snapper.from_sample(sample, g.snap_ratio) if g.snap else None)
             a, p, v = self.config.agent, self.config.plan, self.config.verifier
-            plan = None
+            plan = plan_ask = None
             if p.enabled:
                 schema = plan_schema(self.catalog, installed, p.request_chars, p.max_calls)
-                plan = lambda messages: llm.candidates(messages, schema, p.candidates, role="plan")  # noqa: E731
+                top = {"top_logprobs": p.top_logprobs} if p.mode_probs or p.ask_threshold is not None else {}
+                plan = lambda messages: llm.candidates(messages, schema, p.candidates, role="plan", **top)  # noqa: E731
+                if p.ask_threshold is not None:
+                    ask_schema = plan_schema(self.catalog, installed, p.request_chars, p.max_calls, modes=("ask",))
+                    plan_ask = lambda messages: llm.candidates(messages, ask_schema, 1, role="plan")  # noqa: E731
 
             def decode(messages, n=a.candidates, start=0):
                 return llm.candidates(messages, self._schema(installed, guard.ids), n, start=start, role="executor")
@@ -165,8 +169,9 @@ class Agent:
                                           max_internal=a.max_internal, max_rejected=a.max_rejected,
                                           stop_after_ask=a.stop_after_ask, filter_candidates=a.filter_candidates,
                                           tie_break=a.tie_break, plan_stop_on_none=p.stop_on_none,
+                                          plan_ask_threshold=p.ask_threshold,
                                           adaptive=adaptive, verify_below=v.below, verify_top=v.top),
-                              deadline, plan, verify)
+                              deadline, plan, verify, plan_ask)
             record["trace"] = trace.to_dict()
             if self.keep_messages:
                 record["messages"] = conv.messages()

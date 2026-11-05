@@ -15,6 +15,11 @@ Usage facts checked against the vLLM 0.31 sources and the Qwen3.5 model card / c
   tie-break between candidates (agent/select.py);
 - LoRA adapters: LLM(enable_lora=True, max_loras=k, max_lora_rank=r) and generate(..., lora_request=[LoRARequest(name,
   int_id, path) or None per prompt]); one engine serves every role, the base weights are shared;
+- SamplingParams(logprobs=k) also gives, for every generated token, a dict {token id: Logprob(logprob, rank,
+  decoded_token)} of the top-k tokens plus the sampled one (flat_logprobs is off by default). The logits are masked
+  by the grammar before the sampler computes them (gpu_model_runner applies the bitmask first), so at the mode value
+  only tokens the grammar allows have probability; the plan step reads that position to get P(act / ask / none)
+  (agent/plan.py, mode_probs);
 - the verifier reads the top-20 next-token log-probabilities (logprobs=20, the engine's default max_logprobs) and
   compares the probability mass of "yes" and "no" tokens.
 
@@ -125,21 +130,25 @@ class VLLMBackend:
         return [self.loras[name] for name in ([names] if isinstance(names, str) else names)]
 
     def candidates(self, messages: list[dict], schema: dict | None, n: int = 1, start: int = 0,
-                   role: str = "executor") -> list[Candidate]:
+                   role: str = "executor", top_logprobs: int | None = None) -> list[Candidate]:
         """Candidates start .. start+n-1: the greedy output of each adapter of the role first, then seeded samples,
         decoded in one batch (the shared prompt is computed once thanks to prefix caching). Seeds are fixed, so the
-        sequence is reproducible and adaptive voting can extend it."""
-        prompts, requests, loras = self.prepare(messages, schema, n, start, role)
+        sequence is reproducible and adaptive voting can extend it. With `top_logprobs` = k, every candidate also
+        carries its decoded tokens and the top-k alternatives of each (Candidate.tokens / .top)."""
+        prompts, requests, loras = self.prepare(messages, schema, n, start, role, top_logprobs=top_logprobs)
         kwargs = {"lora_request": loras} if self.loras else {}
-        return self.collect(self.llm.generate(prompts, requests, use_tqdm=False, **kwargs))
+        return self.collect(self.llm.generate(prompts, requests, use_tqdm=False, **kwargs),
+                            top=top_logprobs is not None)
 
     def prepare(self, messages: list[dict], schema: dict | None, n: int = 1, start: int = 0,
-                role: str = "executor", seed: int | None = None) -> tuple[list, list, list]:
+                role: str = "executor", seed: int | None = None,
+                top_logprobs: int | None = None) -> tuple[list, list, list]:
         """(prompts, sampling parameters, LoRA requests) of candidates start .. start+n-1."""
         prompt = self.prompt(messages)
         seed = self.config.seed if seed is None else seed
         adapters = self._adapters(role)
-        common = dict(max_tokens=self.config.max_tokens, logprobs=0 if start + n > 1 else None)
+        logprobs = top_logprobs if top_logprobs is not None else (0 if start + n > 1 else None)
+        common = dict(max_tokens=self.config.max_tokens, logprobs=logprobs)
         requests, loras = [], []
         for i in range(start, start + max(n, 1)):
             if i < len(adapters) and self.config.greedy_first:
@@ -151,14 +160,29 @@ class VLLMBackend:
             loras.append(adapters[i % len(adapters)])
         return [prompt] * len(requests), requests, loras
 
-    @staticmethod
-    def collect(outputs) -> list[Candidate]:
+    def collect(self, outputs, top: bool = False) -> list[Candidate]:
         result = []
         for o in outputs:
             out = o.outputs[0]
             total, length = out.cumulative_logprob, len(out.token_ids or [])
-            result.append(Candidate(out.text, total / length if total is not None and length else 0.0))
+            candidate = Candidate(out.text, total / length if total is not None and length else 0.0)
+            if top and out.logprobs:
+                candidate.tokens, candidate.top = self._tokens_and_top(out.token_ids, out.logprobs)
+            result.append(candidate)
         return result
+
+    def _token_text(self, token_id: int, entry) -> str:
+        text = getattr(entry, "decoded_token", None)
+        return text if text is not None else self.tokenizer.decode([token_id])
+
+    def _tokens_and_top(self, token_ids, logprobs) -> tuple[list[str], list[list[tuple[str, float]]]]:
+        tokens, top = [], []
+        for token_id, alternatives in zip(token_ids, logprobs):
+            alternatives = alternatives or {}
+            entry = alternatives.get(token_id)
+            tokens.append(self._token_text(token_id, entry) if entry is not None else self.tokenizer.decode([token_id]))
+            top.append([(self._token_text(t, lp), float(lp.logprob)) for t, lp in alternatives.items()])
+        return tokens, top
 
     def verify(self, conversations: list[list[dict]], role: str = "verifier") -> list[float]:
         """P(yes) / (P(yes) + P(no)) of the next token after each conversation (agent/verifier.py)."""

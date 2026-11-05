@@ -19,16 +19,20 @@ from ..agent.actions import canonical_call, parse_action
 @dataclass
 class Candidate:
     """One decoded output. `logprob` is the mean token log-probability (0.0 when the backend does not report it);
-    the first candidate of a list is always the greedy one."""
+    the first candidate of a list is always the greedy one. `tokens` (the decoded tokens) and `top` (per token, the
+    top alternatives as (text, log-probability)) are filled only when the caller asks for top log-probabilities
+    (plan mode probabilities, agent/plan.py)."""
     text: str
     logprob: float = 0.0
+    tokens: list[str] | None = None
+    top: list[list[tuple[str, float]]] | None = None
 
 
 class LLMBackend(Protocol):
     def step(self, messages: list[dict], schema: dict | None) -> str: ...
 
     def candidates(self, messages: list[dict], schema: dict | None, n: int, start: int = 0,
-                   role: str = "executor") -> list[Candidate]: ...
+                   role: str = "executor", top_logprobs: int | None = None) -> list[Candidate]: ...
 
     def count_tokens(self, messages: list[dict]) -> int: ...
 
@@ -61,19 +65,22 @@ class OracleLLM:
         self.i = 0
 
     def candidates(self, messages: list[dict], schema: dict | None, n: int = 1, start: int = 0,
-                   role: str = "executor") -> list[Candidate]:
+                   role: str = "executor", top_logprobs: int | None = None) -> list[Candidate]:
         if start > 0:  # deterministic: more samples would all be the same action
             return []
         if schema is not None and "mode" in (schema.get("properties") or {}):
-            return [Candidate(self.plan())]
+            return [Candidate(self.plan(schema["properties"]["mode"].get("enum")))]
         return [Candidate(self.step(messages, schema))]
 
-    def plan(self) -> str:
-        """The plan that the gold calls imply (plan step of the agent, see agent/plan.py)."""
+    def plan(self, modes: list[str] | None = None) -> str:
+        """The plan that the gold calls imply (plan step of the agent, see agent/plan.py); a schema that allows one
+        mode only (a forced plan) gets that mode."""
         from ..agent.plan import plan_text
         from ..io.catalog import ASK_TOOL
         names = [c["name"] for c in self.calls]
         mode = "none" if not names else ("ask" if names[-1] == ASK_TOOL else "act")
+        if modes and len(modes) == 1:
+            mode = modes[0]
         return plan_text("", mode, names)
 
     def step(self, messages: list[dict], schema: dict | None) -> str:
@@ -97,7 +104,7 @@ class ScriptedLLM(OracleLLM):
         self.texts = list(texts)
 
     def candidates(self, messages: list[dict], schema: dict | None, n: int = 1, start: int = 0,
-                   role: str = "executor") -> list[Candidate]:
+                   role: str = "executor", top_logprobs: int | None = None) -> list[Candidate]:
         """An entry of `texts` may be a list: the candidates of one step, greedy first. With start > 0 (adaptive
         voting asks for more), the next entry is read as the extra candidates of the same step."""
         if self.i >= len(self.texts):

@@ -5,6 +5,9 @@ action, or a list of candidates (greedy first) from which agent/select.py picks 
 `plan(messages)`, when given, returns the candidates of the plan step (agent/plan.py), decoded once before the first
 action. `env` is the sample's single ToolEnv session.
 
+`plan_ask(messages)`, when given with `plan_ask_threshold`, decodes the plan again with the mode fixed to "ask"; it is
+used when the first plan did not ask but gave P(ask) >= the threshold (agent/plan.py, ask threshold).
+
 Round-2 additions, each off by default: adaptive voting (`decode(messages, n, start)` is then called in rounds, see
 agent/select.py), a verifier for split votes (`verify`, agent/verifier.py), and name snapping of the chosen call
 (`guard.snapper`, guard/snapping.py).
@@ -21,7 +24,7 @@ from ..llm.base import Candidate
 from ..prompt.builder import Conversation, action_text
 from .actions import STOP, parse_action
 from .internal_tools import run_internal
-from .plan import choose_plan, plan_text
+from .plan import choose_plan, mode_probs, plan_text
 from .select import AdaptiveConfig, SelectConfig, adaptive_select, select
 from .verifier import Verify, rerank
 
@@ -36,6 +39,7 @@ class AgentConfig:
     filter_candidates: bool = True  # drop candidates that fail a hard guard check before voting
     tie_break: str = "greedy"  # greedy | logprob, between equally voted candidates
     plan_stop_on_none: bool = False  # a plan with mode "none" ends the sample without any call
+    plan_ask_threshold: float | None = None  # ask when P(ask) of the greedy plan reaches this (needs plan_ask)
     adaptive: AdaptiveConfig | None = None  # None: decode(messages) once per step; else draw in rounds
     verify_below: float = 0.9  # call the verifier when the vote confidence is below this
     verify_top: int = 3  # leading actions shown to the verifier
@@ -71,7 +75,8 @@ def _shown(text: str) -> str:
 
 def run_agent(conv: Conversation, decode: Callable[..., Decoded], env, guard: Guard, catalog: Catalog,
               now: str, config: AgentConfig | None = None, deadline=None,
-              plan: Callable[[list[dict]], Decoded] | None = None, verify: Verify | None = None) -> AgentTrace:
+              plan: Callable[[list[dict]], Decoded] | None = None, verify: Verify | None = None,
+              plan_ask: Callable[[list[dict]], Decoded] | None = None) -> AgentTrace:
     config = config or AgentConfig()
     trace = AgentTrace()
     start = time.monotonic()
@@ -79,8 +84,20 @@ def run_agent(conv: Conversation, decode: Callable[..., Decoded], env, guard: Gu
     select_config = SelectConfig(filter_guard=config.filter_candidates, tie_break=config.tie_break)
 
     if plan is not None and not (deadline is not None and deadline.expired()):
-        chosen, raw, info = choose_plan(_as_candidates(plan(conv.messages())), config.tie_break)
+        plan_candidates = _as_candidates(plan(conv.messages()))
+        chosen, raw, info = choose_plan(plan_candidates, config.tie_break)
         trace.plan = {"plan": chosen, "raw": raw, **({"vote": info} if info else {})}
+        probs = mode_probs(plan_candidates[0])
+        if probs is not None:
+            trace.plan["mode_probs"] = {k: round(v, 5) for k, v in probs.items()}
+        t = config.plan_ask_threshold
+        if t is not None and plan_ask is not None and chosen is not None and chosen["mode"] != "ask" \
+                and probs is not None and probs["ask"] >= t and not (deadline is not None and deadline.expired()):
+            forced, forced_raw, _ = choose_plan(_as_candidates(plan_ask(conv.messages())), config.tie_break)
+            if forced is not None:
+                trace.plan["switched"] = {"from": chosen, "raw": raw}
+                chosen, raw = forced, forced_raw
+                trace.plan["plan"], trace.plan["raw"] = chosen, raw
         if chosen is not None:
             conv.add_action(plan_text(chosen["request"], chosen["mode"], chosen["calls"]))
             if config.plan_stop_on_none and chosen["mode"] == "none":

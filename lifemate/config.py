@@ -90,6 +90,12 @@ class PlanSection:
     max_calls: int = 6
     candidates: int = 1
     stop_on_none: bool = False
+    # Round 6, ask threshold: ask when P(ask) at the mode of the greedy plan reaches this, even if another mode won
+    # (None: arg-max as before; 0: every plan that did not ask is decoded again as "ask", the measurement run of
+    # eval/ask_threshold.py). mode_probs only records P(act / ask / none) in the trace.
+    ask_threshold: float | None = None
+    mode_probs: bool = False
+    top_logprobs: int = 20
 
 
 @dataclass

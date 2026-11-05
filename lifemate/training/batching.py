@@ -97,11 +97,13 @@ class ThreadLLM:
         self.n_calls = 0
 
     def candidates(self, messages: list[dict], schema: dict | None, n: int = 1, start: int = 0,
-                   role: str = "executor") -> list[Candidate]:
+                   role: str = "executor", top_logprobs: int | None = None) -> list[Candidate]:
         seed = self.seed + 7919 * self.n_calls  # a new seed at every step of the rollout
         self.n_calls += 1
-        prompts, params, loras = self.backend.prepare(messages, schema, n, start, role, seed=seed)
-        return self.backend.collect(self.batcher.submit(prompts, params, loras))
+        top = {"top_logprobs": top_logprobs} if top_logprobs is not None else {}
+        prompts, params, loras = self.backend.prepare(messages, schema, n, start, role, seed=seed, **top)
+        outputs = self.batcher.submit(prompts, params, loras)
+        return self.backend.collect(outputs, top=True) if top else self.backend.collect(outputs)
 
     def count_tokens(self, messages: list[dict]) -> int:
         return self.backend.count_tokens(messages)

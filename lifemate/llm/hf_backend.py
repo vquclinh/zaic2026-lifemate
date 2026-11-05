@@ -57,10 +57,10 @@ class HFBackend:
         return self._cache[key]
 
     def candidates(self, messages: list[dict], schema: dict | None, n: int = 1, start: int = 0,
-                   role: str = "executor"):
+                   role: str = "executor", top_logprobs: int | None = None):
         from .base import Candidate
         if start > 0:
-            return []  # greedy only: n, start and role are ignored
+            return []  # greedy only: n, start, role and top_logprobs are ignored
         return [Candidate(self.step(messages, schema))]
 
     def step(self, messages: list[dict], schema: dict | None) -> str:

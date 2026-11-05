@@ -27,7 +27,7 @@ name snapping), each a config switch, are listed in [docs/architecture_v2.md](do
 | `lifemate/runtime` | two-phase pipeline (ASR, then agent), CLI, time budgets, determinism |
 | `configs` | `system_a.yaml`, `system_b.yaml`, `fallback_qwen3.yaml`, `oracle.yaml`, `gold_asr.yaml` |
 | `eval` | dev split, unseen-app dev split, evaluation, scoring, ASR benchmark, transcript cache of a split, token statistics, guard calibration, error types and habits of a run |
-| `notebooks` | Colab: 01 ASR benchmark and fine-tuning, 02 zero-shot baselines, first public submission and upgrade ladder, 03 LLM training (SFT, rollouts, RSFT, DPO, verifier), 04 measurements, 05 round 3 (hard requests), 06 round 4 (new apps), 07 round 5 (on-policy DPO on sft2's own errors) |
+| `notebooks` | Colab: 01 ASR benchmark and fine-tuning, 02 zero-shot baselines, first public submission and upgrade ladder, 03 LLM training (SFT, rollouts, RSFT, DPO, verifier), 04 measurements, 05 round 3 (hard requests), 06 round 4 (new apps), 07 round 5 (on-policy DPO on sft2's own errors), 08 round 6 (ask threshold on the plan step) |
 | `docker` | scoring image skeleton (offline, models baked in) |
 | `scripts` | model download, parameter count, PhoWhisper fine-tuning, synthetic splits, label checker, SFT data, LoRA trainer, scored rollouts, preference sets |
 | `tests` | unit tests; data tests run when `LIFEMATE_DATA_ROOT` is set |
