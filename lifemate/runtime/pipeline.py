@@ -169,6 +169,7 @@ class Agent:
                                           max_internal=a.max_internal, max_rejected=a.max_rejected,
                                           stop_after_ask=a.stop_after_ask, filter_candidates=a.filter_candidates,
                                           tie_break=a.tie_break, plan_stop_on_none=p.stop_on_none,
+                                          plan_tracker=a.plan_tracker,
                                           plan_ask_threshold=p.ask_threshold,
                                           adaptive=adaptive, verify_below=v.below, verify_top=v.top),
                               deadline, plan, verify, plan_ask)

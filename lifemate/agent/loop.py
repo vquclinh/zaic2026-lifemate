@@ -15,6 +15,7 @@ agent/select.py), a verifier for split votes (`verify`, agent/verifier.py), and 
 from __future__ import annotations
 
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -43,6 +44,9 @@ class AgentConfig:
     adaptive: AdaptiveConfig | None = None  # None: decode(messages) once per step; else draw in rounds
     verify_below: float = 0.9  # call the verifier when the vote confidence is below this
     verify_top: int = 3  # leading actions shown to the verifier
+    # Round 11, plan tracker: when the model stops while a write tool of its own "act" plan was never called, it is
+    # reminded once (a not-executed tool message) and decides again; a second stop ends the turn as before.
+    plan_tracker: bool = False
 
 
 @dataclass
@@ -73,6 +77,27 @@ def _shown(text: str) -> str:
     return action_text(action.name, action.arguments, action.thought) if action.kind != "invalid" else text
 
 
+def undone_writes(trace: AgentTrace, catalog: Catalog) -> list[str]:
+    """Write tools of the chosen "act" plan that were not executed yet, one entry per missing call."""
+    plan = (trace.plan or {}).get("plan") or {}
+    if plan.get("mode") != "act":
+        return []
+    planned = Counter(n for n in plan.get("calls") or [] if n != ASK_TOOL and catalog.kind(n) == "write")
+    left = planned - Counter(c.get("name") for c in trace.calls)
+    out = []
+    for name in plan.get("calls") or []:  # in plan order
+        if left[name] > 0:
+            out.append(name)
+            left[name] -= 1
+    return out
+
+
+def plan_reminder(undone: list[str]) -> str:
+    names = ", ".join(dict.fromkeys(undone))
+    return (f"stop not executed: your plan includes {names}, which has not been called yet. Call it now if the "
+            "request still needs it; if it is not needed after what you have read, answer stop again.")
+
+
 def run_agent(conv: Conversation, decode: Callable[..., Decoded], env, guard: Guard, catalog: Catalog,
               now: str, config: AgentConfig | None = None, deadline=None,
               plan: Callable[[list[dict]], Decoded] | None = None, verify: Verify | None = None,
@@ -81,6 +106,7 @@ def run_agent(conv: Conversation, decode: Callable[..., Decoded], env, guard: Gu
     trace = AgentTrace()
     start = time.monotonic()
     n_invalid = n_internal = n_rejected = 0
+    reminded = False
     select_config = SelectConfig(filter_guard=config.filter_candidates, tie_break=config.tie_break)
 
     if plan is not None and not (deadline is not None and deadline.expired()):
@@ -147,6 +173,13 @@ def run_agent(conv: Conversation, decode: Callable[..., Decoded], env, guard: Gu
             continue
 
         if action.kind == STOP:
+            undone = undone_writes(trace, catalog) if config.plan_tracker and not reminded else []
+            if undone:
+                reminded = True
+                record["reminder"] = undone
+                conv.add_action(action_text(STOP, {}, action.thought))
+                conv.add_feedback(plan_reminder(undone))
+                continue
             trace.stop_reason = "stop"
             break
 
