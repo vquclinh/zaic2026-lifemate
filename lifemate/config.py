@@ -63,6 +63,7 @@ class AgentSection:
     max_rejected: int = 3
     stop_after_ask: bool = True
     plan_tracker: bool = False  # round 11: remind once when stopping with a planned write not called (agent/loop.py)
+    rules: list[str] = field(default_factory=list)  # round 12: hard-coded rule families (agent/rules.py RULE_NAMES)
     candidates: int = 1  # U1: actions decoded per step (greedy + seeded samples), then voted
     filter_candidates: bool = True  # drop candidates that fail a hard guard check before the vote
     tie_break: str = "greedy"  # greedy | logprob

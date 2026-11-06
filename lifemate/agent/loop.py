@@ -5,6 +5,9 @@ action, or a list of candidates (greedy first) from which agent/select.py picks 
 `plan(messages)`, when given, returns the candidates of the plan step (agent/plan.py), decoded once before the first
 action. `env` is the sample's single ToolEnv session.
 
+`rules`, when given, is asked about every proposed call before the guard (agent/rules.py, round 12): it can correct
+the arguments, run a read first, replace the call, or block it with a not-executed message.
+
 `plan_ask(messages)`, when given with `plan_ask_threshold`, decodes the plan again with the mode fixed to "ask"; it is
 used when the first plan did not ask but gave P(ask) >= the threshold (agent/plan.py, ask threshold).
 
@@ -26,6 +29,7 @@ from ..prompt.builder import Conversation, action_text
 from .actions import STOP, parse_action
 from .internal_tools import run_internal
 from .plan import choose_plan, mode_probs, plan_text
+from .rules import Rules
 from .select import AdaptiveConfig, SelectConfig, adaptive_select, select
 from .verifier import Verify, rerank
 
@@ -101,7 +105,7 @@ def plan_reminder(undone: list[str]) -> str:
 def run_agent(conv: Conversation, decode: Callable[..., Decoded], env, guard: Guard, catalog: Catalog,
               now: str, config: AgentConfig | None = None, deadline=None,
               plan: Callable[[list[dict]], Decoded] | None = None, verify: Verify | None = None,
-              plan_ask: Callable[[list[dict]], Decoded] | None = None) -> AgentTrace:
+              plan_ask: Callable[[list[dict]], Decoded] | None = None, rules: Rules | None = None) -> AgentTrace:
     config = config or AgentConfig()
     trace = AgentTrace()
     start = time.monotonic()
@@ -196,6 +200,21 @@ def run_agent(conv: Conversation, decode: Callable[..., Decoded], env, guard: Gu
             continue
 
         call = action.call
+        if rules is not None:  # round 12: hard-coded rule families (agent/rules.py)
+            ruled = rules.before(call)
+            if ruled is not None:
+                record["rule"] = {"rule": ruled.rule, "kind": ruled.kind, **ruled.note}
+                if ruled.kind == "block":
+                    n_rejected += 1
+                    if n_rejected > config.max_rejected:
+                        trace.stop_reason = "too_many_rejections"
+                        break
+                    conv.add_feedback(ruled.feedback)
+                    continue
+                # run / insert / replace: the conversation shows the call that is actually made
+                call = ruled.call
+                record["rule"]["call"] = call
+                conv.replace_last_action(action_text(call["name"], call["arguments"], action.thought))
         verdict = guard.check(call)
         if not verdict.ok:
             n_rejected += 1
@@ -206,12 +225,14 @@ def run_agent(conv: Conversation, decode: Callable[..., Decoded], env, guard: Gu
             conv.add_feedback(verdict.error)
             continue
 
-        result = env.call(action.name, action.arguments)
+        result = env.call(call["name"], call["arguments"])
         guard.record(call, result)
+        if rules is not None:
+            rules.record(call, result)
         trace.calls.append(call)
         record["result"] = result
-        conv.add_result(annotate_result(catalog, action.name, result))
-        if config.stop_after_ask and action.name == ASK_TOOL:
+        conv.add_result(annotate_result(catalog, call["name"], result))
+        if config.stop_after_ask and call["name"] == ASK_TOOL:
             trace.stop_reason = "ask"
             break
     else:

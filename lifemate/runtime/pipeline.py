@@ -16,6 +16,7 @@ import traceback
 from pathlib import Path
 
 from ..agent.loop import AgentConfig, run_agent
+from ..agent.rules import Rules
 from ..agent.plan import plan_schema
 from ..agent.select import AdaptiveConfig
 from ..asr import GoldASR, Transcripts, build_asr, transcribe_sample
@@ -164,6 +165,7 @@ class Agent:
             adaptive = AdaptiveConfig(a.adaptive_first, a.adaptive_step, a.candidates, a.adaptive_confidence) \
                 if a.adaptive else None
             verify = getattr(llm, "verify", None) if v.enabled else None
+            rules = Rules(self.catalog, sample, (transcripts.final_nbest or [""])[0], a.rules) if a.rules else None
             trace = run_agent(conv, decode, env, guard, self.catalog, sample["context"]["current_time"],
                               AgentConfig(max_steps=a.max_steps, max_invalid=a.max_invalid,
                                           max_internal=a.max_internal, max_rejected=a.max_rejected,
@@ -172,7 +174,7 @@ class Agent:
                                           plan_tracker=a.plan_tracker,
                                           plan_ask_threshold=p.ask_threshold,
                                           adaptive=adaptive, verify_below=v.below, verify_top=v.top),
-                              deadline, plan, verify, plan_ask)
+                              deadline, plan, verify, plan_ask, rules)
             record["trace"] = trace.to_dict()
             if self.keep_messages:
                 record["messages"] = conv.messages()

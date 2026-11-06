@@ -83,6 +83,13 @@ class Conversation:
     def add_action(self, action_text: str) -> None:
         self.steps.append({"role": "assistant", "content": action_text})
 
+    def replace_last_action(self, action_text: str) -> None:
+        """Show another action in place of the last one (a rule changed the call before it was made)."""
+        if self.steps and self.steps[-1]["role"] == "assistant":
+            self.steps[-1] = {"role": "assistant", "content": action_text}
+        else:
+            self.add_action(action_text)
+
     def add_result(self, result) -> None:
         self.steps.append(self._tool_message(result))
 

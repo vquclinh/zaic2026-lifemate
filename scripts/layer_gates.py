@@ -33,6 +33,7 @@ import json
 import math
 import sys
 from collections import Counter, defaultdict
+from datetime import datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -316,6 +317,30 @@ class Gates:
         self.note("F fuzzy text -> closest heard span", diffs)
         return [f"- changes {changed} answers; net {paired(diffs)}"]
 
+    # -- R: calendar end set to its documented default -------------------------------------
+    def end_default(self, run: Run, ids: list[str]) -> list[str]:
+        """calendar.create_event without `end`: write end = start + 1 hour, the default the catalog documents. The
+        environment stores the same event either way, so only the call matching changes (gold writes end 27 times in
+        train and leaves it out 12 times)."""
+        diffs, changed = [], 0
+        for sid in ids:
+            old = run.score[sid]["score"]
+            calls = copy.deepcopy(run.calls[sid])
+            touched = False
+            for c in calls:
+                a = c.get("arguments") or {}
+                if c.get("name") == "calendar.create_event" and a.get("start") and not a.get("end"):
+                    try:
+                        a["end"] = (datetime.fromisoformat(a["start"]) + timedelta(hours=1)).isoformat()
+                        touched = True
+                    except ValueError:
+                        pass
+            new = self.rescore(sid, calls) if touched else old
+            changed += touched
+            diffs.append(new - old)
+        self.note("R calendar end = start + 1 h when missing", diffs)
+        return [f"- changes {changed} answers; net {paired(diffs)}"]
+
     # -- S: name snapping replayed on the logged steps ----------------------------------------
     def snapping(self, run: Run, ids: list[str], ratio: float) -> list[str]:
         diffs, changed, skipped = [], 0, 0
@@ -432,6 +457,7 @@ def main() -> None:
             lines += gates.kind_oracle(p, ids) or ["- no wrong arguments"]
             lines += ["", f"### F · fuzzy text set to the closest span of the heard request (F1 >= {args.span_min})"]
             lines += gates.fuzzy_span(p, ids)
+            lines += ["", "### R · calendar.create_event end = start + 1 h when missing"] + gates.end_default(p, ids)
             lines += ["", f"### S · guard.snap replayed offline (ratio {args.snap_ratio})"]
             lines += gates.snapping(p, ids, args.snap_ratio)
             lines += [""]
