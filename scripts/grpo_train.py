@@ -5,8 +5,8 @@
         --rollouts runs/round9/it2/rollouts.jsonl --out runs/round9/it2
 
 Steps, all in one process on one GPU:
-1. rows: training rollouts only (no measurement row, every request from --allowed-ids: train_fit_seen, so no dev,
-   unseen-app or held-out-app request), groups with a score spread, advantage = score - group mean;
+1. rows: training rollouts only (no measurement row, every request from --allowed-ids: train_fit_seen and the ids
+   of synthetic training splits built on its requests, so no dev, unseen-app or held-out-app request), groups with a score spread, advantage = score - group mean;
 2. sequences: each answer is one token sequence rendered as the serving engine renders it (incremental mode), with
    the plan and the accepted actions as targets; an answer is left out when an action was rewritten by the agent
    or re-tokenises to other ids than the sampled ones (counted in train_info.json);
@@ -35,8 +35,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from lifemate.llm.chat import ChatRenderer  # noqa: E402
-from lifemate.training.grpo import (check_training_rows, decoded_actions, group_advantages, minibatches,  # noqa: E402
-                                    read_ids, read_rows, text_mismatch, token_loss, token_match)
+from lifemate.training.grpo import (allowed_ids, check_training_rows, decoded_actions, group_advantages,  # noqa: E402
+                                    minibatches, read_rows, text_mismatch, token_loss, token_match)
 from train_lora import NESTED, export_for_vllm, load_init_adapter  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -133,7 +133,8 @@ def main() -> None:
     parser.add_argument("--state", default=None, help="optimizer.pt of the previous iteration")
     parser.add_argument("--rollouts", nargs="+", required=True)
     parser.add_argument("--out", required=True)
-    parser.add_argument("--allowed-ids", default=str(ROOT / "eval/splits/train_fit_seen.txt"))
+    parser.add_argument("--allowed-ids", nargs="+", default=[str(ROOT / "eval/splits/train_fit_seen.txt")],
+                        help="id files of the training requests (train_fit_seen; ids of synthetic training splits)")
     parser.add_argument("--chat-template", default=None)
     parser.add_argument("--lr", type=float, default=5e-6)
     parser.add_argument("--warmup", type=int, default=4, help="optimizer steps of linear warm-up (over all iterations)")
@@ -166,7 +167,7 @@ def main() -> None:
     info: dict = {"args": vars(args)}
 
     rows = read_rows(args.rollouts)
-    check_training_rows(rows, read_ids(args.allowed_ids))
+    check_training_rows(rows, allowed_ids(args.allowed_ids, ROOT / "eval/splits"))
     kept, groups = group_advantages(rows)
     info["groups"] = groups
     print("groups:", json.dumps(groups), flush=True)
@@ -258,8 +259,8 @@ def main() -> None:
         for g in optimizer.param_groups:
             g["lr"] = lr
         n_mb = sum(len(old[i]) for i in part)
-        sums = {"loss": 0.0, "pg": 0.0, "kl": 0.0, "clipped": 0.0, "ratio": 0.0, "ratio_max": 0.0, "entropy": 0.0,
-                "old_kl": 0.0}
+        sums = {"loss": 0.0, "pg": 0.0, "kl": 0.0, "kl_capped": 0, "clipped": 0.0, "ratio": 0.0, "ratio_max": 0.0,
+                "entropy": 0.0, "old_kl": 0.0}
         for i in part:
             it = items[i]
             lp, ent = token_logprobs(model, torch, it, device, args.temperature, entropy=True)
@@ -277,6 +278,7 @@ def main() -> None:
                 sums["pg"] += pg.sum().item() / n_mb
                 if "k3" in st:
                     sums["kl"] += st["k3"].sum().item() / n_mb
+                    sums["kl_capped"] += int(st["k3_capped"].sum().item())  # tokens whose k3 was capped
                 sums["clipped"] += st["clipped"].float().sum().item() / n_mb
                 sums["ratio"] += st["ratio"].sum().item() / n_mb
                 sums["ratio_max"] = max(sums["ratio_max"], st["ratio"].max().item())

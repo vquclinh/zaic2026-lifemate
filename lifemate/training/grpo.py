@@ -42,6 +42,19 @@ def read_ids(path) -> set[str]:
     return {x.strip() for x in Path(path).read_text().splitlines() if x.strip()}
 
 
+MEASURE_SPLITS = ("train_dev.txt", "train_dev_unseen.txt")
+
+
+def allowed_ids(paths, splits_dir) -> set[str]:
+    """The training requests: the union of the id files `paths` (train_fit_seen, and the ids of synthetic training
+    splits whose carriers are training requests). An id of a measurement set (dev, unseen) is refused."""
+    allowed = set().union(*(read_ids(p) for p in paths))
+    measured = set().union(*(read_ids(Path(splits_dir) / name) for name in MEASURE_SPLITS))
+    if allowed & measured:
+        raise SystemExit(f"the allowed training ids contain measurement ids, e.g. {sorted(allowed & measured)[:3]}")
+    return allowed
+
+
 def read_rows(paths) -> list[dict]:
     rows = []
     for path in paths:
@@ -180,11 +193,17 @@ def iteration_prompts(pool: list[tuple[str, str]], size: int, iteration: int, se
     return [items[j] for j in _cut(len(items), parts)[part]]
 
 
+K3_MAX = 10.0  # verl's low_var_kl clamps k3 to [-10, 10]
+
+
 def token_loss(torch, logp, old, adv: float, eps_low: float, eps_high: float, ref=None, kl_coef: float = 0.0):
     """Per-token loss of one answer and its statistics.
 
-    loss_t = -min(r_t A, clip(r_t, 1 - eps_low, 1 + eps_high) A) + kl_coef * k3_t,  r_t = exp(logp_t - old_t),
-    k3_t = exp(ref_t - logp_t) - (ref_t - logp_t) - 1 (an unbiased, non-negative estimate of KL(policy || ref))."""
+    loss_t = -min(r_t A, clip(r_t, 1 - eps_low, 1 + eps_high) A) + kl_coef * min(k3_t, K3_MAX),
+    r_t = exp(logp_t - old_t), k3_t = exp(ref_t - logp_t) - (ref_t - logp_t) - 1 (an unbiased, non-negative estimate
+    of KL(policy || ref)). k3 grows like exp(ref_t - logp_t): one sampled token the policy finds far less likely than
+    the reference made it 1e3 times its usual size in round 9 (KL 74.8, gradient norm 1349 before clipping, on one
+    step), so it is capped at K3_MAX as verl's "low_var_kl" does (a capped token adds no KL gradient)."""
     ratio = torch.exp(logp - old)
     clipped = torch.clamp(ratio, 1.0 - eps_low, 1.0 + eps_high)
     loss = -torch.minimum(ratio * adv, clipped * adv)
@@ -192,16 +211,22 @@ def token_loss(torch, logp, old, adv: float, eps_low: float, eps_high: float, re
     if ref is not None and kl_coef:
         delta = ref - logp
         k3 = torch.exp(delta) - delta - 1.0
+        stats["k3_capped"] = k3 > K3_MAX
+        k3 = torch.clamp(k3, max=K3_MAX)
         loss = loss + kl_coef * k3
         stats["k3"] = k3
     stats["ratio"] = ratio
     return loss, stats
 
 
-def gate_summary(rows: list[dict]) -> dict:
+def gate_summary(rows: list[dict], pool: str = "not_perfect") -> dict:
     """Per split, from k sampled answers per request (rollouts.py --measure rows with a "split" field): requests,
     mean score, requests whose answers all scored 1, all 0, or differ ("mixed": GRPO can learn from them), and the
-    pool (every request not perfect in all answers)."""
+    pool: every request not perfect in all answers ("not_perfect"), or only the mixed ones ("mixed": the requests of
+    middle difficulty, where the learning signal is largest (Online Difficulty Filtering, arXiv 2504.03380; LIMR,
+    arXiv 2502.11886); a synthetic request that is never right may also have a wrong label)."""
+    if pool not in ("not_perfect", "mixed"):
+        raise ValueError(pool)
     by_split: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
     for r in rows:
         score = r["score"]["score"] if isinstance(r["score"], dict) else r["score"]
@@ -215,5 +240,5 @@ def gate_summary(rows: list[dict]) -> dict:
                       "all_perfect": sum(1 for v in groups.values() if min(v) >= 1.0),
                       "all_zero": sum(1 for v in groups.values() if max(v) <= 0.0),
                       "mixed": len(mixed),
-                      "pool": sorted(i for i, v in groups.items() if min(v) < 1.0)}
+                      "pool": sorted(mixed) if pool == "mixed" else sorted(i for i, v in groups.items() if min(v) < 1.0)}
     return out

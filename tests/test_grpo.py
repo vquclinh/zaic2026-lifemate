@@ -126,6 +126,27 @@ def test_clipped_token_loss():
     k3 = [math.exp(-math.log(x)) + math.log(x) - 1 for x in (1.0, 1.5, 0.5, 1.1)]
     assert st["k3"].tolist() == pytest.approx(k3) and min(k3) >= 0 and k3[0] == 0
     assert (loss_kl - loss).tolist() == pytest.approx([0.5 * k for k in k3], abs=1e-6)
+    assert not st["k3_capped"].any()
+    # a sampled token the policy finds e^-14 times as likely as the reference: k3 ~ 1.2e6, capped at K3_MAX, and the
+    # capped token gets no KL gradient (round 9: KL 74.8, gradient norm 1349 on one step)
+    far = torch.tensor([0.0, -14.0]).requires_grad_()
+    loss_far, st = grpo.token_loss(torch, far, far.detach(), 0.0, 0.2, 0.28, ref=torch.zeros(2), kl_coef=0.04)
+    assert st["k3_capped"].tolist() == [False, True] and st["k3"].tolist() == pytest.approx([0.0, grpo.K3_MAX])
+    loss_far.sum().backward()
+    assert far.grad.tolist() == pytest.approx([0.0, 0.0])
+
+
+def test_allowed_ids_join_files_and_refuse_measurement_ids(tmp_path):
+    seen = tmp_path / "seen.txt"
+    seen.write_text("a\nb\n")
+    synth = tmp_path / "synth.txt"
+    synth.write_text("grpo_hard_00000\n")
+    assert grpo.allowed_ids([seen, synth], ROOT / "eval/splits") == {"a", "b", "grpo_hard_00000"}
+    for name in ("train_dev.txt", "train_dev_unseen.txt"):
+        bad = tmp_path / f"bad_{name}"
+        bad.write_text(_ids(name)[0] + "\n")
+        with pytest.raises(SystemExit):
+            grpo.allowed_ids([seen, bad], ROOT / "eval/splits")
 
 
 def test_gate_counts_mixed_requests_and_writes_the_pool(tmp_path):
@@ -150,6 +171,27 @@ def test_gate_counts_mixed_requests_and_writes_the_pool(tmp_path):
     r = subprocess.run([sys.executable, str(ROOT / "scripts/grpo_gate.py"), "--rollouts", str(bad), "--out",
                         str(tmp_path / "g2")], capture_output=True, text=True)
     assert r.returncode != 0 and "not from the training requests" in r.stderr
+    # a synthetic training split: its ids are allowed through a second id file
+    synth = [{"id": "grpo_hard_00001", "split": "grpo_hard", "source_id": "grpo_hard_00001", "rollout": k,
+              "score": {"score": s}, "measure": True} for k, s in enumerate([1, 0, 0, 1])]
+    path2 = tmp_path / "gate2.jsonl"
+    path2.write_text("".join(json.dumps(r) + "\n" for r in synth))
+    ids2 = tmp_path / "synth_ids.txt"
+    ids2.write_text("grpo_hard_00001\n")
+    cmd = [sys.executable, str(ROOT / "scripts/grpo_gate.py"), "--rollouts", str(path2), "--min-mixed", "1",
+           "--out", str(tmp_path / "g3")]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode != 0 and "not from the training requests" in r.stderr
+    r = subprocess.run(cmd + ["--allowed-ids", str(ROOT / "eval/splits/train_fit_seen.txt"), str(ids2)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert json.loads((tmp_path / "g3/pool.json").read_text())["splits"] == {"grpo_hard": ["grpo_hard_00001"]}
+    # --pool mixed leaves out the requests never right (round 9's pool keeps them)
+    r = subprocess.run([sys.executable, str(ROOT / "scripts/grpo_gate.py"), "--rollouts", str(path), "--min-mixed", "2",
+                        "--pool", "mixed", "--out", str(tmp_path / "g4")], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert json.loads((tmp_path / "g4/pool.json").read_text())["splits"] == {"grpo_w201": ["w201_0_" + some[2]],
+                                                                             "train": [some[1]]}
 
 
 class _Out:

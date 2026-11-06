@@ -19,7 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from lifemate.training.grpo import gate_summary, read_ids, read_rows, source_id  # noqa: E402
+from lifemate.training.grpo import allowed_ids, gate_summary, read_rows, source_id  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -28,17 +28,19 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--rollouts", nargs="+", required=True)
     parser.add_argument("--min-mixed", type=int, default=300)
-    parser.add_argument("--allowed-ids", default=str(ROOT / "eval/splits/train_fit_seen.txt"))
+    parser.add_argument("--allowed-ids", nargs="+", default=[str(ROOT / "eval/splits/train_fit_seen.txt")])
+    parser.add_argument("--pool", default="not_perfect", choices=["not_perfect", "mixed"],
+                        help="training pool: requests not perfect in all answers, or only those with mixed scores")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
 
     rows = read_rows(args.rollouts)
-    allowed = read_ids(args.allowed_ids)
+    allowed = allowed_ids(args.allowed_ids, ROOT / "eval/splits")
     outside = [r["id"] for r in rows if source_id(r) not in allowed]
     if outside:
         raise SystemExit(f"{len(outside)} answers are not from the training requests, e.g. {outside[:3]}")
     errors = sum(1 for r in rows if r.get("error"))
-    summary = gate_summary([r for r in rows if not r.get("error")])
+    summary = gate_summary([r for r in rows if not r.get("error")], args.pool)
     mixed = sum(s["mixed"] for s in summary.values())
     pool = sum(len(s["pool"]) for s in summary.values())
     passed = mixed >= args.min_mixed
