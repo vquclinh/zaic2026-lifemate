@@ -8,6 +8,10 @@ action. `env` is the sample's single ToolEnv session.
 `rules`, when given, is asked about every proposed call before the guard (agent/rules.py, round 12): it can correct
 the arguments, run a read first, replace the call, or block it with a not-executed message.
 
+`item_check`, when given, is asked about every call that reaches the guard (agent/layers.py ItemCheck, round 13):
+for a write whose ID was picked from a listing, the model answers which listed item the request means, and the call
+uses that answer.
+
 `plan_ask(messages)`, when given with `plan_ask_threshold`, decodes the plan again with the mode fixed to "ask"; it is
 used when the first plan did not ask but gave P(ask) >= the threshold (agent/plan.py, ask threshold).
 
@@ -105,7 +109,8 @@ def plan_reminder(undone: list[str]) -> str:
 def run_agent(conv: Conversation, decode: Callable[..., Decoded], env, guard: Guard, catalog: Catalog,
               now: str, config: AgentConfig | None = None, deadline=None,
               plan: Callable[[list[dict]], Decoded] | None = None, verify: Verify | None = None,
-              plan_ask: Callable[[list[dict]], Decoded] | None = None, rules: Rules | None = None) -> AgentTrace:
+              plan_ask: Callable[[list[dict]], Decoded] | None = None, rules: Rules | None = None,
+              item_check=None) -> AgentTrace:
     config = config or AgentConfig()
     trace = AgentTrace()
     start = time.monotonic()
@@ -215,6 +220,14 @@ def run_agent(conv: Conversation, decode: Callable[..., Decoded], env, guard: Gu
                 call = ruled.call
                 record["rule"]["call"] = call
                 conv.replace_last_action(action_text(call["name"], call["arguments"], action.thought))
+        if item_check is not None and not (deadline is not None and deadline.expired()):
+            checked = item_check.check(conv.messages(), call)  # round 13 (agent/layers.py)
+            if checked is not None:
+                call, note = checked
+                record["item_check"] = note
+                if note["changed"]:
+                    record["item_check"]["call"] = call
+                    conv.replace_last_action(action_text(call["name"], call["arguments"], action.thought))
         verdict = guard.check(call)
         if not verdict.ok:
             n_rejected += 1

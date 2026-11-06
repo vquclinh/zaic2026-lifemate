@@ -32,6 +32,12 @@ class PromptSection:
     internal_tools: bool = True
     tool_role: str = "tool"
     max_prompt_tokens: int = 12000
+    # Round 13, retrieved examples (agent/layers.py ExamplePool), off by default: the `examples` train requests most
+    # similar to the final request (text of `examples_data`, ids of `examples_ids`; only requests whose calls all use
+    # installed tools) are shown with their gold calls before the final request.
+    examples: int = 0
+    examples_data: str | None = None  # a train split folder, e.g. /content/data/train
+    examples_ids: str = "eval/splits/train_fit_seen.txt"  # never dev or unseen ids
 
 
 @dataclass
@@ -55,6 +61,10 @@ class GuardSection:
     snap_ratio: float = 0.85
 
 
+DEFAULT_RULES = ("produce", "no_reread", "weather_branch", "superlative_tie", "span_minutes", "day_of_month",
+                 "unique_match")  # = agent/rules.py RULE_NAMES (tests/test_round13.py checks it)
+
+
 @dataclass
 class AgentSection:
     max_steps: int = 16
@@ -63,7 +73,21 @@ class AgentSection:
     max_rejected: int = 3
     stop_after_ask: bool = True
     plan_tracker: bool = False  # round 11: remind once when stopping with a planned write not called (agent/loop.py)
-    rules: list[str] = field(default_factory=list)  # round 12: hard-coded rule families (agent/rules.py RULE_NAMES)
+    # Round 12: hard-coded rule families (agent/rules.py RULE_NAMES). On by default since round 12 kept all seven
+    # (above the base on dev and unseen for both candidates); agent.rules=[] switches them off.
+    rules: list[str] = field(default_factory=lambda: list(DEFAULT_RULES))
+    # Round 13, LLM layers (agent/layers.py), each off by default:
+    # self_correct: a request with a self-correction marker ("à không", "ấy nhầm", "mà thôi") is rewritten by the LLM
+    # into the final request, shown as the first hypothesis; `self_correct_role` picks the adapter (a role without
+    # an adapter in llm.args.roles is the base model).
+    self_correct: bool = False
+    self_correct_role: str = "rewrite"
+    # item_check: before a write whose ID argument was picked from a listing of 2 or more items of that kind, the LLM
+    # answers a multiple-choice question about which item the request means; when it names another listed item, the
+    # call uses that one.
+    item_check: bool = False
+    item_check_role: str = "executor"
+    item_check_max: int = 12  # listings longer than this are not checked
     candidates: int = 1  # U1: actions decoded per step (greedy + seeded samples), then voted
     filter_candidates: bool = True  # drop candidates that fail a hard guard check before the vote
     tie_break: str = "greedy"  # greedy | logprob

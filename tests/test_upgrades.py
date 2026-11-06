@@ -87,6 +87,6 @@ def test_oracle_pipeline_with_all_switches(train, dev_ids, tmp_path):
     path = Path(__file__).resolve().parents[1] / "configs" / "oracle.yaml"
     config = load_config(path, ["plan.enabled=true", "agent.candidates=3", "guard.check_grounding=true",
                                 "plan.stop_on_none=true", "agent.adaptive=true", "guard.snap=true",
-                                "verifier.enabled=true"])
+                                "verifier.enabled=true", "agent.rules=[]"])  # plumbing bound: no rule layer
     lines = run_split(config, split.split_dir, tmp_path / "sub.jsonl", dev_ids)
     assert evaluate(split, lines, dev_ids)["summary"]["score"] == 1.0

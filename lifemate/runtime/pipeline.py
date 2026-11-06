@@ -15,9 +15,19 @@ import time
 import traceback
 from pathlib import Path
 
+from ..agent.layers import (
+    ExamplePool,
+    ItemCheck,
+    needs_rewrite,
+    parse_rewrite,
+    render_examples,
+    rewrite_messages,
+    rewrite_schema,
+    rewritten_nbest,
+)
 from ..agent.loop import AgentConfig, run_agent
-from ..agent.rules import Rules
 from ..agent.plan import plan_schema
+from ..agent.rules import Rules
 from ..agent.select import AdaptiveConfig
 from ..asr import GoldASR, Transcripts, build_asr, transcribe_sample
 from ..asr.biasing import bias_text
@@ -108,7 +118,24 @@ class Agent:
                                                                 tool_role=config.prompt.tool_role,
                                                                 plan=config.plan.enabled))
         self._schema_cache: dict[str, dict] = {}
+        self.pool = self._example_pool(config)
         self.keep_messages = False  # training: put the final conversation in the log record (training/trajectories.py)
+
+    @staticmethod
+    def _example_pool(config: SystemConfig) -> ExamplePool | None:
+        """Round 13: the train requests that retrieved examples come from (prompt.examples > 0)."""
+        p = config.prompt
+        if p.examples <= 0:
+            return None
+        if not p.examples_data:
+            raise ValueError("prompt.examples needs prompt.examples_data (a train split folder)")
+        ids_path = Path(p.examples_ids)
+        if not ids_path.is_absolute() and not ids_path.is_file():
+            ids_path = Path(__file__).resolve().parents[2] / ids_path  # relative to the repository
+        ids = ids_path.read_text(encoding="utf-8").split()
+        pool = ExamplePool.from_split(Split.load(p.examples_data), ids)
+        log.info("example pool: %d requests from %s", len(pool.rows), ids_path)
+        return pool
 
     def _schema(self, installed_apps: dict, ids: IdIndex) -> dict | None:
         g = self.config.grammar
@@ -123,24 +150,46 @@ class Agent:
                                                     g.thought, ask_max_params=g.ask_max_params)
         return self._schema_cache[key]
 
+    def _layers(self, sample: dict, heard: list[str], llm, installed: dict, record: dict) -> tuple[list[str], str]:
+        """Round 13 layers before the prompt (agent/layers.py): the self-correction rewrite (the N-best list shown to
+        the agent) and the retrieved examples (a prompt section). Both are logged in `record`."""
+        a, nbest, examples = self.config.agent, list(heard), ""
+        if a.self_correct and self.llm is not None and needs_rewrite(heard[0]):
+            out = llm.candidates(rewrite_messages(heard[0]), rewrite_schema(), 1, role=a.self_correct_role)
+            raw = out[0].text if out else ""
+            rewrite = parse_rewrite(raw, heard[0])
+            record["self_correct"] = {"raw": raw, "used": rewrite is not None}
+            if rewrite is not None:
+                nbest = rewritten_nbest(rewrite, heard)
+        if self.pool is not None:
+            found = self.pool.nearest(heard[0], set(self.catalog.installed_tools(installed)),
+                                      self.config.prompt.examples, exclude=sample["id"])
+            record["examples"] = [{"id": e["id"], "similarity": e["similarity"]} for e in found]
+            examples = render_examples(found)
+        return nbest, examples
+
     def answer(self, sample: dict, transcripts: Transcripts, deadline: Deadline | None = None) -> tuple[dict, dict]:
         """Returns the submission line and a log record."""
         record: dict = {"id": sample["id"], "transcripts": transcripts.to_dict()}
         env = self.zaic.tool_env(sample["id"])  # the one session of this sample
         try:
             llm = self.llm
-            if llm is None:
+            oracle = llm is None
+            if oracle:
                 from ..llm.base import OracleLLM
                 llm = OracleLLM((sample.get("label") or {}).get("tool_calls") or [])
             installed = sample["context"].get("installed_apps") or {}
-            conv, trim = self.builder.build_within_budget(sample, transcripts.history, transcripts.final_nbest,
-                                                          llm.count_tokens, self.config.prompt.max_prompt_tokens)
+            heard = transcripts.final_nbest or [""]
+            nbest, examples = self._layers(sample, heard, llm, installed, record)
+            conv, trim = self.builder.build_within_budget(sample, transcripts.history, nbest,
+                                                          llm.count_tokens, self.config.prompt.max_prompt_tokens,
+                                                          examples)
             record["trim"] = {"short_apps": sorted(trim.short_apps), "shrink_before": trim.shrink_before,
                               "drop_text_before": trim.drop_text_before, "nbest": trim.nbest}
             g = self.config.guard
             grounding = None
             if g.check_grounding:  # the words the model was shown: the N-best it saw, history, profile
-                shown = transcripts.final_nbest[: trim.nbest or self.config.prompt.nbest]
+                shown = nbest[: trim.nbest or self.config.prompt.nbest]
                 grounding = Grounding.from_sample(sample, transcripts.history, shown)
             guard = Guard(self.catalog, installed, env.validate, IdIndex.from_history(sample.get("history") or []),
                           GuardConfig(enabled=g.enabled, check_keys=g.check_keys, check_ask=g.check_ask,
@@ -165,7 +214,16 @@ class Agent:
             adaptive = AdaptiveConfig(a.adaptive_first, a.adaptive_step, a.candidates, a.adaptive_confidence) \
                 if a.adaptive else None
             verify = getattr(llm, "verify", None) if v.enabled else None
-            rules = Rules(self.catalog, sample, (transcripts.final_nbest or [""])[0], a.rules) if a.rules else None
+            rules = Rules(self.catalog, sample, heard[0], a.rules) if a.rules else None
+            item_check = None
+            if a.item_check and not oracle:  # round 13: needs the listings that Rules keeps track of
+                rules = rules or Rules(self.catalog, sample, heard[0], [])
+
+                def ask(messages, schema):
+                    out = llm.candidates(messages, schema, 1, role=a.item_check_role)
+                    return out[0].text if out else ""
+
+                item_check = ItemCheck(self.catalog, rules._listed, ask, a.item_check_max)
             trace = run_agent(conv, decode, env, guard, self.catalog, sample["context"]["current_time"],
                               AgentConfig(max_steps=a.max_steps, max_invalid=a.max_invalid,
                                           max_internal=a.max_internal, max_rejected=a.max_rejected,
@@ -174,7 +232,7 @@ class Agent:
                                           plan_tracker=a.plan_tracker,
                                           plan_ask_threshold=p.ask_threshold,
                                           adaptive=adaptive, verify_below=v.below, verify_top=v.top),
-                              deadline, plan, verify, plan_ask, rules)
+                              deadline, plan, verify, plan_ask, rules, item_check)
             record["trace"] = trace.to_dict()
             if self.keep_messages:
                 record["messages"] = conv.messages()

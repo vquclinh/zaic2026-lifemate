@@ -121,7 +121,7 @@ class PromptBuilder:
         return "\n\n".join(parts)
 
     def user_text(self, sample: dict, history_transcripts: dict[int, str], final_nbest: list[str],
-                  trim: TrimState) -> str:
+                  trim: TrimState, examples: str = "") -> str:
         nbest = final_nbest[: (trim.nbest or self.config.nbest)] or [""]
         history = render_history(sample.get("history") or [], history_transcripts, trim.drop_text_before,
                                  trim.shrink_before)
@@ -130,28 +130,31 @@ class PromptBuilder:
         else:
             request = "\n".join(f"{i + 1}. {h}" for i, h in enumerate(nbest))
             request = "(speech recognition hypotheses, most likely first)\n" + request
-        return f"# History (oldest first)\n{history}\n\n# Final request\n{request}"
+        shown = f"{examples}\n\n" if examples else ""  # round 13: retrieved examples (agent/layers.py)
+        return f"# History (oldest first)\n{history}\n\n{shown}# Final request\n{request}"
 
     def build(self, sample: dict, history_transcripts: dict[int, str], final_nbest: list[str],
-              trim: TrimState | None = None) -> Conversation:
+              trim: TrimState | None = None, examples: str = "") -> Conversation:
         trim = trim or TrimState()
         head = [
             {"role": "system", "content": self.system_text(sample, trim)},
-            {"role": "user", "content": self.user_text(sample, history_transcripts, final_nbest, trim)},
+            {"role": "user", "content": self.user_text(sample, history_transcripts, final_nbest, trim, examples)},
         ]
         return Conversation(head, self.config.tool_role)
 
     # -- token budget ---------------------------------------------------------------------------
     def build_within_budget(self, sample: dict, history_transcripts: dict[int, str], final_nbest: list[str],
-                            count_tokens, max_prompt_tokens: int) -> tuple[Conversation, TrimState]:
+                            count_tokens, max_prompt_tokens: int, examples: str = "") \
+            -> tuple[Conversation, TrimState]:
         """Build the prompt and apply the trimming steps in order until it fits:
         1. short descriptions for apps not mentioned in the request or the history,
         2. shortened results in the older half of the history,
         3. no assistant text in the older half of the history,
         4. 1-best only for the final request,
-        5. shortened results and no assistant text in the whole history."""
+        5. shortened results and no assistant text in the whole history,
+        6. no retrieved examples (round 13)."""
         trim = TrimState()
-        conv = self.build(sample, history_transcripts, final_nbest, trim)
+        conv = self.build(sample, history_transcripts, final_nbest, trim, examples)
         if count_tokens(conv.messages()) <= max_prompt_tokens:
             return conv, trim
         mentioned = self._mentioned_apps(sample, history_transcripts, final_nbest)
@@ -166,9 +169,11 @@ class PromptBuilder:
         ]
         for step in steps:
             step(trim)
-            conv = self.build(sample, history_transcripts, final_nbest, trim)
+            conv = self.build(sample, history_transcripts, final_nbest, trim, examples)
             if count_tokens(conv.messages()) <= max_prompt_tokens:
-                break
+                return conv, trim
+        if examples:
+            conv = self.build(sample, history_transcripts, final_nbest, trim)
         return conv, trim
 
     def _mentioned_apps(self, sample, history_transcripts, final_nbest) -> set[str]:
