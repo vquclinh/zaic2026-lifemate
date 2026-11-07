@@ -42,7 +42,8 @@ by default until measured):
     no_repeat         a read made again with the same arguments in this turn     gold: 0 repeats in all turns
                       is not executed (block)
     empty_relax       a read whose lists all came back empty, called with        gold: reads almost never come
-                      optional filters, is run once more without them (after)    back empty (4 in all gold)
+                      optional filters only, is run once more with no argument   back empty (4 in all gold)
+                      (it lists everything) right after it (after)
     weather_more      weather_branch also accepts a one-word "giữ ..." branch    -
                       (ASR: "giữ nghiêm" for "giữ nguyên") and also blocks reads
                       once the weather picked the empty branch
@@ -607,6 +608,9 @@ class Rules:
         self.weather: bool | None = None  # rain, from this turn's first weather read
         self.blocked_reread: set[str] = set()
         self.city = location_city(ctx.get("location"))
+        self.history_text = " ".join([str(t.get("text") or t.get("audio_text") or "") for t in history] +
+                                     [json.dumps(c.get("arguments") or {}, ensure_ascii=False)
+                                      for c in self.history_calls])
         self.turn_keys: set[str] = set()  # reads executed in this turn
         self.blocked_repeat: set[str] = set()
         self.relaxed: set[str] = set()  # tools already re-run without filters
@@ -664,8 +668,10 @@ class Rules:
         required = set(self.catalog.required_params(name))
         if not [k for k, v in args.items() if k not in required and v not in (None, "", [], {})]:
             return None
-        relaxed = {"name": name, "arguments": {k: v for k, v in args.items() if k in required}}
-        if any(k not in relaxed["arguments"] for k in required) or _key(relaxed) in self.turn_keys:
+        if required:  # only a call that lists everything is sure to show the candidates (round-14 public read:
+            return None  # dropping a filter next to a misheard required value found nothing in 6 of 7 cases)
+        relaxed = {"name": name, "arguments": {}}
+        if _key(relaxed) in self.turn_keys:
             return None
         self.relaxed.add(name)
         self.fired.append("empty_relax")
@@ -692,8 +698,8 @@ class Rules:
         said = city_code(args.get("origin"))
         if said is None or said == self.city or city_code(args.get("destination")) == self.city:
             return None
-        if names_city(self.text, said):
-            return None  # the request names that origin
+        if names_city(self.text, said) or names_city(self.history_text, said):
+            return None  # the request, or an earlier turn, names that origin
         fixed = {**args, "origin": self.city}
         return RuleAction("origin_location", "run", call={"name": name, "arguments": fixed},
                           note={"origin": args.get("origin")})

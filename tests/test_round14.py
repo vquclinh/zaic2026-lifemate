@@ -61,6 +61,10 @@ def test_origin_location_leaves_alone():
     back = C("flights.search", origin="HAN", destination="DAD", date="2026-12-04")
     assert Rules(FLY, _loc_sample(DANANG), "vé về nhà", ["origin_location"]).before(back) is None  # flying home
     assert Rules(FLY, _loc_sample(None), "đi Sài Gòn", ["origin_location"]).before(call) is None  # no location
+    told = _loc_sample(DANANG)
+    told["history"] = [{"role": "user", "audio_text": "..."},
+                       {"role": "assistant", "text": "Chuyến từ Hà Nội lúc chín giờ còn chỗ.", "tool_calls": []}]
+    assert Rules(FLY, told, "đặt vé đó đi Sài Gòn", ["origin_location"]).before(call) is None  # said in history
     assert Rules(FLY, _loc_sample(DANANG), "đi Sài Gòn", []).before(call) is None  # rule off
     train = C("train.search", origin="Hà Nội", destination="Huế")
     assert Rules(FLY, _loc_sample(DANANG), "đi Huế", ["origin_location"]).before(train) is None  # not an airport
