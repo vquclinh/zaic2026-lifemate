@@ -160,7 +160,7 @@ def _templates(s: R, me: str) -> list[str]:
         f"đặt {k} bánh pizza cỡ {r.choice(['nhỏ', 'vừa', 'lớn', 'L', 'M'])} ở {r.choice(['Pizza Hut', 'Domino'])} giao lúc {t1}",
         f"thuê xe máy {s.n(1, 7)} ngày từ {s.day()}, giá {s.money()} một ngày",
         f"tìm tàu SE{r.randint(1, 22)} từ {c1} ra {c2} {s.day()}",
-        f"hôm nay ở {s.pick(CITIES)} bao nhiêu độ, chiều {t1} có mưa không",
+        f"hôm nay ở {s.pick(CITIES)} bao nhiêu độ, lúc {t1} có mưa không",
         f"mở {r.choice(['Netflix', 'YouTube'])} xem tập {r.randint(1, 40)} phim {r.choice(['Nhà Bà Nữ', 'Mai', 'Lật Mặt 7', 'Squid Game'])}",
         f"chia hoá đơn {s.money()} cho {s.n(2, 9)} người, gửi qua {s.pick(WALLETS)}",
         f"đặt lịch cắt tóc ở salon {r.choice(GIVEN)} lúc {t1} {s.day()}",

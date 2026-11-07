@@ -34,7 +34,7 @@ LETTERS = {"a": "a", "b": "bê", "c": "xê", "d": "đê", "đ": "đê", "e": "e"
 # Latin words of everyday Vietnamese speech (brands, apps, English loans), lower case -> how they are said.
 LATIN = {
     "grab": "gráp", "shopee": "sốp pi", "lazada": "la da đa", "tiki": "ti ki", "sendo": "sen đô", "momo": "mô mô",
-    "zalopay": "da lô pay", "zalo": "da lô", "vnpay": "vê en pây", "facebook": "phây búc", "messenger": "mét xen giơ",
+    "zalopay": "da lô pây", "zalo": "da lô", "vnpay": "vê en pây", "facebook": "phây búc", "messenger": "mét xen giơ",
     "youtube": "diu túp", "netflix": "nét phờ líc", "spotify": "sờ pô ti phai", "google": "gú gồ", "maps": "mép",
     "tiktok": "tích tóc", "instagram": "in sta gram", "gmail": "gờ meo", "email": "i meo", "iphone": "ai phôn",
     "samsung": "sam sung", "galaxy": "ga la xi", "macbook": "mác búc", "airpods": "e pót", "ipad": "ai pát",
@@ -53,12 +53,12 @@ LATIN = {
     "order": "o đơ", "size": "sai", "combo": "com bô", "tour": "tua", "camera": "ca mê ra", "robot": "rô bốt",
     "remote": "ri mốt", "data": "đa ta", "gym": "dim", "yoga": "giô ga", "spa": "sì pa", "taxi": "tắc xi",
     "check": "chéc", "check in": "chéc in", "out": "ao", "booking": "búc kinh", "sale": "seo", "video": "vi đê ô",
-    "call": "con", "chat": "chát", "group": "grúp", "story": "sto ri", "playlist": "pờ lây lít", "album": "an bum",
+    "call": "côn", "chat": "chát", "group": "grúp", "story": "sto ri", "playlist": "pờ lây lít", "album": "an bum",
     "podcast": "pót cát", "smart": "sờ mát", "tv": "ti vi", "home": "hôm", "office": "óp phít", "cafe": "ca phê",
     "menu": "mê nu", "buffet": "búp phê", "steak": "sờ tếch", "pasta": "pát ta", "salad": "sa lát", "sushi": "su si",
     "matcha": "mát cha", "latte": "la tê", "cappuccino": "ca pu chi nô", "milo": "mi lô",
     "coca": "cô ca", "cola": "cô la", "pepsi": "pép xi", "ok": "ô kê", "okay": "ô kê", "hello": "he lô", "vip": "víp",
-    "vnm": "vê en em", "the coffee house": "đờ cóp phi hao", "katinat": "ca ti nát", "co.opmart": "cô óp mát", "acoustic": "ơ cu xtíc", "lofi": "lô phai", "chill": "chiu", "salon": "sa lông",
+    "vnm": "vê en em", "domino's": "đô mi nô", "gigabyte": "ghi ga bai", "megabyte": "mê ga bai", "gb": "ghi", "the coffee house": "đờ cóp phi hao", "katinat": "ca ti nát", "co.opmart": "cô óp mát", "acoustic": "ơ cu xtíc", "lofi": "lô phai", "chill": "chiu", "salon": "sa lông",
     "festival": "phét ti vồ", "concert": "con xợt", "liveshow": "lai sô", "show": "sô", "say hi": "sây hai", "fpt": "ép pê tê", "hpg": "hát pê giê", "vcb": "vê xê bê", "vn30": "vê en ba mươi",
 }
 # the longest keys first, so "galaxy cinema" wins over "galaxy"

@@ -5,10 +5,11 @@ Runs in its own runtime (notebook 13), since vieneu pins its own torch:  pip ins
 
     python scripts/tts_synth.py --text runs/round15/tts_text.jsonl --out runs/round15/tts --batch 32
 
-Voices: the model's preset voices, grouped by the region in their metadata (Bắc / Trung / Nam); each row is read by a
-voice of its region, chosen at random (seeded), so every voice reads every kind of request. With --clone-dir, wav
-files under clone-dir/<north|central|south>/ are added as voices of that region (zero-shot cloning from 3-8 s clips;
-only clips you have the right to clone). A region with no voice borrows the voices of all regions.
+Voices: the model's preset voices, grouped by the region in their metadata (Bắc / Trung / Nam); each row is read by the
+least used voice of its region, or of any region once that one has read 1.5x the average (pick_voice), so the voices
+read about equal shares. With --clone-dir, wav files under clone-dir/<north|central|south>/ are added as voices of that
+region (zero-shot cloning from 3-8 s clips; only clips you have the right to clone). A region with no voice borrows the
+voices of all regions.
 
 Output: <out>/audio/<id>.wav (16 kHz mono 16-bit, what the recogniser reads) and <out>/manifest.jsonl with
 {"audio": "audio/<id>.wav", "label", "region", "voice", "seconds"}. A rerun skips rows already in the manifest. Rows
@@ -39,6 +40,19 @@ def to_16k(wav: np.ndarray, sr: int) -> np.ndarray:
 def plausible(seconds: float, words: int) -> bool:
     """Vietnamese speech runs at about 3 to 6 syllables a second; allow a wide band around it."""
     return 0.12 * words <= seconds <= 0.6 * words + 1.5
+
+
+def pick_voice(mine: list, every: list, load: dict, rng: random.Random, cap: float = 1.5) -> str:
+    """A voice of the row's region, the least used one (ties at random); when even that one has read more than `cap`
+    times the average, the least used voice of any region. Without the cap the 2 central voices would read 30% of
+    the file (a central row has 2 voices to go to, a northern one 15), and the recogniser would hear two speakers a
+    third of the time."""
+    def least(group):
+        low = min(len(load[n]) for n, _ in group)
+        return rng.choice([n for n, _ in group if len(load[n]) == low])
+    name = least(mine)
+    average = sum(len(v) for v in load.values()) / len(every)
+    return name if len(load[name]) <= cap * average + 1 else least(every)
 
 
 def main() -> None:
@@ -79,11 +93,11 @@ def main() -> None:
 
     rng = random.Random(args.seed)
     by_voice: dict[str, list[dict]] = defaultdict(list)
-    spec = {}
+    spec = {name: kw for name, kw in every}
     for r in todo:
-        name, kw = rng.choice(voices.get(r["region"]) or every)
+        name = pick_voice(voices.get(r["region"]) or every, every, by_voice, rng)
         by_voice[name].append(r)
-        spec[name] = kw
+    print("rows per voice:", sorted(len(v) for v in by_voice.values()), flush=True)
 
     bad, t0, n = Counter(), time.monotonic(), 0
     with manifest.open("a", encoding="utf-8") as f:

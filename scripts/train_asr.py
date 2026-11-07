@@ -18,8 +18,9 @@ i; transcribing fold i with it gives transcripts with realistic errors (a model 
 trained on). The model shipped in the system is trained on all train ids (no --fold).
 
 Synthetic speech (ASR round 15): --extra takes manifests of TTS audio ({"audio": path, "label": text} per line, from
-notebook 13); each epoch draws a fresh --extra-ratio x (number of real turns) of them and mixes them with ALL the real
-turns (synthetic speech alone degrades recognition, Mizumoto et al., Interspeech 2025; mixed with real it helps). They get
+notebook 13); each epoch takes the next --extra-ratio x (number of real turns) of them (shuffled once, none repeated
+before all are used) and mixes them with ALL the real turns (synthetic speech alone degrades recognition, Mizumoto et
+al., Interspeech 2025; mixed with real it helps). They get
 the same augmentation as the real audio (the organiser's noise, speed, pauses) plus, with --aug-reverb, a room echo.
 
     python scripts/train_asr.py --data /content/data/train --model /content/models/PhoWhisper-large \
@@ -170,9 +171,15 @@ class TurnData:
         self.set_epoch(0)
 
     def set_epoch(self, epoch: int) -> None:
-        """All real turns plus a fresh draw of synthetic ones (same size every epoch)."""
+        """All real turns plus the next n_extra synthetic ones (same size every epoch): the synthetic turns are
+        shuffled once and the epochs walk through them, so none repeats before all have been used."""
         self.epoch = epoch
-        drawn = random.Random(self.seed + 7919 * epoch).sample(self.extra, self.n_extra) if self.n_extra else []
+        drawn = []
+        if self.n_extra:
+            order = list(range(len(self.extra)))
+            random.Random(self.seed + 7919).shuffle(order)
+            start = epoch * self.n_extra
+            drawn = [self.extra[order[(start + i) % len(order)]] for i in range(self.n_extra)]
         self.items = self.real + drawn
 
     def __len__(self):

@@ -94,11 +94,11 @@ python scripts/dpo_pairs.py --pref result/pref/dpo_hard --data result/synth/dpo_
 # Round 15 (ASR): error groups (step 0), TTS text, TTS audio (own runtime: pip install vieneu==3.8.3), fine-tuning
 python eval/asr_groups.py --data $LIFEMATE_DATA_ROOT/train --asr-run runs/round15/dev_asr --gold-run runs/round15/dev_gold \
     --out runs/round15/asr_groups_dev.md
-python scripts/make_tts_text.py --data $LIFEMATE_DATA_ROOT/train --synth result/synth/tts_public --dense 25000 \
-    --out runs/round15/tts_text.jsonl
+python scripts/make_tts_text.py --data $LIFEMATE_DATA_ROOT/train --synth result/synth/tts_public_15 result/synth/tts_hard_15 \
+    --synth-max 3000 --dense 12000 --disfluent 0.04 --out runs/round15/tts_text.jsonl
 python scripts/tts_synth.py --text runs/round15/tts_text.jsonl --out runs/round15/tts/shard_00 --start 0 --limit 4000
 python scripts/train_asr.py --data $LIFEMATE_DATA_ROOT/train --model models/PhoWhisper-large-ft --out models/PhoWhisper-large-ft-tts \
-    --lr 5e-6 --epochs 2 --extra runs/round15/tts/shard_*/manifest.jsonl --extra-ratio 1.0 --aug-reverb 0.3
+    --lr 5e-6 --epochs 3 --extra runs/round15/tts/shard_*/manifest.jsonl --extra-ratio 2.0 --aug-reverb 0.3
 ```
 
 Any config field can be overridden with `--set key.sub=value` (YAML values, e.g. `runtime.sample_seconds=null`).
