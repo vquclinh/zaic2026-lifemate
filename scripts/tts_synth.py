@@ -42,6 +42,25 @@ def plausible(seconds: float, words: int) -> bool:
     return 0.12 * words <= seconds <= 0.6 * words + 1.5
 
 
+def voice_regions(tts) -> dict[str, str | None]:
+    """Preset voice -> north / central / south. v3 Turbo keeps the region out of tts._preset_voices (its loader copies
+    only the description, gender and style), so it is read from the package's voice file, or else from the
+    description "<gender> · <region> · <style>" (its SECOND field: "Nam" first is the gender, male)."""
+    import vieneu
+    asset = Path(vieneu.__file__).parent / "assets" / "voices_v3_turbo.json"
+    known = {}
+    if asset.is_file():
+        known = {n: v.get("region") for n, v in json.loads(asset.read_text(encoding="utf-8")).get("presets", {}).items()}
+    out = {}
+    for name, preset in tts._preset_voices.items():
+        region = preset.get("region") or known.get(name)
+        if not region:
+            parts = [x.strip() for x in str(preset.get("description", "")).split("·")]
+            region = parts[1] if len(parts) > 1 else None
+        out[name] = REGION.get(region)
+    return out
+
+
 def pick_voice(mine: list, every: list, load: dict, rng: random.Random, cap: float = 1.5) -> str:
     """A voice of the row's region, the least used one (ties at random); when even that one has read more than `cap`
     times the average, the least used voice of any region. Without the cap the 2 central voices would read 30% of
@@ -82,8 +101,12 @@ def main() -> None:
 
     tts = Vieneu()
     voices: dict[str, list[tuple[str, dict]]] = defaultdict(list)
-    for name, preset in tts._preset_voices.items():
-        voices[REGION.get(preset.get("region"), "north")].append((name, {"voice": name}))
+    regions = voice_regions(tts)
+    unknown = sorted(n for n, r in regions.items() if r is None)
+    assert not unknown, f"no region for the preset voices {unknown}"
+    for name, region in regions.items():
+        voices[region].append((name, {"voice": name}))
+    assert len(voices) == 3, f"preset voices of only {sorted(voices)}: regions not read (see voice_regions)"
     if args.clone_dir:
         for region in ("north", "central", "south"):
             for p in sorted(Path(args.clone_dir, region).glob("*.wav")):
