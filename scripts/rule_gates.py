@@ -6,6 +6,7 @@ Replay of one answer: its executed calls are offered to the rules one by one, in
 fresh ToolEnv of the sample (an inserted read gets its real result too):
     run      the call is kept with the corrected arguments
     insert   the read is added first, then the same call is offered again
+    after    a read that empty_relax adds right after an executed read
     replace  the new call is kept instead; after an ask the answer ends
     block    the call is dropped (the model is assumed to go on with its next call)
 The model would decide again after an insert, a replace or a block, so this is an estimate; the GPU run is the
@@ -52,7 +53,12 @@ def replay(sample: dict, log: dict, catalog: Catalog, zaic, enabled) -> tuple[li
 
     def do(call):
         out.append(call)
-        rules.record(call, env.call(call["name"], call["arguments"]))
+        result = env.call(call["name"], call["arguments"])
+        rules.record(call, result)
+        follow = rules.after(call, result)  # empty_relax: the read runs right away
+        if follow is not None:
+            out.append(follow.call)
+            rules.record(follow.call, env.call(follow.call["name"], follow.call["arguments"]))
 
     for call in executed(log):
         for _ in range(4):  # at most a few inserted reads before one call

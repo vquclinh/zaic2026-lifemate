@@ -29,8 +29,8 @@ from lifemate.prompt import IdIndex, PromptBuilder
 # rules are the default
 # =====================================================================================================================
 def test_rules_on_by_default_and_can_be_switched_off():
-    assert tuple(DEFAULT_RULES) == tuple(RULE_NAMES)
-    assert load_config(None).agent.rules == list(RULE_NAMES)
+    assert tuple(DEFAULT_RULES) == tuple(RULE_NAMES[:7])
+    assert load_config(None).agent.rules == list(RULE_NAMES[:7])
     assert load_config(None, ["agent.rules=[]"]).agent.rules == []
     assert load_config(None, ["agent.rules=[produce]"]).agent.rules == ["produce"]
     c = load_config(None)

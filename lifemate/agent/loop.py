@@ -245,6 +245,17 @@ def run_agent(conv: Conversation, decode: Callable[..., Decoded], env, guard: Gu
         trace.calls.append(call)
         record["result"] = result
         conv.add_result(annotate_result(catalog, call["name"], result))
+        follow = rules.after(call, result) if rules is not None else None
+        if follow is not None and guard.check(follow.call).ok:  # round 14, empty_relax: the read runs right away
+            extra = follow.call
+            extra_result = env.call(extra["name"], extra["arguments"])
+            guard.record(extra, extra_result)
+            rules.record(extra, extra_result)
+            trace.calls.append(extra)
+            trace.steps.append({"step": step, "kind": "call", "name": extra["name"], "arguments": extra["arguments"],
+                                "rule": {"rule": follow.rule, "kind": "after", **follow.note}, "result": extra_result})
+            conv.add_action(action_text(extra["name"], extra["arguments"]))
+            conv.add_result(annotate_result(catalog, extra["name"], extra_result))
         if config.stop_after_ask and call["name"] == ASK_TOOL:
             trace.stop_reason = "ask"
             break

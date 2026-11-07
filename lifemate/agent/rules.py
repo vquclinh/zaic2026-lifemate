@@ -34,6 +34,19 @@ sft2, dev and unseen, re-scored with the official matcher; see scripts/rule_gate
                       field fully named in the request: gold acts 30x more       unseen +0.7
                       often than it asks in that situation
 
+Round 14 families (from a read of the public answers, no labels; each checked against train gold before use, and off
+by default until measured):
+
+    origin_location   a flight search whose origin the request does not name     gold: origin = the city of the
+                      uses the city of the user's location (run)                 user's location, 6/6
+    no_repeat         a read made again with the same arguments in this turn     gold: 0 repeats in all turns
+                      is not executed (block)
+    empty_relax       a read whose lists all came back empty, called with        gold: reads almost never come
+                      optional filters, is run once more without them (after)    back empty (4 in all gold)
+    weather_more      weather_branch also accepts a one-word "giữ ..." branch    -
+                      (ASR: "giữ nghiêm" for "giữ nguyên") and also blocks reads
+                      once the weather picked the empty branch
+
 Rules that were measured and rejected (kept out of this file): dropping a read that is not a producer of a later write
 (negative), asking when a request word does not single out the chosen item (14% false asks on gold acts), snapping
 dates to a spoken weekday (as many losses as gains), a default `end` = start + 1 h for calendar events (the label
@@ -52,7 +65,7 @@ from ..io.catalog import ASK_TOOL, Catalog
 from ..prompt.id_index import IdIndex
 
 RULE_NAMES = ("produce", "no_reread", "weather_branch", "superlative_tie", "span_minutes", "day_of_month",
-              "unique_match")
+              "unique_match", "origin_location", "no_repeat", "empty_relax", "weather_more")
 
 
 # =====================================================================================================================
@@ -285,13 +298,14 @@ _DRY = r"(?:không|hông|hổng|ko|chẳng|chả|chưa)\s+(?:có\s+)?mưa|(?:kh�
 _RAIN = r"mưa"
 _EMPTY_BRANCH = re.compile(r"^\s*(?:thì\s+)?(?:cứ\s+)?(?:thôi|\S+\s+nguyên|để\s+(?:vậy|yên|đó|đấy)|kệ|khỏi)"
                            r"(?:\s|[,.!?]|$)")
+_EMPTY_LOOSE = re.compile(r"^\s*(?:thì\s+)?(?:cứ\s+)?giữ\s+\S+\s*(?:nha|nhé|nghe|nghen|nhá|đi)?\s*$")  # "giữ nghiêm"
 _COND = re.compile(rf"((?:{_DRY})|(?:{_RAIN}))\s+(?:\S+\s+){{0,2}}?thì\s+"
                    r"([^,.;!?]*(?:[,]\s*(?:rồi|với|và|xong)\b[^,.;!?]*)*)", re.I)
 _ELSE = re.compile(r"(?:còn\s+|,\s*|\.\s*)(?:không|hông|hổng|ko)\s+thì\s+([^,.;!?]*)", re.I)
 _NOT_ONLY_RAIN = re.compile(r"độ|lạnh|nóng|\bhay\b|hoặc|gió|bão", re.I)
 
 
-def empty_weather_branch(text: str) -> str | None:
+def empty_weather_branch(text: str, loose: bool = False) -> str | None:
     """"rain" or "dry" when that outcome of the request's weather condition asks for nothing, else None. Conditions
     that mix rain with temperature or another alternative ("mưa hay lạnh dưới mười tám độ") are left alone.
 
@@ -324,7 +338,10 @@ def empty_weather_branch(text: str) -> str | None:
             branches["dry" if last == "rain" else "rain"].append(m.group(1))
     if not branches["rain"] and not branches["dry"]:
         return None
-    empty = [k for k in ("rain", "dry") if not [b for b in branches[k] if not _EMPTY_BRANCH.match(b)]]
+    def is_empty(b):
+        return bool(_EMPTY_BRANCH.match(b) or (loose and _EMPTY_LOOSE.match(b)))
+
+    empty = [k for k in ("rain", "dry") if not [b for b in branches[k] if not is_empty(b)]]
     return empty[0] if len(empty) == 1 else None
 
 
@@ -492,6 +509,50 @@ def producers(catalog: Catalog, write: str) -> list[str]:
 # =====================================================================================================================
 # The rules
 # =====================================================================================================================
+# origin_location: the airports the flight apps know, their cities as said, and where they are.
+CITIES = {"SGN": ((10.82, 106.66), ("sài gòn", "hồ chí minh", "tp.hcm", "tp hcm", "hcm", "tân sơn nhất")),
+          "HAN": ((21.03, 105.85), ("hà nội", "nội bài")),
+          "DAD": ((16.05, 108.20), ("đà nẵng",))}
+
+
+def city_code(value) -> str | None:
+    """The airport code of a city as written in an argument ("Hà Nội", "HAN", "TP.HCM"), else None."""
+    v = str(value or "").strip().lower()
+    for code, (_, names) in CITIES.items():
+        if v == code.lower() or v in names:
+            return code
+    return None
+
+
+def location_city(location: dict | None, max_km: float = 150.0) -> str | None:
+    """The airport code of the city the user is in (nearest known city within `max_km`), else None."""
+    if not location or location.get("lat") is None or location.get("lng") is None:
+        return None
+    import math
+    best, best_km = None, max_km
+    for code, ((lat, lng), _) in CITIES.items():
+        dlat, dlng = math.radians(lat - location["lat"]), math.radians(lng - location["lng"])
+        a = math.sin(dlat / 2) ** 2 + math.cos(math.radians(lat)) * math.cos(math.radians(location["lat"])) * \
+            math.sin(dlng / 2) ** 2
+        km = 2 * 6371 * math.asin(math.sqrt(a))
+        if km < best_km:
+            best, best_km = code, km
+    return best
+
+
+def names_city(text: str, code: str) -> bool:
+    t = " ".join((text or "").lower().split())
+    return code.lower() in t.split() or any(n in t for n in CITIES[code][1])
+
+
+def all_empty(result) -> bool:
+    """True when a result holds lists and every one of them is empty."""
+    if not isinstance(result, dict) or result.get("ok") is False:
+        return False
+    lists = [v for v in result.values() if isinstance(v, list)]
+    return bool(lists) and all(not v for v in lists)
+
+
 @dataclass
 class RuleAction:
     rule: str
@@ -545,6 +606,10 @@ class Rules:
         self.turn_names: list[str] = []
         self.weather: bool | None = None  # rain, from this turn's first weather read
         self.blocked_reread: set[str] = set()
+        self.city = location_city(ctx.get("location"))
+        self.turn_keys: set[str] = set()  # reads executed in this turn
+        self.blocked_repeat: set[str] = set()
+        self.relaxed: set[str] = set()  # tools already re-run without filters
         self.fired: list[str] = []
 
     # -- state -----------------------------------------------------------------------------------
@@ -560,6 +625,8 @@ class Rules:
 
     def record(self, call: dict, result) -> None:
         name = call.get("name", "")
+        if self._is(name, "read"):
+            self.turn_keys.add(_key(call))
         self.turn_names.append(name)
         self.ids.add_call(call, result)
         self._add_items(name, result)
@@ -577,13 +644,59 @@ class Rules:
         name, args = call.get("name", ""), call.get("arguments") or {}
         is_ask = name == ASK_TOOL
         target = args.get("tool_name") if is_ask else name
-        for rule in (self._no_reread, self._weather_branch, self._produce, self._superlative_tie,
+        for rule in (self._no_repeat, self._no_reread, self._weather_branch, self._origin_location, self._produce,
+                     self._superlative_tie,
                      self._unique_match, self._fix_arguments):
             act = rule(call, name, args, is_ask, target)
             if act is not None:
                 self.fired.append(act.rule)
                 return act
         return None
+
+    def after(self, call: dict, result) -> RuleAction | None:
+        """Asked after every executed call: a read to run right away (empty_relax), or None."""
+        name = call.get("name", "")
+        if "empty_relax" not in self.enabled or not self._is(name, "read") or name in self.relaxed:
+            return None
+        if not all_empty(result):
+            return None
+        args = call.get("arguments") or {}
+        required = set(self.catalog.required_params(name))
+        if not [k for k, v in args.items() if k not in required and v not in (None, "", [], {})]:
+            return None
+        relaxed = {"name": name, "arguments": {k: v for k, v in args.items() if k in required}}
+        if any(k not in relaxed["arguments"] for k in required) or _key(relaxed) in self.turn_keys:
+            return None
+        self.relaxed.add(name)
+        self.fired.append("empty_relax")
+        return RuleAction("empty_relax", "insert", call=relaxed, note={"after": args})
+
+    # no_repeat: a read made again with the same arguments in this turn is not executed (gold: never).
+    def _no_repeat(self, call, name, args, is_ask, target):
+        if "no_repeat" not in self.enabled or is_ask or not self._is(name, "read"):
+            return None
+        key = _key(call)
+        if key not in self.turn_keys or key in self.blocked_repeat:
+            return None
+        self.blocked_repeat.add(key)
+        return RuleAction("no_repeat", "block", feedback=(
+            f"not executed: {name} with these arguments was already called in this turn; its result is above and "
+            "would be the same. Use it, change the arguments, or stop."))
+
+    # origin_location: a flight search whose origin the request does not name starts from the user's city.
+    def _origin_location(self, call, name, args, is_ask, target):
+        if "origin_location" not in self.enabled or is_ask or "origin" not in args or self.city is None:
+            return None
+        if "iata" not in json.dumps(self.catalog.tools.get(name, {}).get("parameters", {})).lower():
+            return None  # only tools whose origin is an airport city
+        said = city_code(args.get("origin"))
+        if said is None or said == self.city or city_code(args.get("destination")) == self.city:
+            return None
+        if names_city(self.text, said):
+            return None  # the request names that origin
+        fixed = {**args, "origin": self.city}
+        return RuleAction("origin_location", "run", call={"name": name, "arguments": fixed},
+                          note={"origin": args.get("origin")})
 
     # no_reread: a read with the same arguments as a read of an earlier turn is not repeated (gold: 3 in 2,360).
     def _no_reread(self, call, name, args, is_ask, target):
@@ -601,9 +714,11 @@ class Rules:
     def _weather_branch(self, call, name, args, is_ask, target):
         if "weather_branch" not in self.enabled or self.weather is None:
             return None
-        if not (is_ask or self._is(name, "write")):
+        more = "weather_more" in self.enabled
+        if not (is_ask or self._is(name, "write") or (more and self._is(name, "read")
+                                                        and not name.startswith("weather."))):
             return None
-        empty = empty_weather_branch(self.text)
+        empty = empty_weather_branch(self.text, loose=more)
         if empty is None or empty != ("rain" if self.weather else "dry"):
             return None
         said = "it rains" if self.weather else "it does not rain"

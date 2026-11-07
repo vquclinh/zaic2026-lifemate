@@ -62,7 +62,8 @@ class GuardSection:
 
 
 DEFAULT_RULES = ("produce", "no_reread", "weather_branch", "superlative_tie", "span_minutes", "day_of_month",
-                 "unique_match")  # = agent/rules.py RULE_NAMES (tests/test_round13.py checks it)
+                 "unique_match")  # = the first seven of agent/rules.py RULE_NAMES (tests/test_round13.py checks it);
+# the round-14 families (origin_location, no_repeat, empty_relax, weather_more) are off until measured
 
 
 @dataclass
