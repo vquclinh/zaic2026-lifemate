@@ -17,6 +17,11 @@ Cross-fitting for the LLM training data: with --folds K --fold i the model is tr
 i; transcribing fold i with it gives transcripts with realistic errors (a model never transcribes audio it was
 trained on). The model shipped in the system is trained on all train ids (no --fold).
 
+Synthetic speech (ASR round 15): --extra takes manifests of TTS audio ({"audio": path, "label": text} per line, from
+notebook 13); each epoch draws a fresh --extra-ratio x (number of real turns) of them and mixes them with ALL the real
+turns (synthetic speech alone degrades recognition, Mizumoto et al., Interspeech 2025; mixed with real it helps). They get
+the same augmentation as the real audio (the organiser's noise, speed, pauses) plus, with --aug-reverb, a room echo.
+
     python scripts/train_asr.py --data /content/data/train --model /content/models/PhoWhisper-large \
         --out /content/models/PhoWhisper-large-ft
 """
@@ -85,6 +90,35 @@ def tile(segment: np.ndarray, length: int, rng: random.Random) -> np.ndarray:
     return long[start:start + length]
 
 
+def reverb(a: np.ndarray, rng: random.Random) -> np.ndarray:
+    """A small room: the waveform convolved with exponentially decaying noise (RT60 0.2 to 0.7 s), mixed with the dry
+    signal so speech stays clear."""
+    from scipy.signal import fftconvolve
+    rt60 = rng.uniform(0.2, 0.7)
+    n = int(rt60 * SR)
+    t = np.arange(n) / SR
+    g = np.random.default_rng(rng.randrange(1 << 30))
+    ir = (g.standard_normal(n) * np.exp(-6.9 * t / rt60)).astype(np.float32)
+    ir[0] = 1.0
+    wet = fftconvolve(a, ir)[: len(a)].astype(np.float32)
+    wet *= speech_rms(a) / max(speech_rms(wet), 1e-6)
+    mix = rng.uniform(0.3, 0.7)
+    return ((1 - mix) * a + mix * wet).astype(np.float32)
+
+
+def read_extra(paths: list[str]) -> list[tuple[str, str, str]]:
+    """(audio path, label, no bias context) for each row of the TTS manifests; relative paths are next to the file."""
+    items = []
+    for m in paths:
+        base = Path(m).parent
+        for line in Path(m).read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                r = json.loads(line)
+                audio = Path(r["audio"])
+                items.append((str(audio if audio.is_absolute() else base / audio), r["label"].strip(), ""))
+    return items
+
+
 def augment(a: np.ndarray, rng: random.Random, bank: list[np.ndarray], p: dict) -> np.ndarray:
     from scipy.signal import resample_poly
     if rng.random() < p["gain"]:
@@ -107,6 +141,8 @@ def augment(a: np.ndarray, rng: random.Random, bank: list[np.ndarray], p: dict) 
         n_rms = float(np.sqrt((noise ** 2).mean() + 1e-12))
         snr = rng.uniform(5, 25)
         a = a + noise * (speech_rms(a) / (n_rms * 10 ** (snr / 20)))
+    if rng.random() < p.get("reverb", 0.0):
+        a = reverb(a, rng)
     a = a[: 30 * SR]
     peak = float(np.abs(a).max())
     return (a / peak * 0.99 if peak > 0.99 else a).astype(np.float32)
@@ -115,13 +151,15 @@ def augment(a: np.ndarray, rng: random.Random, bank: list[np.ndarray], p: dict) 
 # -- data -----------------------------------------------------------------------------------------------
 class TurnData:
     def __init__(self, split: Split, ids: list[str], processor, bias_terms: int, prompt_prob: float,
-                 aug: dict, bank: list[np.ndarray], seed: int):
-        self.items = []
+                 aug: dict, bank: list[np.ndarray], seed: int, extra: list | None = None, extra_ratio: float = 0.0):
+        self.real = []
         for s in split.subset(ids):
             context = bias_text(s, bias_terms)
             for t in user_turns(s):
                 if t.reference:
-                    self.items.append((str(split.audio_path(t.audio)), t.reference.strip(), context))
+                    self.real.append((str(split.audio_path(t.audio)), t.reference.strip(), context))
+        self.extra = extra or []
+        self.n_extra = min(len(self.extra), round(extra_ratio * len(self.real)))
         self.processor = processor
         tok = processor.tokenizer
         self.prefix = tok.convert_tokens_to_ids(["<|startoftranscript|>", "<|vi|>", "<|transcribe|>",
@@ -129,7 +167,13 @@ class TurnData:
         self.eot = tok.convert_tokens_to_ids("<|endoftext|>")
         self.prompt_prob = prompt_prob
         self.aug, self.bank, self.seed = aug, bank, seed
-        self.epoch = 0
+        self.set_epoch(0)
+
+    def set_epoch(self, epoch: int) -> None:
+        """All real turns plus a fresh draw of synthetic ones (same size every epoch)."""
+        self.epoch = epoch
+        drawn = random.Random(self.seed + 7919 * epoch).sample(self.extra, self.n_extra) if self.n_extra else []
+        self.items = self.real + drawn
 
     def __len__(self):
         return len(self.items)
@@ -183,6 +227,10 @@ def main() -> None:
     parser.add_argument("--aug-speed", type=float, default=0.3)
     parser.add_argument("--aug-pause", type=float, default=0.3)
     parser.add_argument("--aug-noise", type=float, default=0.4)
+    parser.add_argument("--aug-reverb", type=float, default=0.0, help="probability of a room echo (round 15: 0.3)")
+    parser.add_argument("--extra", nargs="*", default=[], help="TTS manifests (jsonl: audio, label)")
+    parser.add_argument("--extra-ratio", type=float, default=0.0,
+                        help="synthetic turns per epoch, as a multiple of the real turns (e.g. 1.0 = as many)")
     parser.add_argument("--freeze-encoder", action="store_true")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--seed", type=int, default=2026)
@@ -203,9 +251,12 @@ def main() -> None:
     bank_paths = [str(split.audio_path(t.audio)) for s in split.subset(ids) for t in user_turns(s)]
     random.Random(args.seed).shuffle(bank_paths)
     bank = noise_bank(bank_paths)
-    aug = {"gain": args.aug_gain, "speed": args.aug_speed, "pause": args.aug_pause, "noise": args.aug_noise}
-    data = TurnData(split, ids, processor, args.bias_terms, args.prompt_prob, aug, bank, args.seed)
-    print(f"{len(ids)} samples, {len(data)} turns, noise bank {len(bank)} segments", flush=True)
+    aug = {"gain": args.aug_gain, "speed": args.aug_speed, "pause": args.aug_pause, "noise": args.aug_noise,
+           "reverb": args.aug_reverb}
+    extra = read_extra(args.extra)
+    data = TurnData(split, ids, processor, args.bias_terms, args.prompt_prob, aug, bank, args.seed, extra, args.extra_ratio)
+    print(f"{len(ids)} samples, {len(data.real)} real turns + {data.n_extra} of {len(extra)} synthetic per epoch, "
+          f"noise bank {len(bank)} segments", flush=True)
 
     device = torch.device(args.device)
     if device.type == "cuda":
@@ -232,7 +283,7 @@ def main() -> None:
     step, t0, running = 0, time.monotonic(), []
     epoch = 0
     while step < total:
-        data.epoch = epoch
+        data.set_epoch(epoch)
         loader = torch.utils.data.DataLoader(data, batch_size=args.batch, shuffle=True, num_workers=args.workers,
                                              collate_fn=lambda b: collate(b, pad_id), generator=loader_gen,
                                              drop_last=True, persistent_workers=False)
@@ -273,7 +324,7 @@ def main() -> None:
     model.config.apply_spec_augment = False
     model.half().save_pretrained(out)
     processor.save_pretrained(out)
-    info = {**vars(args), "samples": len(ids), "turns": len(data), "steps": total,
+    info = {**vars(args), "samples": len(ids), "turns": len(data.real), "synthetic_per_epoch": data.n_extra, "steps": total,
             "seconds": round(time.monotonic() - t0)}
     (out / "train_info.json").write_text(json.dumps(info, indent=1))
     (out / ".download_complete").write_text("fine-tuned\n")

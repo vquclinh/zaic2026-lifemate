@@ -1,0 +1,117 @@
+"""Reads the rows of scripts/make_tts_text.py aloud with VieNeu-TTS v3 Turbo (Apache-2.0) and writes a manifest for
+scripts/train_asr.py --extra (ASR round 15).
+
+Runs in its own runtime (notebook 13), since vieneu pins its own torch:  pip install "vieneu==3.8.3"
+
+    python scripts/tts_synth.py --text runs/round15/tts_text.jsonl --out runs/round15/tts --batch 32
+
+Voices: the model's preset voices, grouped by the region in their metadata (Bắc / Trung / Nam); each row is read by a
+voice of its region, chosen at random (seeded), so every voice reads every kind of request. With --clone-dir, wav
+files under clone-dir/<north|central|south>/ are added as voices of that region (zero-shot cloning from 3-8 s clips;
+only clips you have the right to clone). A region with no voice borrows the voices of all regions.
+
+Output: <out>/audio/<id>.wav (16 kHz mono 16-bit, what the recogniser reads) and <out>/manifest.jsonl with
+{"audio": "audio/<id>.wav", "label", "region", "voice", "seconds"}. A rerun skips rows already in the manifest. Rows
+whose audio is far too short or too long for their words (a failed reading) are left out and counted.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import random
+import time
+from collections import Counter, defaultdict
+from pathlib import Path
+
+import numpy as np
+
+REGION = {"Bắc": "north", "Trung": "central", "Nam": "south"}
+SR_OUT = 16000
+
+
+def to_16k(wav: np.ndarray, sr: int) -> np.ndarray:
+    import soxr
+    out = soxr.resample(wav.astype(np.float32), sr, SR_OUT) if sr != SR_OUT else wav.astype(np.float32)
+    peak = float(np.abs(out).max()) if len(out) else 0.0
+    return out / peak * 0.95 if peak > 0.95 else out
+
+
+def plausible(seconds: float, words: int) -> bool:
+    """Vietnamese speech runs at about 3 to 6 syllables a second; allow a wide band around it."""
+    return 0.12 * words <= seconds <= 0.6 * words + 1.5
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--text", required=True)
+    parser.add_argument("--out", required=True)
+    parser.add_argument("--start", type=int, default=0, help="first row to read (shards)")
+    parser.add_argument("--limit", type=int, default=0, help="read at most N rows from --start (0 = all)")
+    parser.add_argument("--batch", type=int, default=32)
+    parser.add_argument("--clone-dir", default=None)
+    parser.add_argument("--temperature", type=float, default=0.8)
+    parser.add_argument("--seed", type=int, default=15)
+    args = parser.parse_args()
+
+    import soundfile as sf
+    from vieneu import Vieneu
+
+    out = Path(args.out)
+    (out / "audio").mkdir(parents=True, exist_ok=True)
+    manifest = out / "manifest.jsonl"
+    done = set()
+    if manifest.is_file():
+        done = {json.loads(x)["audio"] for x in manifest.read_text(encoding="utf-8").splitlines() if x.strip()}
+    rows = [json.loads(x) for x in Path(args.text).read_text(encoding="utf-8").splitlines() if x.strip()]
+    rows = rows[args.start:args.start + args.limit if args.limit else None]
+    todo = [r for r in rows if f"audio/{r['id']}.wav" not in done]
+
+    tts = Vieneu()
+    voices: dict[str, list[tuple[str, dict]]] = defaultdict(list)
+    for name, preset in tts._preset_voices.items():
+        voices[REGION.get(preset.get("region"), "north")].append((name, {"voice": name}))
+    if args.clone_dir:
+        for region in ("north", "central", "south"):
+            for p in sorted(Path(args.clone_dir, region).glob("*.wav")):
+                voices[region].append((f"clone:{p.stem}", {"ref_audio": str(p)}))
+    every = [v for vs in voices.values() for v in vs]
+    print("voices:", {r: len(v) for r, v in voices.items()}, f"| rows {len(rows)}, to read {len(todo)}", flush=True)
+
+    rng = random.Random(args.seed)
+    by_voice: dict[str, list[dict]] = defaultdict(list)
+    spec = {}
+    for r in todo:
+        name, kw = rng.choice(voices.get(r["region"]) or every)
+        by_voice[name].append(r)
+        spec[name] = kw
+
+    bad, t0, n = Counter(), time.monotonic(), 0
+    with manifest.open("a", encoding="utf-8") as f:
+        for name, items in by_voice.items():
+            for i in range(0, len(items), args.batch):
+                chunk = items[i:i + args.batch]
+                try:
+                    wavs = tts.infer_batch([r["speak"] for r in chunk], temperature=args.temperature,
+                                           apply_watermark=False, batch_size=args.batch, **spec[name])
+                except Exception as err:  # noqa: BLE001 - one bad batch must not stop hours of synthesis
+                    print(f"batch failed ({name}): {err}", flush=True)
+                    bad["error"] += len(chunk)
+                    continue
+                for r, w in zip(chunk, wavs):
+                    a = to_16k(np.asarray(w), tts.sample_rate)
+                    sec = len(a) / SR_OUT
+                    if not plausible(sec, len(r["speak"].split())):
+                        bad["length"] += 1
+                        continue
+                    rel = f"audio/{r['id']}.wav"
+                    sf.write(out / rel, a, SR_OUT, subtype="PCM_16")
+                    f.write(json.dumps({"audio": rel, "label": r["label"], "region": r["region"], "voice": name,
+                                        "seconds": round(sec, 2)}, ensure_ascii=False) + "\n")
+                    n += 1
+                f.flush()
+                print(f"{n}/{len(todo)} read, {dict(bad)} dropped, {time.monotonic() - t0:.0f}s", flush=True)
+    print(f"done: {n} new rows in {manifest} ({dict(bad)} dropped)", flush=True)
+
+
+if __name__ == "__main__":
+    main()
