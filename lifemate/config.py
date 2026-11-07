@@ -62,8 +62,9 @@ class GuardSection:
 
 
 DEFAULT_RULES = ("produce", "no_reread", "weather_branch", "superlative_tie", "span_minutes", "day_of_month",
-                 "unique_match")  # = the first seven of agent/rules.py RULE_NAMES (tests/test_round13.py checks it);
-# the round-14 families (origin_location, no_repeat, empty_relax, weather_more) are off until measured
+                 "unique_match", "origin_location", "no_repeat", "empty_relax", "weather_more")
+# = all of agent/rules.py RULE_NAMES (tests/test_round13.py checks it): the seven of round 12 (public 67.70) and the
+# four of round 14 (public 68.85; dev/unseen losses were run-to-run drift with no rule in the trace)
 
 
 @dataclass
