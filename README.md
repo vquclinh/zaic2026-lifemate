@@ -104,9 +104,14 @@ python scripts/train_asr.py --data $LIFEMATE_DATA_ROOT/train --model models/PhoW
 # teacher's thoughts (H100, data building only), thoughts + verified local.time / local.calc helpers written into the
 # mixture, then an adapter served with grammar.thought=240 (optional leading "thought" field + THOUGHT_RULES)
 python scripts/thought_jobs.py --data runs/sft/gold_asr_seen.jsonl:2 runs/sft/gold_ref_seen.jsonl:1 --out runs/round16/thoughts
+python scripts/teacher_thoughts.py --jobs runs/round16/thoughts/jobs.jsonl --out runs/round16/thoughts/teacher_pilot.jsonl \
+    --model models/Qwen3-32B-FP8 --sample 300
+python scripts/thought_pilot.py --dir runs/round16/thoughts --answers runs/round16/thoughts/teacher_pilot.jsonl \
+    --out runs/round16/thoughts/pilot.md
 python scripts/teacher_thoughts.py --jobs runs/round16/thoughts/jobs.jsonl --out runs/round16/thoughts/teacher.jsonl \
     --model models/Qwen3-32B-FP8
-python scripts/apply_thoughts.py --dir runs/round16/thoughts --out runs/round16/sft_thought.jsonl
+python scripts/apply_thoughts.py --dir runs/round16/thoughts --out runs/round16/sft_thought.jsonl \
+    --control runs/round16/sft_control.jsonl
 ```
 
 Any config field can be overridden with `--set key.sub=value` (YAML values, e.g. `runtime.sample_seconds=null`).

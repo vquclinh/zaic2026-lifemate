@@ -50,7 +50,7 @@ def main() -> None:
                 n_steps += 1
                 if key not in jobs:
                     kind = step_kind(row, index)
-                    jobs[key] = {"key": key, "kind": kind, "messages": teacher}
+                    jobs[key] = {"key": key, "kind": kind, "source": row.get("source"), "messages": teacher}
                     kinds[kind] += 1
                     chars += sum(len(m["content"]) for m in teacher)
             empty += not steps

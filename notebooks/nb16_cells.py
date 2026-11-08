@@ -1,5 +1,6 @@
 # Round 16 cells: "think then call" (thoughts + verified helpers on the decision steps of the SFT data), then a new
-# SFT adapter from the base model, measured on dev and unseen against grpo10_it12 + rules.
+# SFT adapter from the base model (sftT) and a control on the very same rows without thoughts (sftC), measured on dev,
+# unseen and the round-4 gate of eight never-trained apps against grpo10_it12, all with the 12 rules.
 # Run them in notebook 12 (its setup cells first: Drive, repo clone, data, pip install, cuDNN, config cell 7), on an
 # H100 (the teacher needs ~80 GB; training and evaluation run on the same runtime). One cell at a time, in order.
 # Progress of every long step: tail -f /content/runs/round10/run.log
@@ -51,29 +52,22 @@ print(open(f'{TH}/jobs_report.json').read())
 
 
 # ===================================================================================================================
-# CELL 3 · nb16_teacher_pilot (H100, ~15 min incl. the download): the teacher on 300 jobs, 25 of them printed to
-#   runs/round16/thoughts/pilot.md -> SEND pilot.md BEFORE the full run (the thoughts are read by hand first)
+# CELL 3 · nb16_teacher_pilot (H100, ~15 min incl. the download): the teacher on 300 RANDOM jobs (jobs.jsonl is in
+#   mixture order, its head would be gold replays only), then runs/round16/thoughts/pilot.md: counts (unusable answers,
+#   helpers proposed / verified against the action, thought length, give-away words) + 25 random steps + 10 steps
+#   with a helper -> SEND pilot.md BEFORE the full run (the thoughts are read by hand first)
 #   Teacher: Qwen3-32B in FP8 (Apache-2.0), only for building training data, never at inference. Downloaded to the
 #   local disk only (33 GB; not copied to Drive).
 # ===================================================================================================================
-import random
 TEACHER = '/content/models/Qwen3-32B-FP8'
 if not os.path.isfile(f'{TEACHER}/.download_complete'):
     sh(f'python scripts/download_models.py --repos Qwen/Qwen3-32B-FP8 --out /content/models', 'download teacher')
 PILOT = f'{TH}/teacher_pilot.jsonl'
-sh(f'python scripts/teacher_thoughts.py --jobs {TH}/jobs.jsonl --out {PILOT} --model {TEACHER} --limit 300',
+sh(f'python scripts/teacher_thoughts.py --jobs {TH}/jobs.jsonl --out {PILOT} --model {TEACHER} --sample 300',
    'teacher pilot')
-jobs = {json.loads(l)['key']: json.loads(l) for l in open(f'{TH}/jobs.jsonl')}
-answers = [json.loads(l) for l in open(PILOT)]
-random.Random(16).shuffle(answers)
-lines = ['# Teacher pilot', '', f"{len(answers)} answers, {sum(1 for a in answers if not a.get('thought'))} unusable", '']
-for a in answers[:25]:
-    user = jobs[a['key']]['messages'][1]['content']
-    lines += [f"## {a['kind']}", '```', user[user.index('# History'):][:2500], '```',
-              f"- thought: {a.get('thought')}", f"- helper: {json.dumps(a.get('helper'), ensure_ascii=False)}", '']
-open(f'{TH}/pilot.md', 'w').write('\n'.join(lines))
+sh(f'python scripts/thought_pilot.py --dir {TH} --answers {PILOT} --out {TH}/pilot.md', 'pilot report')
 sync('round16')
-print('\n'.join(lines[:60]))
+print(open(f'{TH}/pilot.md').read()[:6000])
 from google.colab import files; files.download(f'{TH}/pilot.md')
 
 
@@ -89,42 +83,61 @@ print(subprocess.run(f'tail -3 {LOG}', shell=True, capture_output=True, text=Tru
 
 
 # ===================================================================================================================
-# CELL 5 · nb16_apply_train (CPU ~10 min, then training ~3-5 h on the H100): thoughts into the mixture, then SFT of a
-#   new adapter from the base model (the sft2 recipe: rank 32, lr 2e-4, one pass; the mixture is already sampled, so
-#   weight 1). Checkpoints go to Drive every 100 steps: run the cell again after a lost runtime and it continues.
+# CELL 5 · nb16_apply_train (CPU ~10 min, then two trainings of ~3-5 h each on the H100)
+#   sftT: the mixture with thoughts and verified helpers; sftC: the very same rows without them (control).
+#   Both: a new adapter from the base model with the sft2 recipe (rank 32, lr 2e-4, one pass; the mixture is already
+#   sampled, so weight 1). sftT - sftC is the effect of the thoughts alone; sftT - grpo10_it12 decides what is used
+#   (grpo10_it12 also has the sft3 continuation, the soup and GRPO: +1.1 dev / +1.8 unseen over sft2).
+#   Checkpoints go to Drive every 100 steps: run the cell again after a lost runtime and it continues.
 # ===================================================================================================================
-SFT_T = f'{R16}/sft_thought.jsonl'
-if not os.path.isfile(SFT_T):
-    sh(f'python scripts/apply_thoughts.py --dir {TH} --out {SFT_T}', 'apply thoughts')
+SFT_T, SFT_C = f'{R16}/sft_thought.jsonl', f'{R16}/sft_control.jsonl'
+if not (os.path.isfile(SFT_T) and os.path.isfile(SFT_C)):
+    sh(f'python scripts/apply_thoughts.py --dir {TH} --out {SFT_T} --control {SFT_C}', 'apply thoughts')
     sync('round16')
 print(open(f'{TH}/apply_report.md').read())
-NAME = 'sftT'
-if not os.path.isfile(f'{ADAPTERS}/{NAME}/train_info.json'):
-    sh(f'python scripts/train_lora.py --model {LLM} --data {SFT_T} --epochs 1 --out {ADAPTERS}/{NAME} '
-       f'--resume-dir {DRIVE_RUNS}/resume/{NAME}', f'train {NAME}')
-    sync('adapters')
-print(open(f'{ADAPTERS}/{NAME}/train_info.json').read()[:600])
+for NAME, DATA in (('sftT', SFT_T), ('sftC', SFT_C)):
+    if not os.path.isfile(f'{ADAPTERS}/{NAME}/train_info.json'):
+        sh(f'python scripts/train_lora.py --model {LLM} --data {DATA} --epochs 1 --out {ADAPTERS}/{NAME} '
+           f'--resume-dir {DRIVE_RUNS}/resume/{NAME}', f'train {NAME}')
+        sync('adapters')
+    print(NAME, open(f'{ADAPTERS}/{NAME}/train_info.json').read()[:600])
 
 
 # ===================================================================================================================
-# CELL 6 · nb16_eval (H100, ~30 min): sftT (+ the 12 default rules, thought field on) on dev and unseen, against
-#   grpo10_it12 + 11 rules (round 15 dev_asr / unseen_asr: same transcripts, same config). Note: event_end (rule 12)
-#   alone is worth +0.53 on unseen and 0 on dev (offline replay), so compare unseen with that in mind.
+# CELL 6 · nb16_eval (H100, ~1.5 h): on dev, unseen and the round-4 gate (320 requests of 8 apps no adapter was
+#   trained on: the closest stand-in for the new apps of the private test), all with today's code and the 12 rules:
+#     it12  = grpo10_it12 (what is submitted now), sftC = control, sftT = thoughts (grammar.thought=240)
+#   On dev / unseen the round-15 run (grpo10_it12 + 11 rules) is the first row: it12 must equal it, except event_end
+#   (offline replay: dev +0, unseen +0.53), which checks that nothing else changed.
 # ===================================================================================================================
 THOUGHT = ['grammar.thought=240']
-os.makedirs(f'{OUT_ROOT}/round15', exist_ok=True)
 ensure_drive()
+os.makedirs(f'{OUT_ROOT}/round15', exist_ok=True); os.makedirs(f'{OUT_ROOT}/round4', exist_ok=True)
 for run in ('dev_asr', 'unseen_asr'):   # only the two baseline runs (round15/ also holds GBs of TTS audio)
     subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/round15/{run}', f'{OUT_ROOT}/round15/'], check=True)
-for key, ids in SETS.items():
-    out = f'{R16}/{key}_sftT'
-    if not os.path.isfile(f'{out}/report.md'):
-        sh(f'python eval/run_eval.py --data /content/data/train --config {CFG} --ids {ids} --out {out} '
-           f'--asr-cache {ASR_CACHE} --set {flags(NO_LIMIT + adapter_flags(f"{ADAPTERS}/{NAME}") + THOUGHT)}',
-           f'eval {key} sftT')
-        sync('round16')
-    base = f'{OUT_ROOT}/round15/{key}_asr'
-    subprocess.run(f'python eval/compare_runs.py {base} {out} --base {base} --out {R16}/cmp_{key}.md > /dev/null',
+for f in ('v4_gate_set.tgz', 'v4_gate_noisy_cache.jsonl'):   # only the gate set, not the whole round4 folder
+    subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/round4/{f}', f'{OUT_ROOT}/round4/'], check=True)
+if not os.path.isdir(f'{SYN}/v4_gate'):
+    os.makedirs(SYN, exist_ok=True)
+    subprocess.run(['tar', 'xzf', f'{OUT_ROOT}/round4/v4_gate_set.tgz', '-C', SYN], check=True)
+if not os.path.isfile(f'{ADAPTERS}/grpo10_it12/adapter_config.json'):
+    subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/grpo10_it12', ADAPTERS + '/'], check=True)
+EVAL16 = {'dev': ('/content/data/train', f'--ids {SETS["dev"]}', ASR_CACHE),
+          'unseen': ('/content/data/train', f'--ids {SETS["unseen"]}', ASR_CACHE),
+          'v4_gate': (f'{SYN}/v4_gate', '', f'{OUT_ROOT}/round4/v4_gate_noisy_cache.jsonl')}
+MODELS16 = {'it12': adapter_flags(f'{ADAPTERS}/grpo10_it12'),
+            'sftC': adapter_flags(f'{ADAPTERS}/sftC'),
+            'sftT': adapter_flags(f'{ADAPTERS}/sftT') + THOUGHT}
+for key, (data, ids, cache) in EVAL16.items():
+    runs = [f'{OUT_ROOT}/round15/{key}_asr'] if key in SETS else []
+    for name, extra in MODELS16.items():
+        out = f'{R16}/{key}_{name}'
+        if not os.path.isfile(f'{out}/report.md'):
+            sh(f'python eval/run_eval.py --data {data} --config {CFG} {ids} --out {out} --asr-cache {cache} '
+               f'--set {flags(NO_LIMIT + extra)}', f'eval {key} {name}')
+            sync('round16')
+        runs.append(out)
+    subprocess.run(f'python eval/compare_runs.py {" ".join(runs)} --base {runs[0]} --out {R16}/cmp_{key}.md > /dev/null',
                    shell=True, check=True, cwd='/content/zaic2026-lifemate')
-    print(f'## {key}: grpo10_it12 + rules (first row) vs sftT'); print(open(f'{R16}/cmp_{key}.md').read())
+    print(f'## {key} (first row is the base)'); print(open(f'{R16}/cmp_{key}.md').read())
 sync('round16')

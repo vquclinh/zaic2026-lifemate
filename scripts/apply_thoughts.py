@@ -28,9 +28,13 @@ def main() -> None:
     parser.add_argument("--teacher", default=None, help="teacher answers (default <dir>/teacher.jsonl)")
     parser.add_argument("--out", required=True)
     parser.add_argument("--samples", type=int, default=60)
+    parser.add_argument("--control", default=None,
+                        help="also write the very same rows without thoughts (the control adapter: same data, same "
+                             "recipe, so the difference of the two adapters is the effect of the thoughts alone)")
     args = parser.parse_args()
 
     d = Path(args.dir)
+    control = open(args.control, "w", encoding="utf-8") if args.control else None
     answers = {}
     for line in Path(args.teacher or d / "teacher.jsonl").read_text(encoding="utf-8").splitlines():
         if line.strip():
@@ -45,6 +49,8 @@ def main() -> None:
             row = json.loads(line)
             steps = row.pop("_steps")
             row.pop("_row", None)
+            if control:
+                control.write(json.dumps(row, ensure_ascii=False) + "\n")
             now = now_of(row)
             notes = {}
             for index, key in steps.items():
@@ -71,6 +77,8 @@ def main() -> None:
             stats["rows"] += 1
             stats["rows_with_thought"] += bool(notes)
             f.write(json.dumps(new, ensure_ascii=False) + "\n")
+    if control:
+        control.close()
     stats["with_thought"] = stats["steps"] - stats["no_answer"]
     lines = ["# Thoughts written into the SFT mixture", "",
              "| rows | with a thought | decision steps | with a thought | teacher gave none | helpers proposed | "

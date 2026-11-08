@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 import sys
 import time
 from pathlib import Path
@@ -30,13 +31,17 @@ def main() -> None:
     parser.add_argument("--max-tokens", type=int, default=220)
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.92)
     parser.add_argument("--chunk", type=int, default=2000, help="jobs per generate call (written after each)")
-    parser.add_argument("--limit", type=int, default=0, help="first N jobs only (a pilot)")
+    parser.add_argument("--limit", type=int, default=0, help="first N jobs only")
+    parser.add_argument("--sample", type=int, default=0,
+                        help="N random jobs (a pilot: jobs.jsonl is in mixture order, so its head is one source only)")
     parser.add_argument("--seed", type=int, default=16)
     args = parser.parse_args()
 
     from vllm import LLM, SamplingParams
 
     jobs = [json.loads(x) for x in Path(args.jobs).read_text(encoding="utf-8").splitlines() if x.strip()]
+    if args.sample:
+        jobs = random.Random(args.seed).sample(jobs, min(args.sample, len(jobs)))
     if args.limit:
         jobs = jobs[: args.limit]
     out = Path(args.out)

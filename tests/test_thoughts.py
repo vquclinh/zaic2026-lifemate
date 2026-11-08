@@ -79,6 +79,9 @@ def test_parse_and_clean():
     assert p["helper"]["name"] == "local.time"
     assert parse_teacher('{"thought": "", "helper": null}') is None and parse_teacher("no json") is None
     assert len(clean_thought("word " * 100)) <= 240
+    # the grammar's thought string has no escapes: no double quote, backslash or control character may remain
+    cleaned = clean_thought('Event "Họp nhóm"\tat 9h\\10h\x01.')
+    assert cleaned == "Event 'Họp nhóm' at 9h/10h ." and json.dumps(cleaned, ensure_ascii=False)[1:-1] == cleaned
 
 
 def test_verify_helper():

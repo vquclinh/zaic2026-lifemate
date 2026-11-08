@@ -43,7 +43,7 @@ You get: the tools, the context, the user's request (speech recognition hypothes
 Write the thought that leads to exactly that action:
 - name the deciding facts from the request and the results: a condition and the value that decides it, how many listed items match and which one, the number or time that was computed, or what is missing or ambiguous;
 - for a stop: why nothing (more) is done; for sys.ask_missing_info: what cannot be determined and why;
-- at most 200 characters, in English; keep Vietnamese names, titles and IDs exactly as written;
+- at most 200 characters, in English; keep Vietnamese names, titles and IDs exactly as written; no double quotes (put single quotes around a title if needed);
 - never mention that the action was given to you, never use words like "correct", "gold", "expected".
 
 If a value in the action had to be computed (a time shifted by minutes, hours or days, minutes between two times, a total, a difference, a product), also give ONE helper call that computes it exactly:
@@ -209,7 +209,14 @@ def parse_teacher(text: str) -> dict | None:
     return {"thought": clean_thought(thought), "helper": helper}
 
 
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
 def clean_thought(text: str, limit: int = THOUGHT_CHARS) -> str:
+    """One line of at most `limit` characters that the action grammar can produce: XGrammar turns a string with a
+    maxLength into raw characters only ([^"\\\\\\r\\n]{1,n}, no escapes), so a double quote, a backslash or a control
+    character in a training thought would be a target the model can never decode."""
+    text = _CONTROL.sub(" ", text).replace('"', "'").replace("\\", "/")
     text = " ".join(text.split())
     if len(text) <= limit:
         return text
