@@ -1,6 +1,0 @@
-# Plumbing check on train/dev: reference transcripts and gold calls replayed through prompt, guard, loop and scorer.
-# Expected score: 1.0 except where a soft guard check fires on a gold call and the call is re-sent (no effect).
-name: oracle
-asr: {kind: gold, nbest: 1}
-llm: {kind: oracle}
-runtime: {log_dir: null, sample_seconds: null}

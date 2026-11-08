@@ -1,5 +1,0 @@
-# Train/dev only: reference transcripts instead of the recogniser, to measure the language model alone.
-# Combine with a system file: --config configs/system_a.yaml --set asr.kind=gold asr.nbest=1 prompt.nbest=1
-name: gold_asr
-asr: {kind: gold, nbest: 1}
-prompt: {nbest: 1}
