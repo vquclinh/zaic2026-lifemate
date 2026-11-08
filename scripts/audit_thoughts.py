@@ -27,9 +27,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from lifemate.training.thoughts import drop_filler, english_enough  # noqa: E402
 
-NUMBER = re.compile(r"(?<![\w.])(\d[\d.,]*\d|\d)(?![\d])(?:\s*(k|K|M|tr|triệu|nghìn|ngàn|million|thousand)(?![a-zà-ỹ]))?")
+NUMBER = re.compile(r"(?<![\w.])(\d[\d.,]*\d|\d)(?![\d])(?:\s*(k|K|M|tr|triệu|nghìn|ngàn|million|thousand)(?![A-Za-zÀ-ỹ]))?")
 ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}(T[\d:]+([+-]\d{2}:\d{2})?)?")
-CLOCK = re.compile(r"\b(\d{1,2})(?::(\d{2}))?\s*(AM|PM|am|pm|a\.m\.|p\.m\.)|\b(\d{1,2}):(\d{2})\b")
+CLOCK = re.compile(r"\b(\d{1,2})(?::(\d{2}))?\s*(AM|PM|am|pm|a\.m\.|p\.m\.)|(?:\b|(?<=\dT))(\d{1,2}):(\d{2})(?!\d)")
 STOP_CUES = re.compile(r"\b(not|no|none|nothing|false|already|withdr\w*|cancel\w*|never mind|only|just|answered|"
                        r"handled|done|complete\w*|shown?|shows|showed|listed|found|result\w*|returned|reported|"
                        r"addressed|answer\w*|informational|info|check\w*|small talk|chat|greeting|thank\w*|"
