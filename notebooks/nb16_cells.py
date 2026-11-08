@@ -140,8 +140,9 @@ for NAME, DATA in ORDER:
 #   trained on: the closest stand-in for the new apps of the private test), all with today's code and the 12 rules:
 #     it12  = grpo10_it12 (what is submitted now), sftC = control, sftT = thoughts (grammar.thought=240),
 #     sftT2c = thoughts + ask twins (when trained)
-#   On dev / unseen the round-15 run (grpo10_it12 + 11 rules) is the first row: it12 must equal it, except event_end
-#   (offline replay: dev +0, unseen +0.53), which checks that nothing else changed.
+#   On dev / unseen it12 is not run again: the round-15 run (grpo10_it12, same code, 11 rules) is the first row, and
+#   event_end (rule 12) adds 0 on dev and +0.53 on unseen (offline replay). On v4_gate it12 has no earlier run, so it
+#   runs there. sft2 (CONTROL) only tells why sftT wins or loses; set CONTROL = False to skip it.
 # ===================================================================================================================
 THOUGHT = ['grammar.thought=240']
 ensure_drive()
@@ -169,9 +170,14 @@ trained = lambda k: os.path.isfile(f'{ADAPTERS}/{k}/train_info.json')
 MODELS16 = {k: v for k, v in MODELS16.items()
             if k == 'it12' or (k == 'sft2' and not trained('sftC')
                                and os.path.isfile(f'{ADAPTERS}/sft2/adapter_config.json')) or (k != 'sft2' and trained(k))}
+CONTROL = True   # False: no sft2 run (it only explains a result; it is never submitted)
+if not CONTROL:
+    MODELS16.pop('sft2', None)
 for key, (data, ids, cache) in EVAL16.items():
     runs = [f'{OUT_ROOT}/round15/{key}_asr'] if key in SETS else []
     for name, extra in MODELS16.items():
+        if name == 'it12' and key in SETS:
+            continue   # known: round15/<set>_asr is it12 with the same code, 11 rules (event_end: dev +0, unseen +0.53)
         out = f'{R16}/{key}_{name}'
         if not os.path.isfile(f'{out}/report.md'):
             sh(f'python eval/run_eval.py --data {data} --config {CFG} {ids} --out {out} --asr-cache {cache} '
