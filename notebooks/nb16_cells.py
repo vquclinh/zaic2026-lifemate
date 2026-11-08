@@ -52,23 +52,29 @@ print(open(f'{TH}/jobs_report.json').read())
 
 
 # ===================================================================================================================
-# CELL 3 · nb16_teacher_pilot (H100, ~15 min incl. the download): the teacher on 300 RANDOM jobs (jobs.jsonl is in
-#   mixture order, its head would be gold replays only), then runs/round16/thoughts/pilot.md: counts (unusable answers,
-#   helpers proposed / verified against the action, thought length, give-away words) + 25 random steps + 10 steps
-#   with a helper -> SEND pilot.md BEFORE the full run (the thoughts are read by hand first)
+# CELL 3 · nb16_teacher_pilot (H100): the teacher on 300 RANDOM jobs (the same 300 every time: seed 16), then
+#   runs/round16/<TH>/pilot.md: counts (unusable answers, helpers proposed / verified against the action, thought
+#   length, give-away words) + 25 random steps + 10 steps with a helper -> SEND pilot.md
+#   THINK = True: Qwen3 thinking mode (reasons before answering; ~30-40 min for 300 jobs); pilot.md then also shows,
+#   next to each thought, what the run without thinking wrote for the same job (when that run exists).
 #   Teacher: Qwen3-32B in FP8 (Apache-2.0), only for building training data, never at inference. Downloaded to the
-#   local disk only (33 GB; not copied to Drive).
+#   local disk only (33 GB; Hugging Face download again in a new runtime).
 # ===================================================================================================================
+THINK = True
 TEACHER = '/content/models/Qwen3-32B-FP8'
 if not os.path.isfile(f'{TEACHER}/.download_complete'):
     sh(f'python scripts/download_models.py --repos Qwen/Qwen3-32B-FP8 --out /content/models', 'download teacher')
-PILOT = f'{TH}/teacher_pilot.jsonl'
-sh(f'python scripts/teacher_thoughts.py --jobs {TH}/jobs.jsonl --out {PILOT} --model {TEACHER} --sample 300',
-   'teacher pilot')
-sh(f'python scripts/thought_pilot.py --dir {TH} --answers {PILOT} --out {TH}/pilot.md', 'pilot report')
+PILOT_PLAIN, PILOT_THINK = f'{TH}/teacher_pilot.jsonl', f'{TH}/teacher_pilot_think.jsonl'
+PILOT = PILOT_THINK if THINK else PILOT_PLAIN
+sh(f'python scripts/teacher_thoughts.py --jobs {TH}/jobs.jsonl --out {PILOT} --model {TEACHER} --sample 300'
+   + (' --thinking' if THINK else ''), 'teacher pilot')
+other = PILOT_PLAIN if THINK and os.path.isfile(PILOT_PLAIN) else None
+REPORT = f'{TH}/pilot_think.md' if THINK else f'{TH}/pilot.md'
+sh(f'python scripts/thought_pilot.py --dir {TH} --answers {PILOT} --out {REPORT}'
+   + (f' --compare {other}' if other else ''), 'pilot report')
 sync('round16')
-print(open(f'{TH}/pilot.md').read()[:6000])
-from google.colab import files; files.download(f'{TH}/pilot.md')
+print(open(REPORT).read()[:6000])
+from google.colab import files; files.download(REPORT)
 
 
 # ===================================================================================================================
@@ -76,8 +82,9 @@ from google.colab import files; files.download(f'{TH}/pilot.md')
 # ===================================================================================================================
 FULL = f'{TH}/teacher.jsonl'
 if not os.path.isfile(FULL) and os.path.isfile(PILOT):
-    subprocess.run(['cp', PILOT, FULL], check=True)   # the pilot's answers are reused
-sh(f'python scripts/teacher_thoughts.py --jobs {TH}/jobs.jsonl --out {FULL} --model {TEACHER}', 'teacher full')
+    subprocess.run(['cp', PILOT, FULL], check=True)   # the pilot's answers are reused (same THINK setting)
+sh(f'python scripts/teacher_thoughts.py --jobs {TH}/jobs.jsonl --out {FULL} --model {TEACHER}'
+   + (' --thinking' if THINK else ''), 'teacher full')
 sync('round16')
 print(subprocess.run(f'tail -3 {LOG}', shell=True, capture_output=True, text=True).stdout)
 

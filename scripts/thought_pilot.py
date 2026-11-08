@@ -39,6 +39,8 @@ def main() -> None:
     parser.add_argument("--answers", required=True)
     parser.add_argument("--n", type=int, default=25)
     parser.add_argument("--helpers", type=int, default=10, help="extra steps shown among those with a helper")
+    parser.add_argument("--compare", default=None, help="answers of another teacher run on the same jobs, shown "
+                        "next to each thought (e.g. the run without thinking)")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
 
@@ -77,11 +79,22 @@ def main() -> None:
     lines += [f"| {k} | {v} |" for k, v in sorted(stats.items())]
     lines += ["", "by kind: " + ", ".join(f"{k} {v}" for k, v in kinds.most_common()),
               "by source: " + ", ".join(f"{k} {v}" for k, v in sources.most_common())]
+    think = [a["thinking_chars"] for a in answers if "thinking_chars" in a]
+    if any(think):
+        lines.append(f"reasoning length (characters): median {statistics.median(think):.0f}, "
+                     f"p95 {sorted(think)[int(0.95 * len(think))]}; answers with no final JSON "
+                     f"(reasoning cut off): {sum(1 for a in answers if not a.get('raw'))}")
     if lengths:
         lines.append(f"thought length (characters): median {statistics.median(lengths):.0f}, "
                      f"p95 {sorted(lengths)[int(0.95 * len(lengths))]}, max {max(lengths)}")
     lines.append("")
 
+    other = {}
+    if args.compare:
+        for x in Path(args.compare).read_text(encoding="utf-8").splitlines():
+            if x.strip():
+                o = json.loads(x)
+                other[o["key"]] = o
     usable = [a for a in answers if a.get("thought")]
     rng = random.Random(16)
     shown = rng.sample(usable, min(args.n, len(usable)))
@@ -99,7 +112,11 @@ def main() -> None:
                   "steps so far:\n" + section(text, "Steps so far", 1500),
                   "action: " + section(text, "Correct next action", 600), "```",
                   f"- thought: {a['thought']}",
-                  f"- helper: {json.dumps(helper, ensure_ascii=False) if helper else '-'} ({verdict})", ""]
+                  f"- helper: {json.dumps(helper, ensure_ascii=False) if helper else '-'} ({verdict})"]
+        if a["key"] in other:
+            o = other[a["key"]]
+            lines += [f"- other run: {o.get('thought')} | helper {json.dumps(o.get('helper'), ensure_ascii=False)}"]
+        lines.append("")
     Path(args.out).write_text("\n".join(lines), encoding="utf-8")
     head = next((i for i, x in enumerate(lines) if x.startswith("## ")), len(lines))
     print("\n".join(lines[:head]))

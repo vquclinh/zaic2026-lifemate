@@ -66,9 +66,13 @@ def main() -> None:
                     stats["helper_proposed"] += 1
                     action = parse_action(row["messages"][index]["content"])
                     checked = verify_helper(answer["helper"], action.arguments, now)
-                    if checked:
-                        helper = {"name": answer["helper"]["name"], **checked}
-                        stats["helper_verified"] += 1
+                    if not checked:
+                        # the teacher computed a value the action does not have: its thought holds the same wrong
+                        # arithmetic, so the step gets no thought at all
+                        stats["helper_failed_dropped"] += 1
+                        continue
+                    helper = {"name": answer["helper"]["name"], **checked}
+                    stats["helper_verified"] += 1
                 notes[index] = {"thought": answer["thought"], "helper": helper}
                 lengths.append(len(answer["thought"]))
                 if len(shown) < 5000:
@@ -80,12 +84,13 @@ def main() -> None:
             f.write(json.dumps(new, ensure_ascii=False) + "\n")
     if control:
         control.close()
-    stats["with_thought"] = stats["steps"] - stats["no_answer"]
+    stats["with_thought"] = stats["steps"] - stats["no_answer"] - stats["helper_failed_dropped"]
     lines = ["# Thoughts written into the SFT mixture", "",
              "| rows | with a thought | decision steps | with a thought | teacher gave none | helpers proposed | "
-             "helpers verified (kept) |", "|---|---|---|---|---|---|---|",
+             "helpers verified (kept) | wrong helper (step dropped) |", "|---|---|---|---|---|---|---|---|",
              f"| {stats['rows']} | {stats['rows_with_thought']} | {stats['steps']} | {stats['with_thought']} | "
-             f"{stats['no_answer']} | {stats['helper_proposed']} | {stats['helper_verified']} |", ""]
+             f"{stats['no_answer']} | {stats['helper_proposed']} | {stats['helper_verified']} | "
+             f"{stats['helper_failed_dropped']} |", ""]
     if lengths:
         lines.append(f"thought length (characters): median {statistics.median(lengths):.0f}, "
                      f"p95 {sorted(lengths)[int(0.95 * len(lengths))]}, max {max(lengths)}")
