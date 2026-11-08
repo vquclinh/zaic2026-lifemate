@@ -38,12 +38,15 @@ _READ_VERBS = ("get", "list", "search", "find", "check", "read", "track", "statu
 
 TEACHER_RULES = """You write the short private reasoning ("thought") that a phone assistant writes right before one of its actions. The assistant completes spoken Vietnamese requests by calling app tools.
 
-You get: the tools, the context, the user's request (speech recognition hypotheses; the "clean request" is what the user really said), the steps done so far with their results, and the CORRECT next action.
+You get: the assistant's rules, every installed app with its tools, the full schema of the tools that matter here, the context, the user's request (speech recognition hypotheses; the "clean request" is what the user really said), the steps done so far with their results, and the CORRECT next action.
 
 Write the thought that leads to exactly that action:
-- name the deciding facts from the request and the results: a condition and the value that decides it, how many listed items match and which one, the number or time that was computed, or what is missing or ambiguous;
-- for a stop: why nothing (more) is done; for sys.ask_missing_info: what cannot be determined and why;
-- at most 200 characters, in English; keep Vietnamese names, titles and IDs exactly as written; no double quotes (put single quotes around a title if needed);
+- name the deciding facts from the request, the history and the results: a condition and the value that decides it, how many listed items match and which one, the number or time that was computed, or what is missing or ambiguous;
+- for a stop: the reason nothing (more) is done, e.g. the condition is false (give the value), the user withdrew the request, no installed app can do it (name what is missing), it is small talk, or it was already done in the history;
+- for sys.ask_missing_info: which value cannot be determined and why (missing from the request, or which several items match);
+- the thought must agree with the action: never say a request can be done before a stop, never pick an item before an ask;
+- do not restate the action or its arguments, and never write filler such as "all required parameters are provided";
+- at most 200 characters, in English only (Vietnamese only for names, titles and quoted words, kept exactly as written); no double quotes (put single quotes around a title if needed);
 - never mention that the action was given to you, never use words like "correct", "gold", "expected".
 
 If a value in the action had to be computed (a time shifted by minutes, hours or days, minutes between two times, a total, a difference, a product), also give ONE helper call that computes it exactly:
@@ -151,6 +154,31 @@ def tool_blocks(system_text: str, names: set[str]) -> str:
     return "\n".join(out)
 
 
+def installed_overview(system_text: str) -> str:
+    """Every installed app (its heading line) with the names and kinds of its tools, without parameters: the teacher
+    needs it to explain a stop or an ask caused by an app or tool that is not installed."""
+    out, tools = [], []
+    for line in _section(system_text, "Tools").splitlines():
+        if line.startswith("## "):
+            if tools:
+                out.append("  tools: " + ", ".join(tools))
+            out.append(line[3:])
+            tools = []
+        else:
+            head = _TOOL_HEAD.match(line)
+            if head:
+                tools.append(f"{head.group('name')} [{head.group('kind')}]")
+    if tools:
+        out.append("  tools: " + ", ".join(tools))
+    return "\n".join(out)
+
+
+def agent_rules(system_text: str) -> str:
+    """The "Rules:" block of the system message (the conventions the actions follow)."""
+    m = re.search(r"^Rules:\n(.*?)(?=\n\n)", system_text, re.S | re.M)
+    return m.group(1).strip() if m else ""
+
+
 def _short(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit] + " …"
 
@@ -176,7 +204,9 @@ def teacher_messages(row: dict, index: int, result_chars: int = 1500) -> list[di
         role = "Action" if m.get("role") == "assistant" else "Result"
         steps.append(f"{role}: {_short(m.get('content') or '', result_chars)}")
     parts = [
-        "# Tools\n" + tool_blocks(system, names),
+        "# Assistant rules\n" + agent_rules(system),
+        "# Installed apps\n" + installed_overview(system),
+        "# Tools used here\n" + tool_blocks(system, names),
         "# Context\n" + _section(system, "Context"),
         "# Calendar\n" + _section(system, "Calendar"),
         messages[1].get("content") or "",
@@ -203,6 +233,9 @@ def parse_teacher(text: str) -> dict | None:
     thought = obj.get("thought")
     if not isinstance(thought, str) or not thought.strip():
         return None
+    thought = drop_filler(thought)
+    if not thought or not english_enough(thought):
+        return None
     helper = obj.get("helper")
     if not (isinstance(helper, dict) and helper.get("name") in INTERNAL_TOOLS and isinstance(helper.get("arguments"), dict)):
         helper = None
@@ -210,6 +243,25 @@ def parse_teacher(text: str) -> dict | None:
 
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+_FILLER = re.compile(r"[^.;]*\b(all (the )?required|required (parameters|values|info\w*) (are|is) (present|provided|available|given|known))"
+                     r"[^.;]*[.;]?", re.I)
+_QUOTED = re.compile(r"'[^']*'")
+
+
+def drop_filler(text: str) -> str:
+    """The thought without sentences that only say the arguments are complete (they carry no decision)."""
+    return " ".join(_FILLER.sub(" ", text).split()).strip(" ,;")
+
+
+def english_enough(text: str) -> bool:
+    """False when most words outside single quotes are Vietnamese (the student's thoughts are kept in one language)."""
+    words = re.findall(r"[^\W\d_]+", _QUOTED.sub(" ", text))
+    if len(words) < 4:
+        return True
+    vietnamese = sum(1 for w in words if any(ord(ch) > 127 for ch in w))
+    return vietnamese / len(words) <= 0.4
 
 
 def clean_thought(text: str, limit: int = THOUGHT_CHARS) -> str:

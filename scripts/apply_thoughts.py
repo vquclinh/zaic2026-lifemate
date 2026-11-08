@@ -49,6 +49,7 @@ def main() -> None:
             row = json.loads(line)
             steps = row.pop("_steps")
             row.pop("_row", None)
+            row.pop("_origin", None)
             if control:
                 control.write(json.dumps(row, ensure_ascii=False) + "\n")
             now = now_of(row)

@@ -136,3 +136,18 @@ def test_helper_arguments_follow_the_grammar():
     assert helper_arguments("local.time", {"base": "now", "minutes": 5}) is None  # unknown parameter
     assert helper_arguments("local.calc", {"expression": "3*10000"}) == {"expression": "3*10000"}
     assert helper_arguments("local.calc", {}) is None
+
+
+def test_teacher_sees_rules_and_every_installed_tool():
+    row = _row([(("stop", {}), None)])
+    text = teacher_messages(row, decision_steps(row)[0])[1]["content"]
+    installed = text.split("# Installed apps\n")[1].split("\n\n")[0]
+    assert "banking.transfer [write]" in installed and "alarm.create [write]" in installed
+    assert "# Assistant rules\n- " in text
+
+
+def test_filler_and_language_filters():
+    assert parse_teacher('{"thought": "Name given. All required parameters are present.", "helper": null}') == \
+        {"thought": "Name given.", "helper": None}
+    assert parse_teacher('{"thought": "Tắt đèn bếp vì không có máy lạnh đang bật ở đó.", "helper": null}') is None
+    assert parse_teacher('{"thought": "Found 1 contact for \'Bác Ba\' in the list.", "helper": null}')

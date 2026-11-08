@@ -44,7 +44,7 @@ MIX_T = ([f'{S2}/gold_asr_seen.jsonl:2', f'{S2}/gold_ref_seen.jsonl:1']
          + [f'{S3}/hard_train.jsonl:0.5'] + [f'{S3}/hardw_w{w:02d}.jsonl:0.2' for w in (1, 2)])
 missing = [s.rsplit(':', 1)[0] for s in MIX_T if not os.path.isfile(s.rsplit(':', 1)[0])]
 assert not missing, f'not found: {missing}'
-TH = f'{R16}/thoughts'
+TH = f'{R16}/thoughts2'   # v2 of the teacher prompt (rules + installed apps); v1 (thoughts/) is kept on Drive
 if not os.path.isfile(f'{TH}/jobs_report.json'):
     sh(f'python scripts/thought_jobs.py --data {" ".join(MIX_T)} --out {TH}', 'thought jobs')
     sync('round16')
