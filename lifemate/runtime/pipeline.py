@@ -116,7 +116,8 @@ class Agent:
         self.builder = PromptBuilder(self.catalog, PromptConfig(nbest=config.prompt.nbest,
                                                                 internal_tools=config.prompt.internal_tools,
                                                                 tool_role=config.prompt.tool_role,
-                                                                plan=config.plan.enabled))
+                                                                plan=config.plan.enabled,
+                                                                thought=config.grammar.thought > 0))
         self._schema_cache: dict[str, dict] = {}
         self.pool = self._example_pool(config)
         self.keep_messages = False  # training: put the final conversation in the log record (training/trajectories.py)

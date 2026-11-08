@@ -29,3 +29,14 @@ def test_build_and_budget(train):
     conv, trim = builder.build_within_budget(s, hist, [s["audio_text"]] * 3, _chars, budget)
     assert _chars(conv.messages()) < _chars(full)
     assert trim.short_apps or trim.shrink_before or trim.nbest == 1
+
+
+def test_thought_rules_only_when_asked():
+    from lifemate.io.catalog import Catalog
+    from lifemate.prompt.builder import THOUGHT_RULES, PromptBuilder, PromptConfig, TrimState
+    catalog = Catalog({"apps": []})
+    sample = {"context": {"current_time": "2026-10-01T09:00:00+07:00", "installed_apps": {}}, "history": []}
+    on = PromptBuilder(catalog, PromptConfig(plan=True, thought=True)).system_text(sample, TrimState())
+    off = PromptBuilder(catalog, PromptConfig(plan=True)).system_text(sample, TrimState())
+    assert THOUGHT_RULES not in off
+    assert on == off.replace("\n\n# Tools\n", "\n\n" + THOUGHT_RULES + "\n\n# Tools\n", 1)

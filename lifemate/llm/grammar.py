@@ -61,13 +61,15 @@ def param_schema(spec: dict, id_values: list[str] | None = None) -> dict:
 
 
 def _branch(name: str, properties: dict, required: list[str], thought: int) -> dict:
+    """One action. The "thought" field (round 16) comes first and is optional: the model writes it before the actions
+    it was trained to reason about (writes, asks, helpers, a stop after reads) and leaves it out before plain reads."""
     props = {}
     if thought:
-        props["thought"] = {"type": "string", "maxLength": thought}
+        props["thought"] = {"type": "string", "minLength": 1, "maxLength": thought}
     props["name"] = {"const": name}
     props["arguments"] = {"type": "object", "properties": properties, "required": required,
                           "additionalProperties": False}
-    return {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
+    return {"type": "object", "properties": props, "required": ["name", "arguments"], "additionalProperties": False}
 
 
 def _ask_branches(catalog: Catalog, tools: list[str], thought: int, max_params: int) -> list[dict]:
@@ -94,7 +96,8 @@ INTERNAL_SCHEMAS = {
 
 def action_schema(catalog: Catalog, installed_apps: dict, internal_tools: bool = True, thought: int = 0,
                   ids: IdIndex | None = None, allow_stop: bool = True, ask_max_params: int = 1) -> dict:
-    """Schema of the next action. `thought` > 0 adds a leading free-text field of at most that many characters.
+    """Schema of the next action. `thought` > 0 adds an optional leading free-text field of at most that many
+    characters.
     `ids` (optional) restricts x-ref parameters to observed IDs when their collection has any."""
     tools = [t for t in catalog.installed_tools(installed_apps) if t != ASK_TOOL]
     branches = []

@@ -99,6 +99,14 @@ python scripts/make_tts_text.py --data $LIFEMATE_DATA_ROOT/train --synth result/
 python scripts/tts_synth.py --text runs/round15/tts_text.jsonl --out runs/round15/tts/shard_00 --start 0 --limit 4000
 python scripts/train_asr.py --data $LIFEMATE_DATA_ROOT/train --model models/PhoWhisper-large-ft --out models/PhoWhisper-large-ft-tts \
     --lr 5e-6 --epochs 3 --extra runs/round15/tts/shard_*/manifest.jsonl --extra-ratio 2.0 --aug-reverb 0.3
+
+# Round 16 ("think then call", notebooks/nb16_cells.py): teacher jobs for the decision steps of an SFT mixture, the
+# teacher's thoughts (H100, data building only), thoughts + verified local.time / local.calc helpers written into the
+# mixture, then an adapter served with grammar.thought=240 (optional leading "thought" field + THOUGHT_RULES)
+python scripts/thought_jobs.py --data runs/sft/gold_asr_seen.jsonl:2 runs/sft/gold_ref_seen.jsonl:1 --out runs/round16/thoughts
+python scripts/teacher_thoughts.py --jobs runs/round16/thoughts/jobs.jsonl --out runs/round16/thoughts/teacher.jsonl \
+    --model models/Qwen3-32B-FP8
+python scripts/apply_thoughts.py --dir runs/round16/thoughts --out runs/round16/sft_thought.jsonl
 ```
 
 Any config field can be overridden with `--set key.sub=value` (YAML values, e.g. `runtime.sample_seconds=null`).

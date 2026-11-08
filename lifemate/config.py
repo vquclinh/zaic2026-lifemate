@@ -43,7 +43,8 @@ class PromptSection:
 @dataclass
 class GrammarSection:
     enabled: bool = True
-    thought: int = 0  # >0: leading "thought" field of at most this many characters
+    thought: int = 0  # >0: optional leading "thought" field of at most this many characters; also adds THOUGHT_RULES
+    # to the system prompt (round 16: adapters trained on scripts/apply_thoughts.py data need grammar.thought=240)
     id_constraint: bool = False
     ask_max_params: int = 1
 

@@ -45,11 +45,14 @@ PLAN_RULES = """Before the first action, write a plan as JSON:
 Then output the actions one by one."""
 
 
+THOUGHT_RULES = """Thought: before a write call, sys.ask_missing_info, local.calc / local.time, or a stop that follows reads, put a short "thought" field first: the facts from the request and the results that decide the action (a condition and its value, how many items match, the computed time or amount), e.g. {"thought": "...", "name": "<app.tool>", "arguments": {...}}. Plain reads need no thought."""
+
+
 @dataclass
 class PromptConfig:
     nbest: int = 3
     internal_tools: bool = True
-    thought: bool = False
+    thought: bool = False  # round 16: explain the "thought" field (THOUGHT_RULES); pair with grammar.thought > 0
     plan: bool = False  # explain the plan step (agent/plan.py) in the rules
     rules: str = RULES
     tool_role: str = "tool"  # "tool" or "user", depending on the model's chat template
@@ -110,7 +113,8 @@ class PromptBuilder:
         prof_lines = [f"{k}: {v}" for k, v in profile.items() if v not in (None, "")]
         tools = render_tools(self.catalog, ctx.get("installed_apps") or {}, trim.short_apps, self.config.internal_tools)
         parts = [
-            self.config.rules + ("\n\n" + PLAN_RULES if self.config.plan else ""),
+            self.config.rules + ("\n\n" + PLAN_RULES if self.config.plan else "")
+            + ("\n\n" + THOUGHT_RULES if self.config.thought else ""),
             "# Tools\n" + tools,
             "# Context\n"
             + f"Now: {render_now(ctx['current_time'], ctx.get('timezone'))}\n"
