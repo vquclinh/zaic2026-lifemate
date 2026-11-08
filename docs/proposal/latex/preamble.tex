@@ -1,0 +1,62 @@
+% ---- fonts (pdfLaTeX, Vietnamese via T5 encoding) ----
+\usepackage{textcomp}
+\renewcommand{\rmdefault}{bch}
+\renewcommand{\sfdefault}{phv}
+\renewcommand{\ttdefault}{txtt}
+\usepackage{newunicodechar}
+\newunicodechar{τ}{\ensuremath{\tau}}
+\newunicodechar{×}{\ensuremath{\times}}
+\newunicodechar{…}{\ldots}
+% ---- colours ----
+\usepackage{xcolor}
+\definecolor{accent}{RGB}{37,99,235}
+\definecolor{accentdark}{RGB}{29,78,216}
+\definecolor{ink}{RGB}{17,24,39}
+\definecolor{axis}{RGB}{120,120,120}
+\definecolor{muted}{RGB}{85,85,85}
+\definecolor{codebg}{RGB}{246,247,249}
+\definecolor{tint}{RGB}{244,245,247}
+% ---- layout ----
+\usepackage{float}
+\usepackage{fancyhdr}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\sffamily\small\color{muted}LifeMate System Proposal}
+\fancyhead[R]{\sffamily\small\color{muted}\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{black!15}\leaders\hrule height \headrulewidth\hfill}}
+\fancypagestyle{plain}{\fancyhf{}\fancyfoot[C]{\sffamily\small\color{muted}\thepage}\renewcommand{\headrulewidth}{0pt}}
+\setlength{\headheight}{22pt}\addtolength{\topmargin}{-8pt}
+\usepackage{titlesec}
+\titleformat{\section}{\sffamily\Large\bfseries\color{ink}}{}{0pt}{}[{\color{black!15}\titlerule[0.6pt]}]
+\titleformat{\subsection}{\sffamily\large\bfseries\color{ink}}{}{0pt}{}
+\titleformat{\subsubsection}{\sffamily\normalsize\bfseries\color{ink}}{}{0pt}{}
+\titlespacing*{\section}{0pt}{18pt}{8pt}
+\titlespacing*{\subsection}{0pt}{12pt}{4pt}
+\usepackage{enumitem}
+\setlist{itemsep=2pt,topsep=3pt,parsep=1pt}
+\usepackage{caption}
+\captionsetup{font={small,sf},labelfont={bf},labelsep=period}
+% ---- tables ----
+\usepackage{etoolbox}
+\AtBeginEnvironment{longtable}{\small\renewcommand{\arraystretch}{1.18}}
+\setlength{\LTpre}{6pt}
+\setlength{\LTpost}{8pt}
+% ---- code ----
+\usepackage{fvextra}
+\usepackage[most]{tcolorbox}
+\newtcolorbox{codebox}{breakable,enhanced,colback=codebg,colframe=black!10,boxrule=0.4pt,arc=2pt,left=5pt,right=5pt,top=3pt,bottom=3pt,before skip=6pt,after skip=8pt}
+% ---- figures ----
+\usepackage{tikz}
+\usetikzlibrary{positioning,fit,calc,arrows.meta,backgrounds}
+% ---- urls ----
+\usepackage{xurl}
+% ---- title ----
+\makeatletter
+\renewcommand{\maketitle}{%
+  \thispagestyle{plain}%
+  \vspace*{6mm}%
+  {\sffamily\bfseries\fontsize{26}{30}\selectfont\color{ink}\@title\par}%
+  \vspace{6pt}{\color{accent}\rule{\linewidth}{1.2pt}}\par\vspace{10pt}}
+\makeatother
+\setcounter{tocdepth}{1}

@@ -1,0 +1,113 @@
+# Architecture v2: upgrades from the literature review
+
+The review (Claude doc "LifeMate inference architecture review") read 18 papers on multi-agent debate, voting,
+planning, verifiers, self-correction, constrained decoding and LLM correction of ASR output. Its conclusion: gains
+come from external signals (checks, trained verifiers, task fine-tuning), not from models talking to each other.
+Multi-agent debate and intrinsic self-reflection do not beat sampling and voting at equal compute, and do not fit the
+30 s / 5B limits.
+
+Architecture v2 keeps one base LLM and adds roles as LoRA adapters on that base (Phase 2 and 3), so the parameter
+total stays under the cap:
+
+1. ASR: PhoWhisper-large N-best with a bias prompt (chosen over Qwen3-ASR-0.6B in notebook 01).
+2. Plan step: request rewrite, mode (act / ask / none), intended calls.
+3. Executor loop: grammar-constrained JSON actions.
+4. Best-of-N per step: candidates filtered by hard guard checks, majority vote, tie-break.
+5. Verifier LoRA (Phase 3): scores surviving candidates for write, stop and ask decisions, no-call included.
+6. Guard and one ToolEnv per sample, unchanged.
+
+## Switches (all off in `configs/system_a.yaml`; measured in notebook 02, section 6)
+
+| Upgrade | Switch | Code | Evidence |
+|---|---|---|---|
+| U1 best-of-N per step | `agent.candidates=N`, `agent.filter_candidates`, `agent.tie_break=greedy\|logprob` | `agent/select.py`, `llm/vllm_backend.py` | Li et al. TMLR 2024; test-time scaling for agents (arXiv 2506.12928); self-certainty (NeurIPS 2025) |
+| U2 + U5 plan step with request rewrite | `plan.enabled`, `plan.candidates`, `plan.stop_on_none` | `agent/plan.py`, `PLAN_RULES` in `prompt/builder.py` | Pre-Act (arXiv 2505.09970); alpha-UMi (EMNLP 2024); HyPoradise (NeurIPS 2023) |
+| U4b 1-best vs N-best in the prompt | `prompt.nbest` | `prompt/builder.py` | Apple, arXiv 2309.04842: N-best hurts zero-shot, helps after LoRA |
+| U4c grounding of exact-match text | `guard.check_grounding` | `guard/grounding.py` | 327 exact strings in train gold come from the final request; DSTC11 speech-aware DST |
+| U6 thought field | `grammar.thought=64` | `llm/grammar.py` | CRANE (ICML 2025) |
+| U3 verifier LoRA | Phase 3 | | ToolRM (arXiv 2509.11963); GenRM (ICLR 2025) |
+
+Not adopted, with reasons: multi-agent debate, intrinsic self-reflection, tree or beam search against the
+environment (every call is recorded), tool retrieval, mixing different LLMs (parameter cap).
+
+Keep rule: a switch stays if it gains at least about 1 point on the 232-sample dev split with real ASR and the
+slowest samples stay under the 24 s agent deadline. Rerun the ladder after fine-tuning: N-best and the plan step are
+expected to flip from neutral or negative to positive.
+
+Measured so far (CPU, oracle backend): every switch keeps the oracle pipeline at 1.0 on dev; the grounding check
+fires on 6 of about 640 checked gold values in train with reference transcripts.
+
+## Round 2: streams, roles and training (Claude doc "LifeMate super-system review, round 2")
+
+The second review read 22 papers (ICLR, NeurIPS, ICML, EMNLP and the DSTC10 / DSTC11 winners). Its conclusion: the
+large gains come from training a small model on data verified by execution and then RL with an exact reward; at
+inference, compute is spent only where candidates disagree, and an ensemble helps only when its members were trained
+on different data. The inference side is split into four streams:
+
+1. Recognition: ASR N-best, then name snapping (and, after the ASR benchmark, number and time normalisation).
+2. Decision: the plan step is the router; `plan.candidates=3` votes on the mode (act / ask / none).
+3. Execution: per step, each executor adapter proposes candidates, hard guard checks filter them, an adaptive vote
+   picks one, and the verifier breaks split votes.
+4. Safety: guard, one ToolEnv, the 24 s watchdog (unchanged).
+
+Every role (plan, executor ensemble, verifier) is a LoRA adapter on the one base model, so the parameter total stays
+under the cap.
+
+| Upgrade | Switch | Code | Evidence |
+|---|---|---|---|
+| Adaptive voting | `agent.adaptive`, `agent.adaptive_first/step/confidence`, max = `agent.candidates` | `agent/select.py` (`adaptive_select`, `majority_confidence`) | Adaptive-Consistency (EMNLP 2023): 3.3x fewer samples for a 0.1 point loss |
+| Router vote | `plan.enabled`, `plan.candidates=3`, `plan.stop_on_none` | `agent/plan.py` | ToolBeHonest (EMNLP 2024); Learning to Ask (EMNLP 2025) |
+| LoRA roles and executor ensemble | `llm.args.adapters`, `llm.args.roles` | `llm/vllm_backend.py` | OLISIA (DSTC11 rank 1): 5 models on different data 40.2 to 43.5 JGA, on the same data 40.4; alpha-UMi (EMNLP 2024) |
+| Verifier on split votes | `verifier.enabled`, `verifier.below`, `verifier.top` | `agent/verifier.py`, `VLLMBackend.verify` | GenRM (ICLR 2025); ToolRM (arXiv 2509.11963) |
+| Name snapping | `guard.snap`, `guard.snap_ratio` | `guard/snapping.py` | DSTC11 speech-aware DST (rank 3): proper-noun post-processing 26.2 to 34.1 JGA; OLISIA noun correction |
+| Transcript cache of all train | `eval/cache_asr.py` (notebook 01, section 2) | `runtime/pipeline.py` (`run_asr`, resumable) | Apple N-best study; OLISIA: train on what the recogniser hears |
+
+Ensemble order: with k executor adapters, candidates 0 .. k-1 are the greedy outputs of the adapters and later ones
+are seeded samples taking the adapters in turn; `agent.adaptive_first = k` therefore starts with the plain ensemble
+vote. Without adapters every role runs on the base model, so all switches can be measured zero-shot now.
+
+Measured so far (CPU, oracle backend, train): the oracle pipeline with every switch on (round 1 and round 2) stays at
+1.0 on dev. Name snapping at ratio 0.85 changes none of the 3,541 gold calls of train (2 at ratio 0.8, an old e-mail
+and a similar café name; e-mail addresses and links are now never snapped). Snapping can only help values the phone
+has shown: about 80 of 782 free exact-match gold values are spelled out in the history or results.
+
+## Training pipeline (GĐ2)
+
+Notebook 03 runs it on an A100. Every training row is made by running the real agent, so prompts, tool results,
+annotations and action texts are those of inference.
+
+| Step | Script | Code | Notes |
+|---|---|---|---|
+| Step-by-step rendering | `llm.args.render: incremental` | `llm/chat.py` | the prompt of step k+1 extends step k token for token; the Qwen3 template renders earlier actions of a turn without the think block, so with the plain template a trajectory is not one sequence |
+| SFT data from gold | `scripts/build_sft.py` | `training/trajectories.py` | oracle replay of the gold calls on cross-fitted ASR transcripts and on reference transcripts; the plan's request is the reference transcript; replays that miss the gold state are dropped |
+| LoRA trainer (SFT, DPO) | `scripts/train_lora.py` | `training/sequences.py` | loss on action tokens and end-of-turn only, logits only at target positions; DPO reference = starting adapter, optional NLL term (RPO); export renames weights to the checkpoint names vLLM maps |
+| Scored rollouts | `scripts/rollouts.py` | `training/batching.py` | k sampled rollouts per sample, 64 agent loops in threads sharing batched vLLM calls; reward = 1[hash] x F1 |
+| RSFT, DPO pairs, verifier rows | `scripts/build_preferences.py` | `training/preferences.py` | RSFT: perfect rollouts (STaR; ReST-EM); DPO at the first wrong step (Step-DPO), steps compared with the scorer's rules; verifier yes/no rows on the same contexts |
+
+Dev is refused by every training script. LoRA defaults: rank 32, alpha 64, attention and MLP projections
+(`--gdn` adds the linear-attention projections); SFT lr 2e-4, DPO lr 2e-5 and beta 0.1.
+
+## Synthetic data (GĐ2)
+
+The private test may hold apps that no training sample uses, so the model must read each tool's schema rather than
+recall names. Synthetic samples are written as ordinary splits (`lifemate/synth/split.py`): every script reads them
+like train, and a small `zaic_tools` shim (`lifemate/synth/shim`) translates the calls back to the base names and runs
+them in the organisers' own runtime, so tool results, rejections and state hashes are theirs. Synthetic data is
+training data only; nothing of it is read at inference.
+
+| Step | Script | Code | What it makes |
+|---|---|---|---|
+| A · renamed worlds | `scripts/make_synth.py` | `synth/world.py`, `synth/augment.py` | one split per world: train_fit samples with apps, tools and parameters renamed (synonyms, word order, snake or camel case; types, enums, descriptions and x- annotations kept), IDs renumbered, unused apps dropped, unrelated apps added (other catalog group, keywords not in the request), and negatives whose apps were uninstalled (gold: no call). Each sample is replayed and kept only if every result equals the source result once IDs are mapped |
+| Unseen-app dev | `eval/build_unseen_split.py` | | 4 train-only apps held out: their 142 train_fit samples are a dev set, all training uses `train_fit_seen.txt`, and the synthetic samples uninstall those apps |
+| B · public-test apps | `scripts/make_scenarios.py --set public` | `synth/scenarios/__init__.py`, `public_apps.py`, `vi.py`, `common.py`, `synth/runtime.py` | 59 templates for the 11 apps of the public test catalog, run on the copy of their tool definitions and simulator code (never their states or labels). A template generates the app state, writes the request (regional styles, one pronoun per speaker, spoken numbers, times and days) and makes the gold calls in the simulator, so IDs come from real results; the rest of the sample comes from a train_fit carrier. Act, ask and withdrawal labels, and combinations with calendar, reminders, SMS and chat |
+| C · invented apps | `scripts/make_scenarios.py --set invented` | `synth/invented/*.py`, `synth/invented_catalog.py`, `synth/scenarios/invented_*.py` | 37 apps written as organiser-style simulator classes with catalog entries, 166 templates. Round 1 used the first 12 (hotel, clinic, table and car booking, pets, laundry, traffic fines, air quality, sports, gas and water delivery, school portal, gym classes); round 2 (notebook 03, section 1f) adds 25: mobile carrier, expenses, toll account, public services, lunar calendar, phone settings, timer, power outages, cinema, home repair, house cleaning, salon and spa, sports courts, pharmacy, courier, marketplace, insurance, connected car, baby tracker, photo gallery, health metrics, family locator, vehicle care, video streaming, parental control. Every ask names one missing parameter, as in train. Three apps stay out of training: their requests on dev carriers are the new-app set `evalscen_invented`, rebuilt with the round-1 wording (`--eval` implies `--voice 1`) |
+| Renamed scenario worlds | `scripts/make_synth.py --base <scenario split>` | | the step A renaming and augmentations applied to the B and C splits |
+| D · speech noise | `scripts/noisy_cache.py` | `synth/noise.py` | a synthetic N-best for requests without a recording, from an error model learned on the cross-fitted cache of train_fit (chunk confusions, per-word error rates, tone and diacritic errors on rare words, N-best length), calibrated to the real 1-best WER on held-out train_fit. History turns keep the carrier's real transcripts |
+
+Every scenario sample is replayed by the oracle agent and kept only if it reaches the gold state (all kept in the
+local runs). Notebook 03 trains round 1 three ways (real only, plus A, plus A to D) and scores each on dev, the
+unseen-app dev set, two renamed dev splits (`make_synth.py --eval`, made from dev and never trained on) and the
+new-app set; a component stays only if it helps on the new sets without a significant loss on dev.
+
+Later (GĐ3): three executor adapters on different data mixtures for the ensemble vote, and GRPO with the leaderboard
+metric as reward once RSFT and DPO have been measured.

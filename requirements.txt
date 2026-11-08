@@ -1,0 +1,11 @@
+# Inference and evaluation stack (one environment for ASR and LLM).
+# vLLM 0.31.0 pins torch==2.13.0, xgrammar==0.2.7 and transformers>=5.10.4,<5.18 (wheel metadata);
+# transformers 5.17.0 has native Qwen3-ASR (qwen3_asr) and Qwen3.5 (qwen3_5) support.
+vllm==0.31.0
+transformers==5.17.0
+xgrammar==0.2.7
+huggingface_hub
+numpy
+scipy
+soundfile
+pyyaml
