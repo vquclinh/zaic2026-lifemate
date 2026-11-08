@@ -78,7 +78,7 @@ from google.colab import files; files.download(REPORT)
 
 
 # ===================================================================================================================
-# CELL 4 · nb16_teacher_full (H100, ~1.5-3 h): every job; a stopped run continues where it stopped (run it again)
+# CELL 4 · nb16_teacher_full (H100, ~3 h with THINK): every job; a stopped run continues where it stopped (run it again)
 # ===================================================================================================================
 FULL = f'{TH}/teacher.jsonl'
 if not os.path.isfile(FULL) and os.path.isfile(PILOT):
@@ -90,19 +90,42 @@ print(subprocess.run(f'tail -3 {LOG}', shell=True, capture_output=True, text=Tru
 
 
 # ===================================================================================================================
-# CELL 5 · nb16_apply_train (CPU ~10 min, then two trainings of ~3-5 h each on the H100)
-#   sftT: the mixture with thoughts and verified helpers; sftC: the very same rows without them (control).
-#   Both: a new adapter from the base model with the sft2 recipe (rank 32, lr 2e-4, one pass; the mixture is already
-#   sampled, so weight 1). sftT - sftC is the effect of the thoughts alone; sftT - grpo10_it12 decides what is used
-#   (grpo10_it12 also has the sft3 continuation, the soup and GRPO: +1.1 dev / +1.8 unseen over sft2).
-#   Checkpoints go to Drive every 100 steps: run the cell again after a lost runtime and it continues.
+# CELL 4b · nb16_audit (CPU, a few minutes): automatic checks of every thought (numbers that are nowhere in the
+#   prompt, stops without a reason, asks with nothing missing, writes that say ask, not English) -> SEND audit.md
+#   (counts per kind and source + 40 flagged and 40 unflagged answers). Wait for the go before cell 5.
 # ===================================================================================================================
+AUDIT = f'{TH}/audit'
+sh(f'python scripts/audit_thoughts.py --dir {TH} --out {AUDIT}', 'audit thoughts')
+sync('round16')
+print(open(f'{AUDIT}.md').read()[:4000])
+from google.colab import files; files.download(f'{AUDIT}.md')
+
+
+# ===================================================================================================================
+# CELL 5 · nb16_apply_train (CPU ~10 min, then three trainings of ~3-5 h each on the H100)
+#   sftT:   the mixture with thoughts and verified helpers (flagged thoughts of cell 4b left out: USE_DROP)
+#   sftC:   the very same rows without them (control)
+#   sftT2c: sftT + the counterfactual ask twins of step 2c (scripts/make_ask_pairs.py, from the sftT rows)
+#   All three: a new adapter from the base model with the sft2 recipe (rank 32, lr 2e-4, one pass; the mixture is
+#   already sampled, so weight 1). sftT - sftC is the effect of the thoughts, sftT2c - sftT the effect of the twins;
+#   sftT - grpo10_it12 decides what is used (grpo10_it12 also has sft3, the soup and GRPO: +1.1 dev / +1.8 unseen
+#   over sft2). Checkpoints go to Drive every 100 steps: run the cell again after a lost runtime and it continues.
+# ===================================================================================================================
+USE_DROP = True
+TWINS_N = 1500
 SFT_T, SFT_C = f'{R16}/sft_thought.jsonl', f'{R16}/sft_control.jsonl'
+TWINS, SFT_T2C = f'{R16}/ask_twins.jsonl', f'{R16}/sft_thought_ask.jsonl'
 if not (os.path.isfile(SFT_T) and os.path.isfile(SFT_C)):
-    sh(f'python scripts/apply_thoughts.py --dir {TH} --out {SFT_T} --control {SFT_C}', 'apply thoughts')
+    drop = f' --drop {AUDIT}_drop.txt' if USE_DROP and os.path.isfile(f'{AUDIT}_drop.txt') else ''
+    sh(f'python scripts/apply_thoughts.py --dir {TH} --out {SFT_T} --control {SFT_C}{drop}', 'apply thoughts')
     sync('round16')
 print(open(f'{TH}/apply_report.md').read())
-for NAME, DATA in (('sftT', SFT_T), ('sftC', SFT_C)):
+if not os.path.isfile(SFT_T2C):
+    sh(f'python scripts/make_ask_pairs.py --data {SFT_T} --n {TWINS_N} --out {TWINS}', 'ask twins')
+    subprocess.run(f'cat {SFT_T} {TWINS} > {SFT_T2C}', shell=True, check=True)
+    sync('round16')
+print(open(f'{TWINS}.report.md').read()[:3000])
+for NAME, DATA in (('sftT', SFT_T), ('sftC', SFT_C), ('sftT2c', SFT_T2C)):
     if not os.path.isfile(f'{ADAPTERS}/{NAME}/train_info.json'):
         sh(f'python scripts/train_lora.py --model {LLM} --data {DATA} --epochs 1 --out {ADAPTERS}/{NAME} '
            f'--resume-dir {DRIVE_RUNS}/resume/{NAME}', f'train {NAME}')
@@ -113,7 +136,8 @@ for NAME, DATA in (('sftT', SFT_T), ('sftC', SFT_C)):
 # ===================================================================================================================
 # CELL 6 · nb16_eval (H100, ~1.5 h): on dev, unseen and the round-4 gate (320 requests of 8 apps no adapter was
 #   trained on: the closest stand-in for the new apps of the private test), all with today's code and the 12 rules:
-#     it12  = grpo10_it12 (what is submitted now), sftC = control, sftT = thoughts (grammar.thought=240)
+#     it12  = grpo10_it12 (what is submitted now), sftC = control, sftT = thoughts (grammar.thought=240),
+#     sftT2c = thoughts + ask twins (when trained)
 #   On dev / unseen the round-15 run (grpo10_it12 + 11 rules) is the first row: it12 must equal it, except event_end
 #   (offline replay: dev +0, unseen +0.53), which checks that nothing else changed.
 # ===================================================================================================================
@@ -134,7 +158,10 @@ EVAL16 = {'dev': ('/content/data/train', f'--ids {SETS["dev"]}', ASR_CACHE),
           'v4_gate': (f'{SYN}/v4_gate', '', f'{OUT_ROOT}/round4/v4_gate_noisy_cache.jsonl')}
 MODELS16 = {'it12': adapter_flags(f'{ADAPTERS}/grpo10_it12'),
             'sftC': adapter_flags(f'{ADAPTERS}/sftC'),
-            'sftT': adapter_flags(f'{ADAPTERS}/sftT') + THOUGHT}
+            'sftT': adapter_flags(f'{ADAPTERS}/sftT') + THOUGHT,
+            'sftT2c': adapter_flags(f'{ADAPTERS}/sftT2c') + THOUGHT}
+MODELS16 = {k: v for k, v in MODELS16.items()
+            if k in ('it12', 'sftC', 'sftT') or os.path.isfile(f'{ADAPTERS}/{k}/train_info.json')}
 for key, (data, ids, cache) in EVAL16.items():
     runs = [f'{OUT_ROOT}/round15/{key}_asr'] if key in SETS else []
     for name, extra in MODELS16.items():

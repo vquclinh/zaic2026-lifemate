@@ -110,8 +110,11 @@ python scripts/thought_pilot.py --dir runs/round16/thoughts --answers runs/round
     --out runs/round16/thoughts/pilot.md
 python scripts/teacher_thoughts.py --jobs runs/round16/thoughts/jobs.jsonl --out runs/round16/thoughts/teacher.jsonl \
     --model models/Qwen3-32B-FP8
+python scripts/audit_thoughts.py --dir runs/round16/thoughts --out runs/round16/thoughts/audit
 python scripts/apply_thoughts.py --dir runs/round16/thoughts --out runs/round16/sft_thought.jsonl \
-    --control runs/round16/sft_control.jsonl
+    --control runs/round16/sft_control.jsonl --drop runs/round16/thoughts/audit_drop.txt
+# step 2c: counterfactual ask twins (a second item with the same name in the list read before the last write)
+python scripts/make_ask_pairs.py --data runs/round16/sft_thought.jsonl --n 1500 --out runs/round16/ask_twins.jsonl
 ```
 
 Any config field can be overridden with `--set key.sub=value` (YAML values, e.g. `runtime.sample_seconds=null`).

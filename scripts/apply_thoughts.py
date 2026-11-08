@@ -28,6 +28,8 @@ def main() -> None:
     parser.add_argument("--teacher", default=None, help="teacher answers (default <dir>/teacher.jsonl)")
     parser.add_argument("--out", required=True)
     parser.add_argument("--samples", type=int, default=60)
+    parser.add_argument("--drop", default=None,
+                        help="keys of answers not to use, one per line (scripts/audit_thoughts.py <out>_drop.txt)")
     parser.add_argument("--control", default=None,
                         help="also write the very same rows without thoughts (the control adapter: same data, same "
                              "recipe, so the difference of the two adapters is the effect of the thoughts alone)")
@@ -36,10 +38,13 @@ def main() -> None:
     d = Path(args.dir)
     control = open(args.control, "w", encoding="utf-8") if args.control else None
     answers = {}
+    dropped = set(Path(args.drop).read_text(encoding="utf-8").split()) if args.drop else set()
     for line in Path(args.teacher or d / "teacher.jsonl").read_text(encoding="utf-8").splitlines():
         if line.strip():
             a = json.loads(line)
             # the filters of thoughts.py parse_teacher again, so a filter improved after the teacher run still applies
+            if a["key"] in dropped:
+                continue
             thought = drop_filler(a.get("thought") or "")
             if thought and english_enough(thought):
                 answers[a["key"]] = {**a, "thought": thought}
