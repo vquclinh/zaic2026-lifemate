@@ -62,9 +62,10 @@ class GuardSection:
 
 
 DEFAULT_RULES = ("produce", "no_reread", "weather_branch", "superlative_tie", "span_minutes", "day_of_month",
-                 "unique_match", "origin_location", "no_repeat", "empty_relax", "weather_more")
-# = all of agent/rules.py RULE_NAMES (tests/test_round13.py checks it): the seven of round 12 (public 67.70) and the
-# four of round 14 (public 68.85; dev/unseen losses were run-to-run drift with no rule in the trace)
+                 "unique_match", "origin_location", "no_repeat", "empty_relax", "weather_more", "event_end")
+# = all of agent/rules.py RULE_NAMES (tests/test_round13.py checks it): the seven of round 12 (public 67.70), the
+# four of round 14 (public 68.85; dev/unseen losses were run-to-run drift with no rule in the trace) and event_end of
+# round 16 (end = start + 1 h on calendar events of the "seq2" data batch)
 
 
 @dataclass

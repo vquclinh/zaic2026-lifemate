@@ -9,7 +9,7 @@ The rules see what the model sees: the top ASR hypothesis of the final request, 
 and this turn's results. They act on the call the model proposes, before the guard and before the environment:
 
     kind      what happens                                                  rules
-    run       the call is executed with corrected arguments                 span_minutes, day_of_month
+    run       the call is executed with corrected arguments                 span_minutes, day_of_month, event_end
     insert    a read is executed first; the model then decides again       produce
     replace   another call is executed instead                              superlative_tie, unique_match
     block     nothing is executed; the model gets a not-executed message    no_reread, weather_branch
@@ -48,10 +48,18 @@ by default until measured):
                       (ASR: "giữ nghiêm" for "giữ nguyên") and also blocks reads
                       once the weather picked the empty branch
 
+Round 16 family:
+
+    event_end         a calendar event written without `end` gets end = start    gold, by the ID style known before
+                      + 1 h when every ID seen so far has at most two digits     the call: "seq2" 22/24 write end
+                      (the "seq2" data batch: evt_03, c_01); never in the        (start + 1 h on 23 of 26 in the
+                      "rand" batch (evt_4410) or before any ID is seen (run)     batch), "rand" 1/10; replay: fires
+                                                                                 4 times on unseen, all right
+
 Rules that were measured and rejected (kept out of this file): dropping a read that is not a producer of a later write
 (negative), asking when a request word does not single out the chosen item (14% false asks on gold acts), snapping
-dates to a spoken weekday (as many losses as gains), a default `end` = start + 1 h for calendar events (the label
-convention changed between data batches: early batches always write `end`, later ones never do), and resolving
+dates to a spoken weekday (as many losses as gains), a default `end` = start + 1 h for every calendar event (the label
+convention differs between data batches; event_end applies it to the batch that writes it), and resolving
 self-corrections ("à không", "à thôi") by text rules (it needs the meaning of the sentence).
 """
 from __future__ import annotations
@@ -59,14 +67,14 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from ..guard.grounding import words
 from ..io.catalog import ASK_TOOL, Catalog
 from ..prompt.id_index import IdIndex
 
 RULE_NAMES = ("produce", "no_reread", "weather_branch", "superlative_tie", "span_minutes", "day_of_month",
-              "unique_match", "origin_location", "no_repeat", "empty_relax", "weather_more")
+              "unique_match", "origin_location", "no_repeat", "empty_relax", "weather_more", "event_end")
 
 
 # =====================================================================================================================
@@ -554,6 +562,24 @@ def all_empty(result) -> bool:
     return bool(lists) and all(not v for v in lists)
 
 
+_ID = re.compile(r'"[a-z]+_(\d+)"')
+
+
+def id_digit_lengths(value) -> list[int]:
+    """Digit counts of the IDs ("evt_03", "rem_4410") in a result or arguments."""
+    return [len(d) for d in _ID.findall(json.dumps(value, ensure_ascii=False))]
+
+
+def id_style(lengths: list[int]) -> str | None:
+    """The data batch a sample comes from, read from the IDs seen so far: "seq2" when every ID has at most two digits
+    (evt_01, c_03: sequential), "rand" when one has three or more (evt_4410). None before any ID is seen. In train the
+    two batches write calendar events differently (round 16, measured on train gold): "seq2" gives `end` = start + 1 h (22 of 24
+    events whose ID style was known before the call), "rand" leaves it out (9 of 10)."""
+    if not lengths:
+        return None
+    return "rand" if max(lengths) >= 3 else "seq2"
+
+
 @dataclass
 class RuleAction:
     rule: str
@@ -615,6 +641,7 @@ class Rules:
         self.blocked_repeat: set[str] = set()
         self.relaxed: set[str] = set()  # tools already re-run without filters
         self.fired: list[str] = []
+        self.id_lengths: list[int] = id_digit_lengths([t.get("tool_results") for t in history] + self.history_calls)
 
     # -- state -----------------------------------------------------------------------------------
     def _add_items(self, name: str, result) -> None:
@@ -633,6 +660,7 @@ class Rules:
             self.turn_keys.add(_key(call))
         self.turn_names.append(name)
         self.ids.add_call(call, result)
+        self.id_lengths += id_digit_lengths(result)
         self._add_items(name, result)
         if name.startswith("weather.") and self.weather is None:
             self.weather = rained(result)
@@ -807,8 +835,24 @@ class Rules:
                         continue
                     new[k] = fixed.isoformat() + v[10:]
                     changed[k] = [v, new[k]]
+        if "event_end" in self.enabled and self._event_end_tool(name) and new.get("start") and not new.get("end") \
+                and id_style(self.id_lengths) == "seq2":
+            try:
+                start = datetime.fromisoformat(new["start"])
+            except (TypeError, ValueError):
+                start = None
+            if start is not None and start.tzinfo is not None:
+                new["end"] = (start + timedelta(hours=1)).isoformat()
+                changed["end"] = [None, new["end"]]
         if not changed:
             return None
-        rule = "span_minutes" if set(changed) == {"minutes"} else "day_of_month" if "minutes" not in changed \
-            else "span_minutes+day_of_month"
-        return RuleAction(rule, "run", call={"name": name, "arguments": new}, note={"changed": changed})
+        families = (["span_minutes"] if "minutes" in changed else []) + \
+            (["day_of_month"] if set(changed) - {"minutes", "end"} else []) + (["event_end"] if "end" in changed else [])
+        return RuleAction("+".join(families), "run", call={"name": name, "arguments": new}, note={"changed": changed})
+
+    def _event_end_tool(self, name: str) -> bool:
+        """A write that creates a timed event: optional `end` next to `start` (calendar.create_event in train)."""
+        if not name.endswith("create_event") or name not in self.catalog.tools:
+            return False
+        params = set(self.catalog.param_names(name))
+        return {"start", "end"} <= params and "end" not in set(self.catalog.required_params(name))
