@@ -125,6 +125,41 @@ def load_init_adapter(model, path: str, dropout: float | None = None):
     return peft_model
 
 
+def micro_batches(group: list[int], items, budget: int) -> list[list[int]]:
+    """The sequences of one optimizer step in micro-batches of at most `budget` padded tokens (longest first, so
+    sequences of similar length share a batch and little is padded); budget 0 keeps one sequence per forward."""
+    if budget <= 0:
+        return [[i] for i in group]
+    out, cur = [], []
+    for i in sorted(group, key=lambda k: -len(items[k].ids)):
+        longest = len(items[cur[0]].ids) if cur else len(items[i].ids)
+        if cur and (len(cur) + 1) * longest > budget:
+            out.append(cur)
+            cur = []
+        cur.append(i)
+    return out + ([cur] if cur else [])
+
+
+def batch_log_probs(model, torch, seqs, device, pad_id: int):
+    """log_probs of several sequences in one forward pass. They are padded on the RIGHT and no attention mask is
+    passed: every layer of the model is causal (full attention, the Gated DeltaNet recurrence and its short causal
+    convolution), so a real token never sees the padding after it and its outputs equal those of the sequence alone.
+    The language-model head is applied per sequence to its labelled positions only (a head over the whole batch would
+    need batch x positions x vocabulary floats)."""
+    longest = max(len(s.ids) for s in seqs)
+    ids = torch.tensor([s.ids + [pad_id] * (longest - len(s.ids)) for s in seqs], device=device)
+    hidden = model.get_base_model().model(input_ids=ids).last_hidden_state
+    head = model.get_output_embeddings()
+    out = []
+    for r, s in enumerate(seqs):
+        labels = torch.tensor(s.labels[1:], device=device)
+        positions = torch.nonzero(labels != -100).squeeze(1)  # position t predicts token t+1
+        logits = head(hidden[r, positions]).float()
+        lp = torch.log_softmax(logits, dim=-1).gather(1, labels[positions][:, None]).squeeze(1)
+        out.append((lp.sum(), int(positions.numel())))
+    return out
+
+
 def log_probs(model, torch, seq, device):
     """Sum of the log-probabilities of the labelled tokens of one sequence, and their count."""
     ids = torch.tensor([seq.ids], device=device)
@@ -153,6 +188,10 @@ def main() -> None:
     parser.add_argument("--lr", type=float, default=None, help="default 2e-4 (sft) or 2e-5 (dpo)")
     parser.add_argument("--epochs", type=float, default=2.0)
     parser.add_argument("--accum", type=int, default=16, help="sequences per optimizer step")
+    parser.add_argument("--micro-tokens", type=int, default=0,
+                        help="SFT: padded tokens per forward pass (several sequences at once; 0 = one sequence per "
+                             "pass, as before). Same loss and optimizer steps; checked against the one-sequence "
+                             "path on the first step")
     parser.add_argument("--warmup", type=float, default=0.03)
     parser.add_argument("--max-len", type=int, default=14336)
     parser.add_argument("--beta", type=float, default=0.1)
@@ -252,6 +291,21 @@ def main() -> None:
         shutil.rmtree(resume, ignore_errors=True)
         tmp.rename(resume)
 
+    pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else renderer.eos_ids()[0]
+    if args.objective == "sft" and args.micro_tokens > 0:
+        # the batched path must give the same log-probabilities as one sequence per pass, or it is not used
+        model.eval()
+        probe = sorted(range(len(items)), key=lambda k: len(items[k].ids))[: 4]
+        with torch.no_grad():
+            single = [log_probs(model, torch, items[i], device)[0].item() for i in probe]
+            batched = [lp.item() for lp, _ in batch_log_probs(model, torch, [items[i] for i in probe], device, pad_id)]
+        worst = max(abs(a - b) / max(1.0, abs(a)) for a, b in zip(single, batched))
+        print(f"micro-batch check: relative difference {worst:.2e} over {len(probe)} sequences", flush=True)
+        if worst > 2e-2:
+            print("WARNING: batched log-probabilities differ; training one sequence per pass", flush=True)
+            args.micro_tokens = 0
+        model.train()
+
     model.train()
     seen, t_start, done = 0, time.monotonic(), 0
     for epoch in range(n_epochs):
@@ -266,12 +320,15 @@ def main() -> None:
             loss_sum, stats = 0.0, {}
             if args.objective == "sft":
                 n_group = sum(items[i].n_targets for i in group)
-                for i in group:
-                    lp, n = log_probs(model, torch, items[i], device)
-                    loss = -lp / n_group
+                for batch in micro_batches(group, items, args.micro_tokens):
+                    if len(batch) == 1:
+                        lps = [log_probs(model, torch, items[batch[0]], device)]
+                    else:
+                        lps = batch_log_probs(model, torch, [items[i] for i in batch], device, pad_id)
+                    loss = -sum(lp for lp, _ in lps) / n_group
                     loss.backward()
                     loss_sum += loss.item()
-                    seen += len(items[i].ids)
+                    seen += sum(len(items[i].ids) for i in batch)
                 stats = {"nll": loss_sum}
             else:
                 margins, wins = [], 0

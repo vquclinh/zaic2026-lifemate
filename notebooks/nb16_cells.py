@@ -123,10 +123,14 @@ if not os.path.isfile(SFT_T2C):
     subprocess.run(f'cat {SFT_T} {TWINS} > {SFT_T2C}', shell=True, check=True)
     sync('round16')
 print(open(f'{TWINS}.report.md').read()[:3000])
-for NAME, DATA in (('sftT', SFT_T), ('sftC', SFT_C), ('sftT2c', SFT_T2C)):
+# Several sequences per forward pass (same loss and steps; the trainer checks it against one sequence per pass on
+# the first step, and falls back if they differ). A run stopped earlier continues from its checkpoint with it.
+MICRO = 32768
+ORDER = (('sftT', SFT_T), ('sftT2c', SFT_T2C), ('sftC', SFT_C))   # the control last: sft2 can stand in for it
+for NAME, DATA in ORDER:
     if not os.path.isfile(f'{ADAPTERS}/{NAME}/train_info.json'):
         sh(f'python scripts/train_lora.py --model {LLM} --data {DATA} --epochs 1 --out {ADAPTERS}/{NAME} '
-           f'--resume-dir {DRIVE_RUNS}/resume/{NAME}', f'train {NAME}')
+           f'--resume-dir {DRIVE_RUNS}/resume/{NAME} --micro-tokens {MICRO}', f'train {NAME}')
         sync('adapters')
     print(NAME, open(f'{ADAPTERS}/{NAME}/train_info.json').read()[:600])
 
@@ -154,12 +158,17 @@ if not os.path.isfile(f'{ADAPTERS}/grpo10_it12/adapter_config.json'):
 EVAL16 = {'dev': ('/content/data/train', f'--ids {SETS["dev"]}', ASR_CACHE),
           'unseen': ('/content/data/train', f'--ids {SETS["unseen"]}', ASR_CACHE),
           'v4_gate': (f'{SYN}/v4_gate', '', f'{OUT_ROOT}/round4/v4_gate_noisy_cache.jsonl')}
+if not os.path.isfile(f'{ADAPTERS}/sftC/train_info.json') and not os.path.isfile(f'{ADAPTERS}/sft2/adapter_config.json'):
+    subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/sft2', ADAPTERS + '/'], check=False)
 MODELS16 = {'it12': adapter_flags(f'{ADAPTERS}/grpo10_it12'),
+            'sft2': adapter_flags(f'{ADAPTERS}/sft2'),   # the stand-in control when sftC is not trained
             'sftC': adapter_flags(f'{ADAPTERS}/sftC'),
             'sftT': adapter_flags(f'{ADAPTERS}/sftT') + THOUGHT,
             'sftT2c': adapter_flags(f'{ADAPTERS}/sftT2c') + THOUGHT}
+trained = lambda k: os.path.isfile(f'{ADAPTERS}/{k}/train_info.json')
 MODELS16 = {k: v for k, v in MODELS16.items()
-            if k in ('it12', 'sftC', 'sftT') or os.path.isfile(f'{ADAPTERS}/{k}/train_info.json')}
+            if k == 'it12' or (k == 'sft2' and not trained('sftC')
+                               and os.path.isfile(f'{ADAPTERS}/sft2/adapter_config.json')) or (k != 'sft2' and trained(k))}
 for key, (data, ids, cache) in EVAL16.items():
     runs = [f'{OUT_ROOT}/round15/{key}_asr'] if key in SETS else []
     for name, extra in MODELS16.items():
