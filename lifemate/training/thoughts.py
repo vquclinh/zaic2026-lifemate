@@ -245,14 +245,16 @@ def parse_teacher(text: str) -> dict | None:
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
-_FILLER = re.compile(r"[^.;]*\b(all (the )?required|required (parameters|values|info\w*) (are|is) (present|provided|available|given|known))"
-                     r"[^.;]*[.;]?", re.I)
+_FILLER = re.compile(r"\b(all (the )?required|required (parameters?|values?|info\w*|fields?)\b.*\b(are|is|was|were) "
+                     r"(present|provided|available|given|known|inferred|specified|clear))", re.I)
+_SENTENCE = re.compile(r"(?<=[.;!])\s+")
 _QUOTED = re.compile(r"'[^']*'")
 
 
 def drop_filler(text: str) -> str:
     """The thought without sentences that only say the arguments are complete (they carry no decision)."""
-    return " ".join(_FILLER.sub(" ", text).split()).strip(" ,;")
+    kept = [x for x in _SENTENCE.split(" ".join(text.split())) if x and not _FILLER.search(x)]
+    return " ".join(kept).strip(" ,;")
 
 
 def english_enough(text: str) -> bool:

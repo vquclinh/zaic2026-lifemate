@@ -19,7 +19,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from lifemate.agent.actions import parse_action  # noqa: E402
-from lifemate.training.thoughts import inject, now_of, verify_helper  # noqa: E402
+from lifemate.training.thoughts import drop_filler, english_enough, inject, now_of, verify_helper  # noqa: E402
 
 
 def main() -> None:
@@ -39,8 +39,10 @@ def main() -> None:
     for line in Path(args.teacher or d / "teacher.jsonl").read_text(encoding="utf-8").splitlines():
         if line.strip():
             a = json.loads(line)
-            if a.get("thought"):
-                answers[a["key"]] = a
+            # the filters of thoughts.py parse_teacher again, so a filter improved after the teacher run still applies
+            thought = drop_filler(a.get("thought") or "")
+            if thought and english_enough(thought):
+                answers[a["key"]] = {**a, "thought": thought}
     stats = Counter()
     lengths = []
     shown = []
