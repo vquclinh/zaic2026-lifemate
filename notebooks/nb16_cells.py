@@ -9,20 +9,18 @@
 # ===================================================================================================================
 # CELL 1 · nb16_pull: the latest commit into the cloned repo (only when no eval or training is running)
 # ===================================================================================================================
-import importlib, os, subprocess, sys
+import os, subprocess
 REPO = '/content/zaic2026-lifemate'
 git = lambda *a: subprocess.run(['git', '-C', REPO, *a], check=True, capture_output=True, text=True).stdout.strip()
 print('before:', git('log', '--oneline', '-1'))
 git('fetch', '-q', 'origin')
 git('reset', '-q', '--hard', git('rev-parse', '--abbrev-ref', 'origin/HEAD'))
 print('after: ', git('log', '--oneline', '-1'))
-for m in [m for m in sys.modules if m == 'lifemate' or m.startswith('lifemate.')]:
-    del sys.modules[m]
-importlib.invalidate_caches()
-from lifemate.config import DEFAULT_RULES
-assert len(DEFAULT_RULES) == 12 and os.path.isfile(f'{REPO}/lifemate/training/thoughts.py'), \
-    'the round-16 commit is not on the remote yet'
-print('ok:', len(DEFAULT_RULES), 'rules, thoughts module present')
+# every round-16 step runs as a script (sh), so the check reads the files instead of importing lifemate here
+cfg = open(f'{REPO}/lifemate/config.py', encoding='utf-8').read()
+assert '"event_end"' in cfg and os.path.isfile(f'{REPO}/lifemate/training/ask_pairs.py') \
+    and os.path.isfile(f'{REPO}/scripts/audit_thoughts.py'), 'the round-16 commit is not on the remote yet'
+print('ok: event_end rule, thoughts, ask twins and audit present')
 
 
 # ===================================================================================================================
