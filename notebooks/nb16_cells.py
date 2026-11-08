@@ -173,3 +173,31 @@ for key, (data, ids, cache) in EVAL16.items():
                    shell=True, check=True, cwd='/content/zaic2026-lifemate')
     print(f'## {key} (first row is the base)'); print(open(f'{R16}/cmp_{key}.md').read())
 sync('round16')
+
+
+# ===================================================================================================================
+# CELL 7 · nb16_public (H100, ~20-40 min per adapter): the public-test file of the adapter(s) chosen from cell 6,
+#   with the submission settings (time limits on, 12 rules, the public transcript cache of notebook 03). Each adapter
+#   is copied to Drive runs/adapters/<name>; each file is runs/submission/public_r16_<name>.jsonl. Earlier files are
+#   never overwritten. Set PICK after reading cell 6 (e.g. ['sftT2c'] or ['sftT2c', 'sftT']).
+# ===================================================================================================================
+PICK = []
+assert PICK, 'set PICK to the adapter(s) chosen from the cell 6 tables'
+THOUGHT = ['grammar.thought=240']           # adapters trained with thoughts are served with the thought field on
+THOUGHT_NAMES = {'sftT', 'sftT2c'}
+restore('submission')
+SUB = f'{OUT_ROOT}/submission'
+assert os.path.isfile(f'{SUB}/public_asr_cache.jsonl'), 'submission/public_asr_cache.jsonl not found on Drive'
+for name in PICK:
+    dest = f'{ADAPTERS}/{name}'
+    assert os.path.isfile(f'{dest}/adapter_config.json'), f'{name} is not trained (cell 5)'
+    ensure_drive()
+    subprocess.run(['rsync', '-a', dest, f'{DRIVE_RUNS}/adapters/'], check=True)
+    target = f'{SUB}/public_r16_{name}.jsonl'
+    if not os.path.isfile(target):
+        extra = adapter_flags(dest) + (THOUGHT if name in THOUGHT_NAMES else [])
+        sh(f'python -m lifemate.runtime.predict --data /content/data/public_test --config {CFG} '
+           f'--asr-cache {SUB}/public_asr_cache.jsonl --out {target} --set {flags(extra)}', f'public {name}')
+    print(sum(1 for _ in open(target)), 'lines in', target)
+    sync('submission')
+    from google.colab import files; files.download(target)
