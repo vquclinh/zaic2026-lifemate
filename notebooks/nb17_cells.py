@@ -359,6 +359,10 @@ print(open(f'{ADAPTERS}/sftR/train_info.json').read()[:800])
 #   trained on), dev, unseen (real speech, the public estimate 0.43 dev + 0.57 unseen) and the round-4 gate of 8 apps
 #   no adapter was trained on (v4_gate). 12 rules, greedy, no time limit.  -> runs/round17/eval.md  -> SEND eval.md
 # ===================================================================================================================
+R17 = f'{OUT_ROOT}/round17'; SYN15 = '/content/synth15'; TE = f'{R17}/tts_eval'   # as cell 5, for a fresh runtime
+restore('round17')
+if not os.path.isdir(f'{SYN15}/tts_public_15'):
+    os.makedirs(SYN15, exist_ok=True); subprocess.run(['tar', 'xzf', f'{R17}/synth15.tgz', '-C', SYN15], check=True)
 for name in ('sftR', 'soupR70', 'soupR50'):
     if not os.path.isdir(f'{ADAPTERS}/{name}') and os.path.isfile(f'{DRIVE_RUNS}/adapters/{name}/adapter_config.json'):
         ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/{name}', ADAPTERS + '/'], check=True)

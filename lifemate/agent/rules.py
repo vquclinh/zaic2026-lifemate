@@ -108,6 +108,10 @@ Round 18 family (from the error groups of the round-15 dev / unseen runs):
                       nothing and nothing was added to the cart: block, once,    public: fires on 1
                       the model is told to search the product again
 
+    alert_offset      "lên thêm / xuống N nghìn thì báo": an alert set AT the     public-only app (no gold); public:
+                      current price is moved by N (run); when both directions    fires on 1 (an alert at the current
+                      are said, the other one is added right after (insert)      price, the other direction missing)
+
 Measured and dropped in round 18: reading the wallet balance before the first write of a "ví đủ" request (gold does it
 in 36 of 37, but the model already does too: 0 fires on dev, unseen and public, 2 gold answers changed).
 
@@ -136,7 +140,7 @@ from .threshold import decide as threshold_decide
 RULE_NAMES = ("produce", "no_reread", "weather_branch", "superlative_tie", "span_minutes", "day_of_month",
               "unique_match", "origin_location", "no_repeat", "empty_relax", "weather_more", "event_end", "days_hours",
               "wallet_branch", "meeting_no_join", "known_email", "threshold_hint", "weather_pick",
-              "failed_relist", "capacity_check", "already_done", "checkout_empty")
+              "failed_relist", "capacity_check", "already_done", "checkout_empty", "alert_offset")
 
 
 # =====================================================================================================================
@@ -441,6 +445,14 @@ _COUNT_ARGS = ("seats", "quantity", "passengers", "tickets", "count")
 # already_done: verbs that finish an item, and statuses that say it is finished
 _ENDING_VERBS = ("cancel", "end", "complete", "finish", "stop", "close", "mark_done")
 _DONE_STATUS = {"cancelled", "canceled", "ended", "completed", "done", "finished", "closed"}
+# alert_offset: a move relative to the current price, and the two directions
+_RELATIVE_MOVE = re.compile(r"\b(?:lên|tăng|xuống|giảm|rớt)\s+(?!dưới|trên|quá|qua|về|bằng|mức|tới|đến|lại)(?:thêm\s+)?(?:\S+\s+){0,3}?(?:nghìn|ngàn|trăm|triệu|chục)\b")
+_UP_WORD = re.compile(r"\b(?:lên|tăng|vượt)\b")
+_DOWN_WORD = re.compile(r"\b(?:xuống|giảm|rớt)\b")
+
+
+def _whole(x: float):
+    return int(x) if float(x).is_integer() else x
 
 
 _FOLLOW_CALLS = {"sms": ("sms.send", "contacts.search"), "reminder": ("reminders.create",)}
@@ -833,6 +845,11 @@ class Rules:
         self.empty_reads: set[str] = set()  # reads of this turn that returned nothing (checkout_empty)
         self.checkout_blocked = False
         self.turn_seen = ""  # every result of this turn, as JSON text (failed_relist)
+        self.prices: dict[str, float] = {}  # alert_offset: symbol -> current price, from every result seen
+        for turn in history:
+            for r in turn.get("tool_results") or []:
+                self._add_prices(r)
+        self.alerts_done: set[tuple] = set()
         self.fired: list[str] = []
         self.id_lengths: list[int] = id_digit_lengths([t.get("tool_results") for t in history] + self.history_calls)
         self.wallet = wallet_branches(self.text) if "wallet_branch" in self.enabled else None
@@ -875,6 +892,7 @@ class Rules:
         self.id_lengths += id_digit_lengths(result)
         self._add_items(name, result)
         self.turn_seen += json.dumps(result, ensure_ascii=False)
+        self._add_prices(result)
         if self._is(name, "read") and all_empty(result):
             self.empty_reads.add(name)
         if name.startswith("weather.") and self.weather is None:
@@ -902,7 +920,7 @@ class Rules:
         for rule in (self._no_repeat, self._no_reread, self._weather_branch, self._weather_pick, self._wallet_branch,
                      self._meeting_no_join,
                      self._known_email, self._threshold_hint, self._capacity_check,
-                     self._already_done, self._checkout_empty,
+                     self._already_done, self._checkout_empty, self._alert_offset,
                      self._origin_location, self._produce,
                      self._superlative_tie,
                      self._unique_match, self._fix_arguments):
@@ -917,6 +935,8 @@ class Rules:
         act = self._empty_relax(call, result)
         if act is None:
             act = self._failed_relist(call, result)
+        if act is None:
+            act = self._alert_pair(call, result)
         if act is not None:
             self.fired.append(act.rule)
         return act
@@ -994,6 +1014,66 @@ class Rules:
             f"not executed: nothing was added to the {app} cart in this request and the product search found "
             "nothing. Search again for the product the request names (another wording: the transcript may mishear "
             "it), add it to the cart, then check out if the request asks to order."))
+
+    def _add_prices(self, result) -> None:
+        if isinstance(result, dict):
+            if isinstance(result.get("symbol"), str) and isinstance(result.get("price"), (int, float)) \
+                    and not isinstance(result.get("price"), bool) and "direction" not in result:
+                self.prices[result["symbol"]] = float(result["price"])
+            for v in result.values():
+                self._add_prices(v)
+        elif isinstance(result, list):
+            for v in result:
+                self._add_prices(v)
+
+    def _alert_move(self, args) -> tuple[float, float] | None:
+        """(current price, the single amount the request says) when an alert's price is meant relative to it."""
+        cur = self.prices.get(str(args.get("symbol")))
+        moves = amounts_in(self.text)
+        if cur is None or len(moves) != 1 or not _RELATIVE_MOVE.search(self.text.lower()):
+            return None
+        move = next(iter(moves))
+        return (cur, move) if 0 < move < cur else None
+
+    # alert_offset: "lên thêm / xuống năm nghìn thì báo" is an alert at the current price plus / minus that amount;
+    # an alert set AT the current price is moved by it (run). A request that names both directions also gets the
+    # alert of the other direction right after the first one (insert). Public-only app (stocks): no gold to check.
+    def _alert_offset(self, call, name, args, is_ask, target):
+        if "alert_offset" not in self.enabled or is_ask or not name.endswith("set_price_alert"):
+            return None
+        got = self._alert_move(args)
+        if got is None or args.get("direction") not in ("above", "below"):
+            return None
+        cur, move = got
+        if not isinstance(args.get("price"), (int, float)) or float(args["price"]) != cur:
+            return None
+        fixed = dict(args, price=_whole(cur + move if args["direction"] == "above" else cur - move))
+        return RuleAction("alert_offset", "run", call={"name": name, "arguments": fixed},
+                          note={"price": [args["price"], fixed["price"]]})
+
+    def _alert_pair(self, call, result):
+        name, args = call.get("name", ""), call.get("arguments") or {}
+        if "alert_offset" not in self.enabled or not name.endswith("set_price_alert") \
+                or not (isinstance(result, dict) and result.get("ok") is True and result.get("done") is not False):
+            return None
+        direction = args.get("direction")
+        self.alerts_done.add((args.get("symbol"), direction))
+        t = self.text.lower()
+        if not (_UP_WORD.search(t) and _DOWN_WORD.search(t)) or direction not in ("above", "below"):
+            return None
+        other = "below" if direction == "above" else "above"
+        if (args.get("symbol"), other) in self.alerts_done:
+            return None
+        got = self._alert_move(args)
+        if got is None:
+            return None
+        cur, move = got
+        if abs(float(args.get("price") or 0) - cur) != move:
+            return None
+        self.alerts_done.add((args.get("symbol"), other))
+        pair = {"symbol": args.get("symbol"), "price": _whole(cur + move if other == "above" else cur - move),
+                "direction": other}
+        return RuleAction("alert_offset", "insert", call={"name": name, "arguments": pair}, note={"pair": direction})
 
     # failed_relist: a call the app turned down because what it names does not exist or no longer applies ("không
     # tìm thấy mã 'X'", "phiên đỗ đã kết thúc") is followed right away by the app's listing that holds the right
