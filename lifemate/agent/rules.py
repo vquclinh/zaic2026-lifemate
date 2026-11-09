@@ -68,6 +68,14 @@ Round 17 family (from a read of the replayed public answers, no labels):
                       model is told which branch the payment took (block)        it12 mixed them on dev 2/2 and on
                                                                                  public 2 of 4
 
+    meeting_no_join   a video_meeting.join in the turn that created a meeting    gold: 14 of 14 train requests that
+                      is not executed (block, once)                              create a meeting never join one;
+                                                                                 it12 joined on dev 2 times
+    known_email       an email write to an address that appears in nothing     gold: 28 of 28 addresses were in
+                      read so far (history, results) and was not dictated     the history / a result (20) or
+                      ("a còng", "@") is not executed: look it up first        dictated (8); it12 made one up on
+                      (block, once per address)                                dev 2 times, public 1
+
 Rules that were measured and rejected (kept out of this file): dropping a read that is not a producer of a later write
 (negative), asking when a request word does not single out the chosen item (14% false asks on gold acts), snapping
 dates to a spoken weekday (as many losses as gains), a default `end` = start + 1 h for every calendar event (the label
@@ -87,7 +95,7 @@ from ..prompt.id_index import IdIndex
 
 RULE_NAMES = ("produce", "no_reread", "weather_branch", "superlative_tie", "span_minutes", "day_of_month",
               "unique_match", "origin_location", "no_repeat", "empty_relax", "weather_more", "event_end", "days_hours",
-              "wallet_branch")
+              "wallet_branch", "meeting_no_join", "known_email")
 
 
 # =====================================================================================================================
@@ -383,6 +391,17 @@ def wallet_branches(text: str) -> dict | None:
 
 
 _FOLLOW_CALLS = {"sms": ("sms.send", "contacts.search"), "reminder": ("reminders.create",)}
+EMAIL_ADDRESS = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+# an address read out: "a còng" (also heard "an còng", "còng"), "a móc", "@", or the domain ("example chấm test")
+_DICTATED = re.compile(r"còng|móc|@|example|\bchấm\s*(?:test|com|vn|net|org)\b", re.I)
+
+
+def email_addresses(args: dict) -> list[str]:
+    out = []
+    for key in ("to", "cc", "bcc"):
+        v = (args or {}).get(key)
+        out += [x for x in (v if isinstance(v, list) else [v]) if isinstance(x, str) and x]
+    return out
 
 
 def empty_weather_branch(text: str, loose: bool = False) -> str | None:
@@ -714,6 +733,10 @@ class Rules:
         self.fired: list[str] = []
         self.id_lengths: list[int] = id_digit_lengths([t.get("tool_results") for t in history] + self.history_calls)
         self.wallet = wallet_branches(self.text) if "wallet_branch" in self.enabled else None
+        self.created_meeting = False
+        self.join_blocked = False
+        self.seen_emails = {a.lower() for a in EMAIL_ADDRESS.findall(json.dumps(history, ensure_ascii=False))}
+        self.email_blocked: set[str] = set()
         self.paid_from: str | None = None  # source of this turn's executed bill payment
 
     # -- state -----------------------------------------------------------------------------------
@@ -737,6 +760,10 @@ class Rules:
         self._add_items(name, result)
         if name.startswith("weather.") and self.weather is None:
             self.weather = rained(result)
+        if name == "video_meeting.create" and isinstance(result, dict) and result.get("ok") \
+                and result.get("done") is not False:
+            self.created_meeting = True
+        self.seen_emails |= {a.lower() for a in EMAIL_ADDRESS.findall(json.dumps(result, ensure_ascii=False))}
         if name == "bill_payment.pay" and isinstance(result, dict) and result.get("ok") and result.get("done") is not False:
             self.paid_from = (call.get("arguments") or {}).get("source")
 
@@ -751,7 +778,8 @@ class Rules:
         name, args = call.get("name", ""), call.get("arguments") or {}
         is_ask = name == ASK_TOOL
         target = args.get("tool_name") if is_ask else name
-        for rule in (self._no_repeat, self._no_reread, self._weather_branch, self._wallet_branch,
+        for rule in (self._no_repeat, self._no_reread, self._weather_branch, self._wallet_branch, self._meeting_no_join,
+                     self._known_email,
                      self._origin_location, self._produce,
                      self._superlative_tie,
                      self._unique_match, self._fix_arguments):
@@ -850,6 +878,31 @@ class Rules:
         return RuleAction("wallet_branch", "block", feedback=(
             f"not executed: the bill was paid {paid}, so only that branch of the request applies: {todo}. "
             f"{name} belongs to the other branch."))
+
+    # meeting_no_join: the turn that created a meeting does not join one (gold 14 / 14).
+    def _meeting_no_join(self, call, name, args, is_ask, target):
+        if "meeting_no_join" not in self.enabled or name != "video_meeting.join" or not self.created_meeting \
+                or self.join_blocked:
+            return None
+        self.join_blocked = True
+        return RuleAction("meeting_no_join", "block", feedback=(
+            "not executed: the meeting was just created; the request asks to create it (and invite people), not to "
+            "join it. Do the rest of the request, or stop."))
+
+    # known_email: an address must come from what was read (history, results) or be dictated in the request.
+    def _known_email(self, call, name, args, is_ask, target):
+        if "known_email" not in self.enabled or not name.startswith("email.") or is_ask \
+                or _DICTATED.search(self.text or ""):
+            return None
+        unknown = [a for a in email_addresses(args) if a.lower() not in self.seen_emails
+                   and a.lower() not in self.email_blocked]
+        if not unknown:
+            return None
+        self.email_blocked |= {a.lower() for a in unknown}
+        return RuleAction("known_email", "block", feedback=(
+            f"not executed: {', '.join(unknown)} appears in nothing read so far and was not dictated. Look the person "
+            "up first (contacts.search returns their email; for someone who wrote to the user, email.list), then use "
+            "the address it gives."))
 
     # produce: before a write (or an ask for it) whose IDs or fields are not known yet, run the read that returns
     # them, then let the model decide again.

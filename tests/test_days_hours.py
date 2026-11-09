@@ -69,3 +69,40 @@ def test_wallet_branch():
     r = Rules(WCAT, SAMPLE, TEXT, ["wallet_branch"])       # nothing paid yet: no opinion
     assert r.before({"name": "reminders.create", "arguments": {}}) is None
     assert wallet_branches("Trả tiền nước bằng ví, ví không đủ thì lấy ngân hàng, xong nhắn SMS cho Tuấn.") is None
+
+
+# meeting_no_join, known_email ---------------------------------------------------------------------------------------
+MCAT = Catalog({"apps": [
+    {"id": "video_meeting", "name_vi": "Họp", "tools": [
+        {"name": "video_meeting.create", "kind": "write", "description": "", "returns": "",
+         "parameters": {"type": "object", "properties": {"title": {"type": "string"}}}},
+        {"name": "video_meeting.join", "kind": "write", "description": "", "returns": "",
+         "parameters": {"type": "object", "properties": {"meeting_id": {"type": "string"}}}}]},
+    {"id": "email", "name_vi": "Email", "tools": [
+        {"name": "email.create_draft", "kind": "write", "description": "", "returns": "",
+         "parameters": {"type": "object", "properties": {"to": {"type": "array"}}}}]},
+    {"id": "contacts", "name_vi": "Danh bạ", "tools": [
+        {"name": "contacts.search", "kind": "read", "description": "", "returns": "",
+         "parameters": {"type": "object", "properties": {"query": {"type": "string"}}}}]}]})
+
+
+def test_meeting_no_join():
+    r = Rules(MCAT, SAMPLE, "mở một phòng họp online ba giờ chiều nay, mời chị ấy vào luôn", ["meeting_no_join"])
+    join = {"name": "video_meeting.join", "arguments": {"meeting_id": "meet_03"}}
+    assert r.before(join) is None                      # nothing created this turn: joining is the request
+    create = {"name": "video_meeting.create", "arguments": {"title": "Họp"}}
+    r.record(create, {"ok": True, "meeting": {"id": "meet_03"}})
+    assert r.before(join).kind == "block" and r.before(join) is None   # once
+
+
+def test_known_email():
+    draft = {"name": "email.create_draft", "arguments": {"to": ["chiha@example.test"]}}
+    r = Rules(MCAT, SAMPLE, "gửi cho chị Hà bên Minh Phát, để nháp", ["known_email"])
+    act = r.before(draft)
+    assert act.kind == "block" and "chiha@example.test" in act.feedback and r.before(draft) is None
+    r = Rules(MCAT, SAMPLE, "gửi cho chị Hà bên Minh Phát, để nháp", ["known_email"])
+    r.record({"name": "contacts.search", "arguments": {}},
+             {"ok": True, "contacts": [{"id": "c_01", "name": "Hà", "email": "ChiHa@example.test"}]})
+    assert r.before(draft) is None                     # read from a result (case does not matter)
+    for said in ("gửi team chấm qa a còng example chấm test", "gửi vô PDFs an còng example trên test"):
+        assert Rules(MCAT, SAMPLE, said, ["known_email"]).before(draft) is None   # dictated
