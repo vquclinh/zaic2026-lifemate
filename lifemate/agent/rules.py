@@ -83,6 +83,16 @@ Round 17 family (from a read of the replayed public answers, no labels):
                       model is told which case holds (block, once)              5 of the 15 it decides. Blocking
                                                                                 any first write: public -0.51
 
+Round 18 family (from the error groups of the round-15 dev / unseen runs):
+
+    weather_pick      a weather condition whose two branches both ask for       gold: 25 / 25 train requests of this
+                      something: once the weather read decides it, the first    form follow the decided branch; gold
+                      write only the other branch asks for (by its verbs, or     replay: 0 changes; fires on dev 1,
+                      by its money amount) is not run and the model is told     unseen 1 (both wrong now), public 0
+                      which branch applies (block, once)
+    weather_branch    also reads "cứ để ..." as the branch with no action       train: "thì cứ để ..." means keep as
+                      ("không mưa thì cứ để lịch đó")                            is in 17 / 17; public: 1 answer changes
+
 Rules that were measured and rejected (kept out of this file): dropping a read that is not a producer of a later write
 (negative), asking when a request word does not single out the chosen item (14% false asks on gold acts), snapping
 dates to a spoken weekday (as many losses as gains), a default `end` = start + 1 h for every calendar event (the label
@@ -101,12 +111,13 @@ from ..io.catalog import ASK_TOOL, Catalog
 from ..prompt.id_index import IdIndex
 from .threshold import candidates as threshold_candidates
 from .threshold import condition_of
+from .threshold import amounts_in
 from .threshold import branch_tools
 from .threshold import decide as threshold_decide
 
 RULE_NAMES = ("produce", "no_reread", "weather_branch", "superlative_tie", "span_minutes", "day_of_month",
               "unique_match", "origin_location", "no_repeat", "empty_relax", "weather_more", "event_end", "days_hours",
-              "wallet_branch", "meeting_no_join", "known_email", "threshold_hint")
+              "wallet_branch", "meeting_no_join", "known_email", "threshold_hint", "weather_pick")
 
 
 # =====================================================================================================================
@@ -338,7 +349,7 @@ _DATE_VALUE = re.compile(r"^(\d{4}-\d{2}-\d{2})(T|$)")
 _DRY = r"(?:không|hông|hổng|ko|chẳng|chả|chưa)\s+(?:có\s+)?mưa|(?:khô\s+)?ráo|nắng|tạnh"
 _RAIN = r"mưa"
 _EMPTY_BRANCH = re.compile(r"^\s*(?:thì\s+)?(?:cứ\s+)?(?:thôi|\S+\s+nguyên|để\s+(?:vậy|yên|đó|đấy)|kệ|khỏi)"
-                           r"(?:\s|[,.!?]|$)")
+                           r"(?:\s|[,.!?]|$)|^\s*(?:thì\s+)?cứ\s+để\b")  # "cứ để ...": keep as is (train 17/17)
 _EMPTY_LOOSE = re.compile(r"^\s*(?:thì\s+)?(?:cứ\s+)?giữ\s+\S+\s*(?:nha|nhé|nghe|nghen|nhá|đi)?\s*$")  # "giữ nghiêm"
 _COND = re.compile(rf"((?:{_DRY})|(?:{_RAIN}))\s+(?:\S+\s+){{0,2}}?thì\s+"
                    r"([^,.;!?]*(?:[,]\s*(?:rồi|với|và|xong)\b[^,.;!?]*)*)", re.I)
@@ -415,6 +426,62 @@ def email_addresses(args: dict) -> list[str]:
     return out
 
 
+def _weather_parts(text: str) -> dict[str, list[str]] | None:
+    """The text of each outcome's branch of the request's weather condition ({"rain": [...], "dry": [...]}), or None
+    when there is no such condition or it mixes rain with something else."""
+    t = " ".join((text or "").lower().split())
+    branches: dict[str, list[str]] = {"rain": [], "dry": []}
+    for m in _COND.finditer(t):
+        cond = m.group(1)
+        if _NOT_ONLY_RAIN.search(t[max(0, m.start() - 40):m.start() + len(cond)]):
+            return None
+        branches["rain" if re.fullmatch(_RAIN, cond) else "dry"].append(m.group(2))
+    for m in _ELSE.finditer(t):  # "..., không thì B": the other outcome of the last condition before it
+        before = list(_COND.finditer(t[:m.start() + 1]))
+        if before:
+            last = "rain" if re.fullmatch(_RAIN, before[-1].group(1)) else "dry"
+            branches["dry" if last == "rain" else "rain"].append(m.group(1))
+    if not branches["rain"] and not branches["dry"]:
+        return None
+    return branches
+
+
+def weather_branches(text: str) -> dict[str, str] | None:
+    """Both branches of a weather condition when each one asks for something ({"rain": ..., "dry": ...}), else None.
+
+    >>> weather_branches("Mai mà mưa thì huỷ buổi dã ngoại rồi nhắn chị Tư, không mưa thì đặt xe bảy chỗ tới đó.")
+    {'rain': 'huỷ buổi dã ngoại rồi nhắn chị tư', 'dry': 'đặt xe bảy chỗ tới đó'}
+    >>> weather_branches("Nếu mai mưa thì hoãn buổi tập một tiếng, không mưa giữ nguyên.") is None
+    True
+    """
+    parts = _weather_parts(text)
+    if parts is None:
+        return None
+    full = {k: " ".join(b for b in v if not (_EMPTY_BRANCH.match(b) or _EMPTY_LOOSE.match(b))) for k, v in parts.items()}
+    return full if full["rain"] and full["dry"] else None
+
+
+# the writes a weather branch names by its verbs (weather_pick), on top of agent/threshold.branch_tools
+_WEATHER_TOOLS = (
+    (r"\b(huỷ|hủy|bỏ|hoãn)\b", ("calendar.cancel_event",)),
+    (r"\b(dời|lùi|đổi giờ)\b", ("calendar.update_event",)),
+    (r"\b(đặt|gọi|book|bắt)\s+(?:\S+\s+){0,1}(xe|ô tô|taxi|grab)\b|\bxe\s+(?:bốn|bảy|4|7)\s+chỗ\b",
+     ("ride_hailing.book",)),
+    (r"\bnhắn\b|\bsms\b|tin nhắn", ("sms.send", "chat_ott.send_message")),
+    (r"vị trí", ("chat_ott.send_location",)),
+    (r"\brobot\b|hút bụi|lau nhà", ("robot_vacuum.start",)),
+    (r"đổi điểm|voucher|combo", ("loyalty.redeem",)),
+    (r"\bmail\b|email", ("email.send", "email.create_draft")),
+    (r"gọi video", ("chat_ott.call", "video_meeting.create")),
+)
+
+
+def weather_tools(part: str) -> set[str]:
+    """The writes a branch of a weather condition names by its verbs."""
+    t = part.lower()
+    return branch_tools(part) | {x for pattern, tools in _WEATHER_TOOLS if re.search(pattern, t) for x in tools}
+
+
 def empty_weather_branch(text: str, loose: bool = False) -> str | None:
     """"rain" or "dry" when that outcome of the request's weather condition asks for nothing, else None. Conditions
     that mix rain with temperature or another alternative ("mưa hay lạnh dưới mười tám độ") are left alone.
@@ -434,19 +501,8 @@ def empty_weather_branch(text: str, loose: bool = False) -> str | None:
     >>> empty_weather_branch("Nếu đang mưa hay lạnh dưới mười lăm độ thì bật máy sưởi.") is None
     True
     """
-    t = " ".join(text.lower().split())
-    branches: dict[str, list[str]] = {"rain": [], "dry": []}
-    for m in _COND.finditer(t):
-        cond = m.group(1)
-        if _NOT_ONLY_RAIN.search(t[max(0, m.start() - 40):m.start() + len(cond)]):
-            return None
-        branches["rain" if re.fullmatch(_RAIN, cond) else "dry"].append(m.group(2))
-    for m in _ELSE.finditer(t):  # "..., không thì B": the other outcome of the last condition before it
-        before = list(_COND.finditer(t[:m.start() + 1]))
-        if before:
-            last = "rain" if re.fullmatch(_RAIN, before[-1].group(1)) else "dry"
-            branches["dry" if last == "rain" else "rain"].append(m.group(1))
-    if not branches["rain"] and not branches["dry"]:
+    branches = _weather_parts(text)
+    if branches is None:
         return None
     def is_empty(b):
         return bool(_EMPTY_BRANCH.match(b) or (loose and _EMPTY_LOOSE.match(b)))
@@ -759,6 +815,9 @@ class Rules:
                 for res in turn.get("tool_results") or []:
                     self._settle(res)
         self.paid_from: str | None = None  # source of this turn's executed bill payment
+        # weather_pick: both branches of a weather condition ask for something
+        self.weather_parts = weather_branches(self.text) if "weather_pick" in self.enabled else None
+        self.weather_hinted = False
 
     # -- state -----------------------------------------------------------------------------------
     def _add_items(self, name: str, result) -> None:
@@ -801,7 +860,8 @@ class Rules:
         name, args = call.get("name", ""), call.get("arguments") or {}
         is_ask = name == ASK_TOOL
         target = args.get("tool_name") if is_ask else name
-        for rule in (self._no_repeat, self._no_reread, self._weather_branch, self._wallet_branch, self._meeting_no_join,
+        for rule in (self._no_repeat, self._no_reread, self._weather_branch, self._weather_pick, self._wallet_branch,
+                     self._meeting_no_join,
                      self._known_email, self._threshold_hint,
                      self._origin_location, self._produce,
                      self._superlative_tie,
@@ -886,6 +946,30 @@ class Rules:
         return RuleAction("weather_branch", "block", feedback=(
             f"not executed: the weather result says {said}, and for that case the request asks for nothing to be "
             "done. Do only what does not depend on the weather; otherwise stop."))
+
+    # weather_pick: once the weather read decides a condition whose two branches both ask for something, the first
+    # write that only the other branch asks for (by its verbs, or by its money amount) is not run and the model is
+    # told which branch applies (train gold: 25 / 25 requests of this form follow the decided branch).
+    def _weather_pick(self, call, name, args, is_ask, target):
+        if self.weather_parts is None or self.weather is None or self.weather_hinted or is_ask:
+            return None
+        if not self._is(name, "write"):
+            return None
+        mine_text = self.weather_parts["rain" if self.weather else "dry"]
+        other_text = self.weather_parts["dry" if self.weather else "rain"]
+        mine, theirs = weather_tools(mine_text), weather_tools(other_text)
+        wrong = name in theirs and name not in mine
+        amount = args.get("amount")
+        if not wrong and isinstance(amount, (int, float)) and not isinstance(amount, bool):
+            a_mine, a_theirs = amounts_in(mine_text), amounts_in(other_text)
+            wrong = bool(a_mine) and float(amount) in a_theirs and float(amount) not in a_mine
+        if not wrong:
+            return None
+        self.weather_hinted = True
+        said = "it rains" if self.weather else "it does not rain"
+        return RuleAction("weather_pick", "block", feedback=(
+            f"not executed yet: the weather result says {said}, so for the weather part of the request do only "
+            f"\"{mine_text}\" (not \"{other_text}\"). Then decide your next action again."))
 
     # wallet_branch: after the bill is paid, the follow-up of the branch that was not taken is not executed.
     def _wallet_branch(self, call, name, args, is_ask, target):

@@ -233,6 +233,29 @@ _BRANCH_TOOLS = (
 )
 
 
+_NUMBER_WORD = set(_DIG) | {"mười", "mươi", "chục", "trăm", "linh", "lẻ"}
+
+
+def amounts_in(text: str) -> set[float]:
+    """Every money amount said in `text` ("chuyển sáu trăm bốn chục nghìn đi taxi" -> {640000.0}): the longest run
+    of number words (or one numeral) before a money unit that `spoken_amount` reads."""
+    words = _norm(text).replace(",", " ").split()
+    out: set[float] = set()
+    for i, w in enumerate(words):
+        if w not in _SCALE:
+            continue
+        j = i
+        while j > 0 and i - j < 6 and (words[j - 1] in _NUMBER_WORD or re.fullmatch(r"\d[\d.]*", words[j - 1])):
+            j -= 1
+        tail = words[i + 1:i + 2] if words[i + 1:i + 2] == ["rưỡi"] else []
+        for k in range(j, i):           # longest first
+            got = spoken_amount(" ".join(words[k:i + 1] + tail))
+            if got and got[1] == "money":
+                out.add(got[0])
+                break
+    return out
+
+
 def branch_tools(part: str) -> set[str]:
     """The tools a case of the request names by its verbs."""
     text = _norm(part)
