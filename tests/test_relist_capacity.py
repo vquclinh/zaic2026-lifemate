@@ -1,4 +1,4 @@
-"""Round 18: failed_relist (a call the app turned down as not found is followed by a listing read) and
+"""Round 18: failed_relist, already_done, checkout_empty and (a call the app turned down as not found is followed by a listing read) and
 capacity_check (a write past what a listing says is left is not run). Invented data."""
 from lifemate.agent.rules import Rules
 from lifemate.io.catalog import Catalog
@@ -19,7 +19,14 @@ CAT = Catalog({"apps": [
     {"id": "books", "name_vi": "Thư viện", "tools": [_tool("books.search", "read"),
                                                      _tool("books.reserve", "write", ["book_id"])]},
     {"id": "garage", "name_vi": "Bãi xe", "tools": [_tool("garage.find", "read"),
-                                                    _tool("garage.reserve", "write", ["lot_id"])]},
+                                                    _tool("garage.reserve", "write", ["lot_id"]),
+                                                    _tool("garage.end_session", "write", ["session_id"])]},
+    {"id": "habits", "name_vi": "Thói quen", "tools": [_tool("habits.list_habits", "read"),
+                                                       _tool("habits.log", "write", ["habit_id"])]},
+    {"id": "market", "name_vi": "Đi chợ", "tools": [_tool("market.search", "read"), _tool("market.add_to_cart", "write"),
+                                                    _tool("market.checkout", "write")]},
+    {"id": "mail", "name_vi": "Thư", "tools": [_tool("mail.list", "read"), _tool("mail.create_draft", "write"),
+                                               _tool("mail.read", "read", ["email_id"])]},
 ]})
 SAMPLE = {"id": "r1", "context": {"current_time": "2026-10-01T09:00:00+07:00"}, "history": []}
 NOT_FOUND = {"ok": True, "done": False, "message": "Không tìm thấy mã XYZ."}
@@ -75,3 +82,40 @@ def test_capacity_left_alone():
     assert r.before({"name": "coach.book", "arguments": {"trip_id": "tr_7"}}) is None    # switched off
     r = _with({"name": "coach.search", "arguments": {}}, {"ok": True, "trips": [{"id": "tr_7", "seats_left": 0}]})
     assert r.before({"name": "coach.book", "arguments": {"trip_id": "tr_9"}}) is None    # not a listed item
+
+
+def test_failed_relist_skips_an_id_read_in_this_turn():
+    r = Rules(CAT, SAMPLE, "Soạn thư nháp rồi đọc lại cho mình.", ["failed_relist"])
+    r.record({"name": "mail.create_draft", "arguments": {}}, {"ok": True, "id": "dr_04"})
+    call = {"name": "mail.read", "arguments": {"email_id": "dr_04"}}
+    res = {"ok": True, "done": False, "message": "không tìm thấy email_id='dr_04'"}
+    r.record(call, res)
+    assert r.after(call, res) is None
+
+
+def test_already_done():
+    r = _with({"name": "habits.list_habits", "arguments": {}},
+              {"ok": True, "habits": [{"id": "hb_2", "name": "Đọc sách", "last_logged": "2026-10-01"}]},
+              enabled=("already_done",))
+    act = r.before({"name": "habits.log", "arguments": {"habit_id": "hb_2", "date": "2026-10-01"}})
+    assert act.kind == "block" and act.rule == "already_done"
+    assert r.before({"name": "habits.log", "arguments": {"habit_id": "hb_2", "date": "2026-09-30"}}) is None
+    r = _with({"name": "garage.find", "arguments": {}},
+              {"ok": True, "sessions": [{"id": "ss_1", "status": "ended"}, {"id": "ss_2", "status": "active"}]},
+              enabled=("already_done",))
+    assert r.before({"name": "garage.end_session", "arguments": {"session_id": "ss_1"}}).kind == "block"
+    assert r.before({"name": "garage.end_session", "arguments": {"session_id": "ss_2"}}) is None
+
+
+def test_checkout_empty():
+    r = Rules(CAT, SAMPLE, "Đặt mua hai gói hạt điều nhé.", ["checkout_empty"])
+    r.record({"name": "market.search", "arguments": {"query": "hạt đìu"}}, {"ok": True, "products": []})
+    act = r.before({"name": "market.checkout", "arguments": {}})
+    assert act.kind == "block" and act.rule == "checkout_empty"
+    assert r.before({"name": "market.checkout", "arguments": {}}) is None             # only once
+    r = Rules(CAT, SAMPLE, "Chốt đơn giỏ hàng giúp mình.", ["checkout_empty"])
+    assert r.before({"name": "market.checkout", "arguments": {}}) is None             # no empty search
+    r = Rules(CAT, SAMPLE, "x", ["checkout_empty"])
+    r.record({"name": "market.search", "arguments": {"query": "a"}}, {"ok": True, "products": []})
+    r.record({"name": "market.add_to_cart", "arguments": {"product_id": "p_1"}}, {"ok": True})
+    assert r.before({"name": "market.checkout", "arguments": {}}) is None             # something was added

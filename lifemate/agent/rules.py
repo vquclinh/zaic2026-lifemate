@@ -95,12 +95,21 @@ Round 18 family (from the error groups of the round-15 dev / unseen runs):
     failed_relist     a call the app turned down as not found (ok, not done,    gold train: 1 turned-down call in
                       "không tìm thấy" / ended / cancelled) is followed by the   1,545 answers; gold replay, dev,
                       listing read of that app with no required parameters      unseen: 0 changes; public: fires on 6
-                      (stocks: the portfolio, where the held symbols are)       (5 unknown stock symbols, 1 ended
-                                                                                parking session)
+                      (stocks: the portfolio, where the held symbols are; not   (5 unknown stock symbols, 1 ended
+                      when the ID came from a result of this turn)              parking session)
     capacity_check    a write on a listed item asking for more than the listing  gold replay, dev, unseen: 0 changes
                       shows is left (seats_left, available tickets / spots,     (a bool "available" is left alone: gold
                       stock; 1 when the call has no count) is not run and the    reserves out-of-stock library books 4
                       model is told what is left (block, once)                   times); public: fires on 5
+    already_done      a write on what a listing shows is already done (a habit   gold replay, dev, unseen: 0 changes;
+                      logged on that day; cancel / end / complete of an item     public: fires on 1
+                      whose status is cancelled / ended / done): block, once
+    checkout_empty    a checkout after this turn's product search found          gold replay, dev, unseen: 0 changes;
+                      nothing and nothing was added to the cart: block, once,    public: fires on 1
+                      the model is told to search the product again
+
+Measured and dropped in round 18: reading the wallet balance before the first write of a "ví đủ" request (gold does it
+in 36 of 37, but the model already does too: 0 fires on dev, unseen and public, 2 gold answers changed).
 
 Rules that were measured and rejected (kept out of this file): dropping a read that is not a producer of a later write
 (negative), asking when a request word does not single out the chosen item (14% false asks on gold acts), snapping
@@ -127,7 +136,7 @@ from .threshold import decide as threshold_decide
 RULE_NAMES = ("produce", "no_reread", "weather_branch", "superlative_tie", "span_minutes", "day_of_month",
               "unique_match", "origin_location", "no_repeat", "empty_relax", "weather_more", "event_end", "days_hours",
               "wallet_branch", "meeting_no_join", "known_email", "threshold_hint", "weather_pick",
-              "failed_relist", "capacity_check")
+              "failed_relist", "capacity_check", "already_done", "checkout_empty")
 
 
 # =====================================================================================================================
@@ -429,6 +438,10 @@ _RELIST = {"stocks": "stocks.get_portfolio"}
 # capacity_check: what a listing says is left of an item, and the count a write asks for (1 when it has none)
 _CAPACITY_FIELDS = ("seats_left", "available_spots", "available", "stock", "tickets_left")
 _COUNT_ARGS = ("seats", "quantity", "passengers", "tickets", "count")
+# already_done: verbs that finish an item, and statuses that say it is finished
+_ENDING_VERBS = ("cancel", "end", "complete", "finish", "stop", "close", "mark_done")
+_DONE_STATUS = {"cancelled", "canceled", "ended", "completed", "done", "finished", "closed"}
+
 
 _FOLLOW_CALLS = {"sms": ("sms.send", "contacts.search"), "reminder": ("reminders.create",)}
 EMAIL_ADDRESS = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
@@ -817,6 +830,9 @@ class Rules:
         self.relaxed: set[str] = set()  # tools already re-run without filters
         self.relisted: set[str] = set()  # failed_relist: listings already run
         self.capacity_blocked: set[str] = set()
+        self.empty_reads: set[str] = set()  # reads of this turn that returned nothing (checkout_empty)
+        self.checkout_blocked = False
+        self.turn_seen = ""  # every result of this turn, as JSON text (failed_relist)
         self.fired: list[str] = []
         self.id_lengths: list[int] = id_digit_lengths([t.get("tool_results") for t in history] + self.history_calls)
         self.wallet = wallet_branches(self.text) if "wallet_branch" in self.enabled else None
@@ -858,6 +874,9 @@ class Rules:
         self.ids.add_call(call, result)
         self.id_lengths += id_digit_lengths(result)
         self._add_items(name, result)
+        self.turn_seen += json.dumps(result, ensure_ascii=False)
+        if self._is(name, "read") and all_empty(result):
+            self.empty_reads.add(name)
         if name.startswith("weather.") and self.weather is None:
             self.weather = rained(result)
         if self.condition is not None and (not self.condition["after_action"] or self._is(name, "write")):
@@ -883,6 +902,7 @@ class Rules:
         for rule in (self._no_repeat, self._no_reread, self._weather_branch, self._weather_pick, self._wallet_branch,
                      self._meeting_no_join,
                      self._known_email, self._threshold_hint, self._capacity_check,
+                     self._already_done, self._checkout_empty,
                      self._origin_location, self._produce,
                      self._superlative_tie,
                      self._unique_match, self._fix_arguments):
@@ -931,6 +951,50 @@ class Rules:
                 "Do what the request says for that case (another item, another option, or nothing)."))
         return None
 
+    # already_done: a write that a listing shows is already done (a habit logged on that day; cancelling / ending /
+    # completing an item whose status says it is cancelled / ended / done) is not run (the app would turn it down;
+    # gold never makes such a call).
+    def _already_done(self, call, name, args, is_ask, target):
+        if "already_done" not in self.enabled or is_ask or not self._is(name, "write"):
+            return None
+        key = _key(call)
+        if key in self.capacity_blocked:
+            return None
+        listed = self.items.get(name.split(".")[0]) or {}
+        item = next((listed[str(v)] for k, v in args.items() if isinstance(v, str) and str(v) in listed), None)
+        if item is None:
+            return None
+        verb = name.split(".", 1)[1]
+        why = None
+        if args.get("date") and item.get("last_logged") == str(args.get("date"))[:10] and verb.startswith("log"):
+            why = f"it was already logged on {item.get('last_logged')} (last_logged)"
+        elif verb.startswith(_ENDING_VERBS) and (str(item.get("status") or "").lower() in _DONE_STATUS
+                                                 or item.get("done") is True or item.get("completed") is True):
+            why = f"its status is already {item.get('status') or 'done'}"
+        if why is None:
+            return None
+        self.capacity_blocked.add(key)
+        label = item.get("name") or item.get("title") or item.get("id")
+        return RuleAction("already_done", "block", feedback=(
+            f"not executed: {item.get('id')} ({label}): {why}, so {name} would change nothing. Do what the request "
+            "says for that case (often nothing more for this item)."))
+
+    # checkout_empty: a checkout right after this turn's product search found nothing and nothing was added to the
+    # cart is not run; the model is told to search the product again (the transcript may mishear its name).
+    def _checkout_empty(self, call, name, args, is_ask, target):
+        if "checkout_empty" not in self.enabled or is_ask or not name.endswith(".checkout") or self.checkout_blocked:
+            return None
+        app = name.split(".")[0]
+        if not any(r.split(".")[0] == app for r in self.empty_reads):
+            return None
+        if any(n.split(".")[0] == app and "add" in n.split(".")[1] for n in self.turn_names):
+            return None
+        self.checkout_blocked = True
+        return RuleAction("checkout_empty", "block", feedback=(
+            f"not executed: nothing was added to the {app} cart in this request and the product search found "
+            "nothing. Search again for the product the request names (another wording: the transcript may mishear "
+            "it), add it to the cart, then check out if the request asks to order."))
+
     # failed_relist: a call the app turned down because what it names does not exist or no longer applies ("không
     # tìm thấy mã 'X'", "phiên đỗ đã kết thúc") is followed right away by the app's listing that holds the right
     # values, when this turn and the history have not read it (gold: 1 turned-down call in all 1,545 train answers).
@@ -941,6 +1005,9 @@ class Rules:
         if not (isinstance(result, dict) and result.get("ok") is True and result.get("done") is False
                 and _NOT_FOUND.search(str(result.get("message") or ""))):
             return None
+        if any(isinstance(v, str) and json.dumps(v, ensure_ascii=False) in self.turn_seen
+               for v in (call.get("arguments") or {}).values()):
+            return None  # the ID came from a result of this turn: listing again shows nothing new
         app = name.split(".")[0]
         reads = [r for r in [_RELIST.get(app)] + producers(self.catalog, name) if r and r != name]
         for read in reads:

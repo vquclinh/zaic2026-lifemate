@@ -492,16 +492,19 @@ from google.colab import files; files.download(out)
 
 # ===================================================================================================================
 # CELL 15 · nb17_rules18 (any GPU that runs the agent, ~5-10 min; NOT on the runtime while another cell trains): the
-#   round-18 rules (weather_pick + "cứ để", failed_relist, capacity_check; on by default) on the public requests where
-#   they fire, with it12 and the submission settings; their lines replace those of BASE (the 69.61 file). Also the 2
-#   dev / unseen requests where weather_pick fires (score 0 with it12 r15), as a check.
+#   round-18 rules (weather_pick + "cứ để", failed_relist, capacity_check, already_done, checkout_empty; on by
+#   default) on the public requests where they fire, with it12 and the submission settings; their lines replace
+#   those of BASE (the 69.61 file). Also the 2 dev / unseen requests where weather_pick fires (score 0 with it12
+#   r15), as a check.
 #   -> runs/submission/public_r18_rules5.jsonl  -> SEND the printed output, then submit the file
 # ===================================================================================================================
 import json, shutil
+R17 = f'{OUT_ROOT}/round17'   # also set by cell 2; here so this cell runs right after the setup + cell 1
 BASE = f'{OUT_ROOT}/submission/public_r17_rules3.jsonl'
 PUBLIC_IDS = ['public_0102',                                                                  # "cứ để" branch
               'public_0429', 'public_0477', 'public_0502', 'public_0530', 'public_0665', 'public_0674',  # failed_relist
-              'public_0346', 'public_0492', 'public_0509', 'public_0520', 'public_0601']                # capacity_check
+              'public_0346', 'public_0492', 'public_0509', 'public_0520', 'public_0601',                # capacity_check
+              'public_0428', 'public_0198']                                     # already_done, checkout_empty
 DEV_IDS = ['train_1340', 'train_1646']   # weather_pick
 OUT_NAME = 'public_r18_rules5.jsonl'
 restore('submission'); restore('round17'); os.makedirs(R17, exist_ok=True)

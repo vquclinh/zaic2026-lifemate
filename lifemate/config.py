@@ -69,15 +69,17 @@ class GuardSection:
 DEFAULT_RULES = ("produce", "no_reread", "weather_branch", "superlative_tie", "span_minutes", "day_of_month",
                  "unique_match", "origin_location", "no_repeat", "empty_relax", "weather_more", "event_end",
                  "days_hours", "wallet_branch", "meeting_no_join",
-                 "known_email", "threshold_hint", "weather_pick", "failed_relist", "capacity_check")
+                 "known_email", "threshold_hint", "weather_pick", "failed_relist", "capacity_check",
+                 "already_done", "checkout_empty")
 # = all of agent/rules.py RULE_NAMES (tests/test_round13.py checks it): the seven of round 12 (public 67.70), the
 # four of round 14 (public 68.85; dev/unseen losses were run-to-run drift with no rule in the trace) and event_end of
 # round 16 (end = start + 1 h on calendar events of the "seq2" data batch) and days_hours of round 17 (a stay said in
 # days, sent as hours = the number of days), wallet_branch (the follow-up of the bill branch that was paid),
 # meeting_no_join and known_email (round 17, from train gold conventions), threshold_hint (the case of a numeric
-# condition, decided from the results) and three of round 18: weather_pick (the decided branch of a two-branch weather
-# condition), failed_relist (a listing read after a call the app turned down as not found) and capacity_check (no
-# booking past what a listing shows is left)
+# condition, decided from the results) and five of round 18: weather_pick (the decided branch of a two-branch weather
+# condition), failed_relist (a listing read after a call the app turned down as not found), capacity_check (no
+# booking past what a listing shows is left), already_done (no write on what a listing shows is already done) and
+# checkout_empty (no checkout after a product search that found nothing)
 
 
 @dataclass
