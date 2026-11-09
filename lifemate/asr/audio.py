@@ -99,13 +99,47 @@ def voiced_frames(audio: np.ndarray, split: float = 0.35) -> np.ndarray:
     return db > floor + split * (speech - floor)
 
 
+def noise_floor_db(audio: np.ndarray) -> float:
+    """The file's noise floor: the 10th percentile of its 20 ms frame levels (clean files near -88 dB, noisy ones
+    -40 dB and above)."""
+    db = frame_db(audio)
+    return float(np.percentile(db, 10)) if len(db) else -120.0
+
+
+_DENOISERS: dict = {}
+
+
+def _denoise(audio: np.ndarray, name: str = "dns64", dry: float = 0.0) -> np.ndarray:
+    """Speech enhancement before recognition (round 18 measurement): the Demucs waveform denoiser (Defossez et al.,
+    Interspeech 2020; facebookresearch/denoiser, `pip install --no-deps denoiser==0.1.5`, weights CC BY-NC 4.0),
+    16 kHz in and out. `dry` mixes back that share of the original (enhancement artifacts can hurt recognition)."""
+    import torch
+    model = _DENOISERS.get(name)
+    if model is None:
+        from denoiser import pretrained
+        model = getattr(pretrained, name)().eval().to("cuda" if torch.cuda.is_available() else "cpu")
+        _DENOISERS[name] = model
+    device = next(model.parameters()).device
+    with torch.inference_mode():
+        out = model(torch.from_numpy(np.ascontiguousarray(audio, dtype=np.float32)).to(device)[None, None])
+    out = out[0, 0, :len(audio)].float().cpu().numpy()
+    if len(out) < len(audio):
+        out = np.pad(out, (0, len(audio) - len(out)))
+    return ((1.0 - dry) * out + dry * audio).astype(np.float32)
+
+
 def preprocess(audio: np.ndarray, trim: bool = False, max_pause: float | None = None, keep_pause: float = 0.15,
-               target_dbfs: float | None = None, margin: float = 0.1) -> np.ndarray:
+               target_dbfs: float | None = None, margin: float = 0.1, denoise: str | None = None,
+               denoise_dry: float = 0.0, denoise_above_db: float | None = None) -> np.ndarray:
     """Optional front-end before recognition, each step a variant measured on dev:
     - trim: cut leading and trailing non-speech, keeping `margin` seconds;
     - max_pause: shorten every pause inside the utterance that is longer than this to `keep_pause` seconds (the
       organiser audio has artificial mid-sentence pauses: 28% of train files pause 0.4 s or more);
-    - target_dbfs: scale the speech level (90th percentile frame) to this level, peak-limited to 0.99."""
+    - target_dbfs: scale the speech level (90th percentile frame) to this level, peak-limited to 0.99;
+    - denoise: run that denoiser first (see denoise()), only on files whose noise floor is above `denoise_above_db`
+      when it is set."""
+    if denoise and (denoise_above_db is None or noise_floor_db(audio) > denoise_above_db):
+        audio = _denoise(audio, denoise, denoise_dry)
     voiced = voiced_frames(audio)
     idx = np.where(voiced)[0]
     if len(idx) == 0:
