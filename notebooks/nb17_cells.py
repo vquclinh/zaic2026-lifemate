@@ -286,11 +286,13 @@ print(f'{n_train} training requests; recognition ~{n_train * sum(sec) / len(sec)
 
 # ===================================================================================================================
 # CELL 9 · nb17_train_asr (GPU, the time printed by cell 8): the real 3-best of every training request. A copy goes to
-#   Drive every 200 requests (runs/round17/tts_train_cache_real.jsonl): after a lost runtime run cells 1, 5 (fast:
-#   everything is on Drive), 8 and this one again and it continues. Progress: tail -f /content/runs/round17/run.log
+#   Drive every 200 requests (runs/resume/tts_train_cache_real.jsonl): after a lost runtime (or on another account
+#   with the same Drive folder) run the notebook-12 setup cells, then cells 1, 5 (fast: everything is on Drive), 8 and
+#   this one again and it continues. Progress: tail -f /content/runs/round17/run.log
 # ===================================================================================================================
-MIRROR = f'{DRIVE_RUNS}/round17/tts_train_cache_real.jsonl'
-ensure_drive(); os.makedirs(f'{DRIVE_RUNS}/round17', exist_ok=True)
+# the copy lives outside round17/ (sync('round17') must never write an older copy over it)
+MIRROR = f'{DRIVE_RUNS}/resume/tts_train_cache_real.jsonl'
+ensure_drive(); os.makedirs(f'{DRIVE_RUNS}/resume', exist_ok=True)
 if not os.path.isfile(f'{TR}/wer.md'):
     sh(f'python scripts/tts_transcribe.py --config {CFG} --set-dir {TR} --synth {SYN15} '
        f'--base-cache {TR}/cache_syn.jsonl --out {TR} --mirror {MIRROR}', 'transcribe the training set')
@@ -339,8 +341,12 @@ DATA17 = NEW + [f'{p}:{w * scale:.4f}' for p, w in MIX_IT12]
 print(f'new {n_new} + replay {n_mix * scale:.0f} trajectories (replay {REPLAY_SHARE:.0%}; scale {scale:.3f} of the it12 mixture)')
 if not os.path.isfile(f'{ADAPTERS}/grpo10_it12/adapter_config.json'):
     ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/grpo10_it12', ADAPTERS + '/'], check=True)
-sh('python -m pytest -q -p no:cacheprovider tests/test_init_adapter.py', 'init-adapter check')
+for name in ('sftR', 'soupR70', 'soupR50'):   # finished on another runtime or account: take it from Drive
+    if not os.path.isdir(f'{ADAPTERS}/{name}') and os.path.isfile(f'{DRIVE_RUNS}/adapters/{name}/adapter_config.json'):
+        ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/{name}', ADAPTERS + '/'], check=True)
 if not os.path.isfile(f'{ADAPTERS}/sftR/train_info.json'):
+    sh('python -m pytest -q -p no:cacheprovider tests/test_init_adapter.py', 'init-adapter check')
+    # a stopped run continues from runs/resume/sftR (checkpoint every 100 steps), on this account or another one
     sh(f'python scripts/train_lora.py --model {LLM} --data {" ".join(DATA17)} --epochs 1 --lr 1e-4 '
        f'--init-adapter {ADAPTERS}/grpo10_it12 --out {ADAPTERS}/sftR --resume-dir {DRIVE_RUNS}/resume/sftR', 'train sftR')
     sync('adapters')
@@ -353,6 +359,10 @@ print(open(f'{ADAPTERS}/sftR/train_info.json').read()[:800])
 #   trained on), dev, unseen (real speech, the public estimate 0.43 dev + 0.57 unseen) and the round-4 gate of 8 apps
 #   no adapter was trained on (v4_gate). 12 rules, greedy, no time limit.  -> runs/round17/eval.md  -> SEND eval.md
 # ===================================================================================================================
+for name in ('sftR', 'soupR70', 'soupR50'):
+    if not os.path.isdir(f'{ADAPTERS}/{name}') and os.path.isfile(f'{DRIVE_RUNS}/adapters/{name}/adapter_config.json'):
+        ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/{name}', ADAPTERS + '/'], check=True)
+assert os.path.isfile(f'{ADAPTERS}/sftR/train_info.json'), 'sftR is not trained yet (cell 11)'
 for a in (0.7, 0.5):
     name = f'soupR{int(a * 100)}'
     if not os.path.isfile(f'{ADAPTERS}/{name}/soup_info.json'):
