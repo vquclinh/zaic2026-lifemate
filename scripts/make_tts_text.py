@@ -46,14 +46,20 @@ ROOT = Path(__file__).resolve().parents[1]
 def synth_texts(split_dir: str) -> list[str]:
     """Final requests and user history turns of a scenario split (history turns copied from a train carrier are
     dropped later with the other train texts)."""
+    return [text for text, _ in synth_items(split_dir)]
+
+
+def synth_items(split_dir: str) -> list[tuple[str, dict]]:
+    """synth_texts with where each text comes from: {"split", "id", "turn"} (turn "final" or the history index)."""
     split = Split.load(split_dir)
+    name = Path(split_dir).name
     out = []
     for s in split.samples:
         if s.get("audio_text"):
-            out.append(s["audio_text"])
-        for turn in s.get("history") or []:
+            out.append((s["audio_text"], {"split": name, "id": s["id"], "turn": "final"}))
+        for i, turn in enumerate(s.get("history") or []):
             if turn.get("role") == "user" and turn.get("audio_text"):
-                out.append(turn["audio_text"])
+                out.append((turn["audio_text"], {"split": name, "id": s["id"], "turn": i}))
     return out
 
 
@@ -87,6 +93,9 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=15)
     parser.add_argument("--exclude", nargs="*", default=[], help="earlier tts_text files: their labels are not repeated")
     parser.add_argument("--id-prefix", default="tts", help="row ids <prefix>_<n> (a second file needs another prefix)")
+    parser.add_argument("--origins", default=None,
+                        help="also write <row id> -> {split, id, turn} of every scenario row (round 17: links a TTS "
+                             "recording to its scenario sample; the rows and their order do not change)")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
 
@@ -107,27 +116,27 @@ def main() -> None:
     # 1. candidate requests (texts equal to a train text, or repeated, are dropped)
     cands, dropped, taken = [], Counter(), set()
 
-    def take(label: str, region: str, source: str) -> bool:
+    def take(label: str, region: str, source: str, origin: dict | None = None) -> bool:
         key = normalize(label)
         if not key or key in seen or key in taken:
             dropped[source] += 1
             return False
         taken.add(key)
-        cands.append((label, region, source))
+        cands.append((label, region, source, origin))
         return True
 
     shares = [(1 - args.central_share) / 2, args.central_share, (1 - args.central_share) / 2]
     for d in args.synth:
-        texts = synth_texts(d)
-        rng.shuffle(texts)
+        items = synth_items(d)
+        rng.shuffle(items)   # the same permutation as the plain texts (shuffle only depends on the length)
         kept = 0
-        for text in texts:
+        for text, origin in items:
             if args.synth_max and kept >= args.synth_max:
                 break
             region = region_of(text) or rng.choices(["north", "central", "south"], shares)[0]
             if region == "central":
                 text = central(text, rng)
-            kept += take(text, region, Path(d).name)
+            kept += take(text, region, Path(d).name, origin)
     for _ in range(args.dense):
         label, region = dense_request(rng, args.central_share, args.disfluent)
         take(label, region, "dense")
@@ -135,8 +144,8 @@ def main() -> None:
     # 2. the writing of the train references: numbers in words or digits per unit, openings, closing particles, no "!"
     real, before = Profile.of(references), Profile.of(c[0] for c in cands)
     style = plan(real, before)
-    rows = []
-    for label, region, source in cands:
+    rows, origins = [], []
+    for label, region, source, origin in cands:
         label = restyle(label, region, rng, style)
         key = normalize(label)
         if not key or key in seen:
@@ -145,10 +154,16 @@ def main() -> None:
         seen.add(key)
         rows.append({"label": label, "speak": speakable(label, region, rng), "region": region,
                      "groups": groups(label), "source": source})
+        origins.append(origin)
     after = Profile.of(r["label"] for r in rows)
-    rng.shuffle(rows)  # every shard of notebook 13 gets the same mix
+    order = list(range(len(rows)))
+    rng.shuffle(order)  # every shard of notebook 13 gets the same mix (the same draws as shuffling the rows)
+    rows, origins = [rows[k] for k in order], [origins[k] for k in order]
     for i, r in enumerate(rows):
         rows[i] = {"id": f"{args.id_prefix}_{i:06d}", **r}
+    if args.origins:
+        Path(args.origins).write_text("".join(json.dumps({"tts_id": r["id"], **o}, ensure_ascii=False) + "\n"
+                                              for r, o in zip(rows, origins) if o), encoding="utf-8")
 
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)

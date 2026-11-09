@@ -60,7 +60,14 @@ def main() -> None:
     parser.add_argument("--out", required=True)
     parser.add_argument("--nbest", type=int, default=3)
     parser.add_argument("--seed", type=int, default=13)
+    parser.add_argument("--final-text", default=None,
+                        help="round 17: JSONL rows {id, text}; only these samples are written and their final request "
+                             "is noised from `text` (the words a TTS voice read) instead of the sample's audio_text")
     args = parser.parse_args()
+    final_text = None
+    if args.final_text:
+        final_text = {r["id"]: r["text"] for r in map(json.loads, filter(str.strip, Path(args.final_text).read_text(
+            encoding="utf-8").splitlines()))}
 
     ids = read_ids(args.ids)
     dev = set(read_ids(ROOT / "eval/splits/train_dev.txt"))
@@ -91,6 +98,8 @@ def main() -> None:
         for split_dir in args.split:
             split = Split.load(split_dir)
             for s in split.samples:
+                if final_text is not None and s["id"] not in final_text:
+                    continue
                 # a history written with the request (round 4) is not the carrier's: it gets synthetic noise too
                 authored = (s.get("synth") or {}).get("history") == "authored"
                 carrier = None if authored else cache.get(s.get("carrier_id") or "")
@@ -100,7 +109,8 @@ def main() -> None:
                     real = carrier and carrier["history"].get(str(t.index))
                     history[str(t.index)] = real if real is not None else model.corrupt(t.reference or "", rng)
                     carried += real is not None
-                row = {"id": s["id"], "final_nbest": model.nbest(turns[-1].reference or "", rng, args.nbest),
+                final = final_text[s["id"]] if final_text is not None else (turns[-1].reference or "")
+                row = {"id": s["id"], "final_nbest": model.nbest(final, rng, args.nbest),
                        "history": history, "seconds": 0.0, "noise": "synthetic"}
                 f.write(json.dumps(row, ensure_ascii=False) + "\n")
                 n += 1

@@ -122,6 +122,14 @@ python scripts/lm_tune.py --data $LIFEMATE_DATA_ROOT/train --cache result/asr_ca
     --extra runs/round15/tts_text.jsonl --out runs/round17/lm
 python -m lifemate.runtime.predict --data $LIFEMATE_DATA_ROOT/public_test --config configs/system_a.yaml \
     --set asr.lm.corpus=runs/round17/lm/corpus_all.txt asr.lm.params=runs/round17/lm/params.json
+# Round 17, step 2 (measure first): the round-15 TTS recordings of scenario requests linked back to their samples
+# (make_tts_text.py --origins), a measuring set, synthetic vs real recognition of the same words, then the agent on both
+python scripts/make_tts_text.py ... --out runs/round17/tts/tts_text.jsonl --origins runs/round17/tts/origins.jsonl
+python scripts/tts_eval_set.py --tts-text runs/round17/tts/tts_text.jsonl --origins runs/round17/tts/origins.jsonl \
+    --synth /content/synth15 --splits tts_public_15 tts_invented_15 --shards runs/round15/tts/shard_*.tar --out runs/round17/tts_eval
+python scripts/noisy_cache.py ... --final-text runs/round17/tts_eval/final_text.jsonl --out runs/round17/tts_eval/cache_syn.jsonl
+python scripts/tts_transcribe.py --config configs/system_a.yaml --set-dir runs/round17/tts_eval --synth /content/synth15 \
+    --base-cache runs/round17/tts_eval/cache_syn.jsonl --out runs/round17/tts_eval
 ```
 
 Any config field can be overridden with `--set key.sub=value` (YAML values, e.g. `runtime.sample_seconds=null`).
