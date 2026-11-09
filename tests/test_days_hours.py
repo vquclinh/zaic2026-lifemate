@@ -146,3 +146,13 @@ def test_threshold_hint():
     assert condition_of("Nếu vé của tôi với team tổng quá năm triệu thì huỷ, không thì thôi.") is None   # a sum
     after = condition_of("Trừ đi ba cân, trừ xong mà còn dưới hai cân thì đặt thêm, còn đủ thì thôi.")
     assert after["after_action"] and not after["above"] and after["value"] == 2
+
+
+def test_threshold_hint_leaves_the_right_case_alone():
+    text = ("Vàng SJC bán ra hôm nay trên 124 triệu thì nhắc tôi 9 giờ sáng mai đi bán, không thì chuyển 2 triệu "
+            "cho Lan.")
+    r = Rules(TCAT, SAMPLE, text, ["threshold_hint"])
+    r.record({"name": "gold_price.get_price", "arguments": {"type": "sjc"}}, GOLD)
+    # the price is below: the transfer IS the case that holds -> not blocked (blocking it made the model stop)
+    assert r.before({"name": "banking.transfer", "arguments": {"amount": 2000000}}) is None
+    assert r.before({"name": "reminders.create", "arguments": {}}).kind == "block"

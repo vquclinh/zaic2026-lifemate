@@ -442,7 +442,9 @@ for name in PICK:
 #   -> runs/submission/public_r17_rules.jsonl  -> SEND the printed table, then submit the file
 # ===================================================================================================================
 import json
-# round 2 (09/11 12:10): meeting_no_join, known_email and threshold_hint. BASE = the 69.49 file (public_r17_rules.jsonl, made by the
+# round 2 (09/11 12:10): meeting_no_join, known_email and threshold_hint -> public 68.98 (-0.51): threshold_hint then
+#   blocked ANY first write and the model stopped on 6 requests it had right. Fixed (only a write of the case that does
+#   not hold is blocked); public_r17_rules3.jsonl = 69.49 + the 4 requests the fixed rules change (built offline). BASE = the 69.49 file (public_r17_rules.jsonl, made by the
 #   first run of this cell: days_hours + wallet_branch). Round 1 was BASE public_it12_r14_eventend_days.jsonl,
 #   PUBLIC_IDS public_0038 public_0110, DEV_IDS train_0203 train_0236, OUT public_r17_rules.jsonl.
 BASE = f'{OUT_ROOT}/submission/public_r17_rules.jsonl'

@@ -213,3 +213,27 @@ def decide(condition: dict, result) -> tuple[bool, list[tuple[str, float]]] | No
     if len(sides) != 1:
         return None
     return sides.pop(), vals
+
+
+# the writes each case of a request asks for, from its verbs (a call of a tool both cases name is never blocked)
+_BRANCH_TOOLS = (
+    (r"\bnhắc\b|báo thức", ("reminders.create", "alarm.create")),
+    (r"\b(chuyển|trích|góp|gửi\s+\S+\s+\S*\s*triệu|nạp cho)\b", ("banking.transfer", "ewallet.transfer",
+                                                                   "ewallet.topup")),
+    (r"\bbãi\b|gửi xe|đỗ xe", ("parking.reserve",)),
+    (r"danh sách mua", ("shopping_list.add",)),
+    (r"\bvé\b", ("event_tickets.book", "train_bus_tickets.book", "flights.book")),
+    (r"\blưu\b", ("recipes.save",)),
+    (r"\b(mở|bật)\b.*\b(kênh|vov|vtv|htv|nhạc|bài)\b|\bvov\d|\bvtv\d", ("tv.tune", "music.play", "radio.play")),
+    (r"cổ phiếu|\bcổ\b", ("stocks.place_order",)),
+    (r"tự động|autopay", ("bill_payment.schedule_autopay",)),
+    (r"chế độ|vắng nhà|ở nhà", ("home_security.arm", "home_security.disarm")),
+    (r"\b(đặt thêm|mua thêm|đặt mua|bỏ giỏ|vào giỏ)\b", ("grocery.add_to_cart", "grocery.checkout", "pantry.add")),
+    (r"\bgiao việc\b", ("household_chores.assign",)),
+)
+
+
+def branch_tools(part: str) -> set[str]:
+    """The tools a case of the request names by its verbs."""
+    text = _norm(part)
+    return {t for pattern, tools in _BRANCH_TOOLS if re.search(pattern, text) for t in tools}

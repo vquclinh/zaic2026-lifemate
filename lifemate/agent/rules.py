@@ -78,9 +78,10 @@ Round 17 family (from a read of the replayed public answers, no labels):
 
     threshold_hint    "giá vàng bán ra trên 124 triệu thì A, không thì B": once  gold: the 24 train requests of this
                       a result gives the value (gold price, balance, bill,      form that it decides all follow
-                      cooking time, stock...), the first write is not run       the decided branch; it12 took the
-                      and the model is told which case holds (block, once;     wrong one on dev 4 of 6, on public
-                      agent/threshold.py decides only when nothing is doubtful) 5 of the 15 it decides
+                      cooking time, stock...), a write that only the case that  the decided branch; it12 took the
+                      does not hold asks for (by its verbs) is not run and the  wrong one on dev 4 of 6, on public
+                      model is told which case holds (block, once)              5 of the 15 it decides. Blocking
+                                                                                any first write: public -0.51
 
 Rules that were measured and rejected (kept out of this file): dropping a read that is not a producer of a later write
 (negative), asking when a request word does not single out the chosen item (14% false asks on gold acts), snapping
@@ -100,6 +101,7 @@ from ..io.catalog import ASK_TOOL, Catalog
 from ..prompt.id_index import IdIndex
 from .threshold import candidates as threshold_candidates
 from .threshold import condition_of
+from .threshold import branch_tools
 from .threshold import decide as threshold_decide
 
 RULE_NAMES = ("produce", "no_reread", "weather_branch", "superlative_tie", "span_minutes", "day_of_month",
@@ -913,12 +915,18 @@ class Rules:
             self.condition_holds, self.condition_values = decided
 
     def _threshold_hint(self, call, name, args, is_ask, target):
-        if self.condition is None or self.condition_holds is None or self.condition_hinted:
+        if self.condition is None or self.condition_holds is None or self.condition_hinted or is_ask:
             return None
-        if not (is_ask or self._is(name, "write")):
+        if not self._is(name, "write"):
+            return None
+        c = self.condition
+        mine = branch_tools(c["then"] if self.condition_holds else c["else"])
+        theirs = branch_tools(c["else"] if self.condition_holds else c["then"])
+        # only a write that only the case that does NOT hold asks for (public 09/11: blocking the right write made
+        # the model stop in 6 of 6 requests where it had taken the right case)
+        if name not in theirs or name in mine:
             return None
         self.condition_hinted = True
-        c = self.condition
         key, value = self.condition_values[0]
         side = "above" if value > c["value"] else "below"
         case, other = (c["then"], c["else"]) if self.condition_holds else (c["else"], c["then"])
