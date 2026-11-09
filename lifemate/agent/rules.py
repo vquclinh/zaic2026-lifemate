@@ -92,6 +92,15 @@ Round 18 family (from the error groups of the round-15 dev / unseen runs):
                       which branch applies (block, once)
     weather_branch    also reads "cứ để ..." as the branch with no action       train: "thì cứ để ..." means keep as
                       ("không mưa thì cứ để lịch đó")                            is in 17 / 17; public: 1 answer changes
+    failed_relist     a call the app turned down as not found (ok, not done,    gold train: 1 turned-down call in
+                      "không tìm thấy" / ended / cancelled) is followed by the   1,545 answers; gold replay, dev,
+                      listing read of that app with no required parameters      unseen: 0 changes; public: fires on 6
+                      (stocks: the portfolio, where the held symbols are)       (5 unknown stock symbols, 1 ended
+                                                                                parking session)
+    capacity_check    a write on a listed item asking for more than the listing  gold replay, dev, unseen: 0 changes
+                      shows is left (seats_left, available tickets / spots,     (a bool "available" is left alone: gold
+                      stock; 1 when the call has no count) is not run and the    reserves out-of-stock library books 4
+                      model is told what is left (block, once)                   times); public: fires on 5
 
 Rules that were measured and rejected (kept out of this file): dropping a read that is not a producer of a later write
 (negative), asking when a request word does not single out the chosen item (14% false asks on gold acts), snapping
@@ -117,7 +126,8 @@ from .threshold import decide as threshold_decide
 
 RULE_NAMES = ("produce", "no_reread", "weather_branch", "superlative_tie", "span_minutes", "day_of_month",
               "unique_match", "origin_location", "no_repeat", "empty_relax", "weather_more", "event_end", "days_hours",
-              "wallet_branch", "meeting_no_join", "known_email", "threshold_hint", "weather_pick")
+              "wallet_branch", "meeting_no_join", "known_email", "threshold_hint", "weather_pick",
+              "failed_relist", "capacity_check")
 
 
 # =====================================================================================================================
@@ -411,6 +421,14 @@ def wallet_branches(text: str) -> dict | None:
         return None
     return {"enough": a, "short": b}
 
+
+# failed_relist: what a turned-down call says when the value it names does not exist (or is already finished), and
+# the listing of apps whose documented result does not name the field (stocks: holdings[] carry the symbols)
+_NOT_FOUND = re.compile(r"không tìm thấy|không có .* nào|đã kết thúc|đã (?:huỷ|hủy)|không tồn tại", re.I)
+_RELIST = {"stocks": "stocks.get_portfolio"}
+# capacity_check: what a listing says is left of an item, and the count a write asks for (1 when it has none)
+_CAPACITY_FIELDS = ("seats_left", "available_spots", "available", "stock", "tickets_left")
+_COUNT_ARGS = ("seats", "quantity", "passengers", "tickets", "count")
 
 _FOLLOW_CALLS = {"sms": ("sms.send", "contacts.search"), "reminder": ("reminders.create",)}
 EMAIL_ADDRESS = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
@@ -797,6 +815,8 @@ class Rules:
         self.turn_keys: set[str] = set()  # reads executed in this turn
         self.blocked_repeat: set[str] = set()
         self.relaxed: set[str] = set()  # tools already re-run without filters
+        self.relisted: set[str] = set()  # failed_relist: listings already run
+        self.capacity_blocked: set[str] = set()
         self.fired: list[str] = []
         self.id_lengths: list[int] = id_digit_lengths([t.get("tool_results") for t in history] + self.history_calls)
         self.wallet = wallet_branches(self.text) if "wallet_branch" in self.enabled else None
@@ -862,7 +882,7 @@ class Rules:
         target = args.get("tool_name") if is_ask else name
         for rule in (self._no_repeat, self._no_reread, self._weather_branch, self._weather_pick, self._wallet_branch,
                      self._meeting_no_join,
-                     self._known_email, self._threshold_hint,
+                     self._known_email, self._threshold_hint, self._capacity_check,
                      self._origin_location, self._produce,
                      self._superlative_tie,
                      self._unique_match, self._fix_arguments):
@@ -873,7 +893,65 @@ class Rules:
         return None
 
     def after(self, call: dict, result) -> RuleAction | None:
-        """Asked after every executed call: a read to run right away (empty_relax), or None."""
+        """Asked after every executed call: a read to run right away (empty_relax, failed_relist), or None."""
+        act = self._empty_relax(call, result)
+        if act is None:
+            act = self._failed_relist(call, result)
+        if act is not None:
+            self.fired.append(act.rule)
+        return act
+
+    # capacity_check: a write on a listed item whose listing says there is not enough of it left (seats_left,
+    # available tickets / spots, stock) is not run; the model is told what is left (gold: never
+    # books past what a listing shows; 1 turned-down call in all 1,545 train answers).
+    def _capacity_check(self, call, name, args, is_ask, target):
+        if "capacity_check" not in self.enabled or is_ask or not self._is(name, "write"):
+            return None
+        key = _key(call)
+        if key in self.capacity_blocked:
+            return None
+        listed = self.items.get(name.split(".")[0]) or {}
+        item = next((listed[str(v)] for k, v in args.items() if isinstance(v, str) and str(v) in listed), None)
+        if item is None:
+            return None
+        want = next((args[k] for k in _COUNT_ARGS if isinstance(args.get(k), int) and not isinstance(args.get(k), bool)),
+                    1)
+        for field_name in _CAPACITY_FIELDS:
+            have = item.get(field_name)
+            # a bool "available" is left alone: reserving an item that is out (a library waitlist) is a valid
+            # request (gold train does it 4 times)
+            if isinstance(have, int) and not isinstance(have, bool) and want > have:
+                left = f"only {have} left ({field_name})"
+            else:
+                continue
+            self.capacity_blocked.add(key)
+            label = item.get("name") or item.get("title") or item.get("operator") or item.get("id")
+            return RuleAction("capacity_check", "block", feedback=(
+                f"not executed: {item.get('id')} ({label}) has {left}, so {name} for {want} would be turned down. "
+                "Do what the request says for that case (another item, another option, or nothing)."))
+        return None
+
+    # failed_relist: a call the app turned down because what it names does not exist or no longer applies ("không
+    # tìm thấy mã 'X'", "phiên đỗ đã kết thúc") is followed right away by the app's listing that holds the right
+    # values, when this turn and the history have not read it (gold: 1 turned-down call in all 1,545 train answers).
+    def _failed_relist(self, call, result):
+        name = call.get("name", "")
+        if "failed_relist" not in self.enabled or name == ASK_TOOL or name not in self.catalog.tools:
+            return None
+        if not (isinstance(result, dict) and result.get("ok") is True and result.get("done") is False
+                and _NOT_FOUND.search(str(result.get("message") or ""))):
+            return None
+        app = name.split(".")[0]
+        reads = [r for r in [_RELIST.get(app)] + producers(self.catalog, name) if r and r != name]
+        for read in reads:
+            if read in self.catalog.tools and not self.catalog.required_params(read) and read not in self.relisted \
+                    and read not in self.history_names and _key({"name": read, "arguments": {}}) not in self.turn_keys:
+                self.relisted.add(read)
+                return RuleAction("failed_relist", "insert", call={"name": read, "arguments": {}},
+                                  note={"after": name})
+        return None
+
+    def _empty_relax(self, call, result):
         name = call.get("name", "")
         if "empty_relax" not in self.enabled or not self._is(name, "read") or name in self.relaxed:
             return None
@@ -889,7 +967,6 @@ class Rules:
         if _key(relaxed) in self.turn_keys:
             return None
         self.relaxed.add(name)
-        self.fired.append("empty_relax")
         return RuleAction("empty_relax", "insert", call=relaxed, note={"after": args})
 
     # no_repeat: a read made again with the same arguments in this turn is not executed (gold: never).

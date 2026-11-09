@@ -488,3 +488,52 @@ print(open(f'{R17}/dev_rules/report.md').read()[:600])
 print(sum(1 for _ in open(out)), 'lines in', out)
 sync('round17'); sync('submission')
 from google.colab import files; files.download(out)
+
+
+# ===================================================================================================================
+# CELL 15 · nb17_rules18 (any GPU that runs the agent, ~5-10 min; NOT on the runtime while another cell trains): the
+#   round-18 rules (weather_pick + "cứ để", failed_relist, capacity_check; on by default) on the public requests where
+#   they fire, with it12 and the submission settings; their lines replace those of BASE (the 69.61 file). Also the 2
+#   dev / unseen requests where weather_pick fires (score 0 with it12 r15), as a check.
+#   -> runs/submission/public_r18_rules5.jsonl  -> SEND the printed output, then submit the file
+# ===================================================================================================================
+import json, shutil
+BASE = f'{OUT_ROOT}/submission/public_r17_rules3.jsonl'
+PUBLIC_IDS = ['public_0102',                                                                  # "cứ để" branch
+              'public_0429', 'public_0477', 'public_0502', 'public_0530', 'public_0665', 'public_0674',  # failed_relist
+              'public_0346', 'public_0492', 'public_0509', 'public_0520', 'public_0601']                # capacity_check
+DEV_IDS = ['train_1340', 'train_1646']   # weather_pick
+OUT_NAME = 'public_r18_rules5.jsonl'
+restore('submission'); restore('round17'); os.makedirs(R17, exist_ok=True)
+assert os.path.isfile(BASE), f'{BASE} not found: copy the 69.61 file (public_r17_rules3.jsonl) to runs/submission/'
+assert 'capacity_check' in open(f'{REPO}/lifemate/config.py').read(), 'run cell 1 (pull) first: round-18 rules missing'
+if not os.path.isfile(f'{ADAPTERS}/grpo10_it12/adapter_config.json'):
+    ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/grpo10_it12', ADAPTERS + '/'], check=True)
+IT12 = adapter_flags(f'{ADAPTERS}/grpo10_it12')
+open(f'{R17}/r18_public_ids.txt', 'w').write('\n'.join(PUBLIC_IDS) + '\n')
+open(f'{R17}/r18_dev_ids.txt', 'w').write('\n'.join(DEV_IDS) + '\n')
+part = f'{R17}/public_r18_part.jsonl'
+for d in ('dev_r18', 'public_r18_logs'):
+    shutil.rmtree(f'{R17}/{d}', ignore_errors=True)
+sh(f'python -m lifemate.runtime.predict --data /content/data/public_test --config {CFG} --ids {R17}/r18_public_ids.txt '
+   f'--asr-cache {OUT_ROOT}/submission/public_asr_cache.jsonl --out {part} --set {flags(IT12)} '
+   f'runtime.log_dir={R17}/public_r18_logs', 'public r18 part')
+sh(f'python eval/run_eval.py --data /content/data/train --config {CFG} --ids {R17}/r18_dev_ids.txt '
+   f'--out {R17}/dev_r18 --asr-cache {ASR_CACHE} --set {flags(NO_LIMIT + IT12)}', 'dev r18 check')
+new = {r['id']: r for r in map(json.loads, open(part))}
+base = [json.loads(l) for l in open(BASE)]
+out = f'{OUT_ROOT}/submission/{OUT_NAME}'
+with open(out, 'w') as f:
+    for r in base:
+        f.write(json.dumps(new.get(r['id'], r), ensure_ascii=False) + '\n')
+old = {r['id']: r for r in base}
+for i in PUBLIC_IDS:
+    log = json.load(open(f'{R17}/public_r18_logs/{i}.json'))
+    print(i, 'rules fired:', [s.get('rule', {}).get('rule') for s in log['trace']['steps'] if s.get('rule')],
+          '' if old[i]['state_hash'] != new[i]['state_hash'] else '(same state as before)')
+    print('   before:', [c['name'] for c in old[i]['tool_calls']])
+    print('   after: ', [c['name'] for c in new[i]['tool_calls']])
+print(open(f'{R17}/dev_r18/report.md').read()[:600])
+print(sum(1 for _ in open(out)), 'lines in', out)
+sync('round17'); sync('submission')
+from google.colab import files; files.download(out)
