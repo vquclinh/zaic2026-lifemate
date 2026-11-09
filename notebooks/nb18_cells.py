@@ -3,27 +3,29 @@
 # then the agent only on the requests whose transcript changes (cell 2), as in round 17's gate.
 # Run them in notebook 12 (its setup cells first: Drive, repo clone, data, pip install, cuDNN, config cell 7), then nb17
 # cell 1 (pull), on an H100 or an A100. Progress: grep "=====" on run.log (Terminal).
-# The denoiser is facebookresearch/denoiser (Demucs, Defossez et al., Interspeech 2020); its code and weights are
-# CC BY-NC 4.0, so it is a MEASUREMENT here: before it goes into a submission, the competition rules on external
-# models and licences have to allow it.
+# Competition rule 4.5: only open-source code and models under an OSI licence with no limit on commercial use. The
+# denoiser is SepFormer trained on DNS-4 (SpeechBrain toolkit and checkpoint, both Apache-2.0; Subakan et al., IEEE/ACM
+# TASLP 2023), about 26M parameters (the system stays under 6B). Facebook's Demucs denoiser (CC BY-NC) and DeepFilterNet
+# (no Python 3.12 build of its DeepFilterLib) are not used.
 
 
 # ===================================================================================================================
 # CELL 1 · nb18_denoise_wer (H100 ~25-35 min): dev and unseen transcribed three times with the system's recogniser and
-#   settings (CFG): base (no denoiser, this session), dn (Demucs dns64), dn_dry30 (70% denoised + 30% original).
+#   settings (CFG): base (no denoiser, this session), dn (SepFormer DNS-4), dn_dry30 (70% denoised + 30% original).
 #   eval/denoise_report.py adds the selective versions (denoised only when the file's noise floor is above -60 / -50 /
 #   -40 dB). -> runs/round18/denoise_{dev,unseen}.md  -> SEND both
 #   Note: unseen requests were in the recogniser's fine-tuning data, so dev is the clean measurement.
 # ===================================================================================================================
 import json, shlex
-subprocess.run('pip install -q --no-deps denoiser==0.1.5', shell=True, check=True)
+subprocess.run('pip install -q --no-deps speechbrain==1.1.1 hyperpyyaml ruamel.yaml', shell=True, check=True)
+os.environ['LIFEMATE_MODELS'] = '/content/models'   # where the SepFormer checkpoint is saved (and kept for the image)
 R18 = f'{OUT_ROOT}/round18'
 restore('round18'); os.makedirs(R18, exist_ok=True)
 assert 'denoise_above_db' in open(f'{REPO}/lifemate/asr/audio.py').read(), 'run nb17 cell 1 (pull) first'
 SIZE = {'dev': 232, 'unseen': 142}
 VARIANTS18 = {'base': [],
-              'dn': ['asr.args.preprocess.denoise=dns64'],
-              'dn_dry30': ['asr.args.preprocess.denoise=dns64', 'asr.args.preprocess.denoise_dry=0.3']}
+              'dn': ['asr.args.preprocess.denoise=sepformer_dns4'],
+              'dn_dry30': ['asr.args.preprocess.denoise=sepformer_dns4', 'asr.args.preprocess.denoise_dry=0.3']}
 done = lambda p: os.path.isfile(p) and sum(1 for _ in open(p)) >= SIZE[key]
 for key in ('dev', 'unseen'):
     for name, extra in VARIANTS18.items():

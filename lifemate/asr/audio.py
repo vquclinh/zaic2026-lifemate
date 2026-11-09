@@ -106,26 +106,46 @@ def noise_floor_db(audio: np.ndarray) -> float:
     return float(np.percentile(db, 10)) if len(db) else -120.0
 
 
-_DENOISERS: dict = {}
+# Speech enhancement before recognition (round 18 measurement). Competition rule 4.5: only open-source code and models
+# under an OSI licence with no limit on commercial use. SepFormer trained on DNS-4 (SpeechBrain, Apache-2.0; Subakan et
+# al., IEEE/ACM TASLP 2023), 16 kHz in and out. A name may also be a local folder holding that checkpoint (offline image).
+DENOISER_SOURCES = {"sepformer_dns4": "speechbrain/sepformer-dns4-16k-enhancement"}
+_DENOISERS: dict = {}  # name -> function(waveform) -> waveform
 
 
-def _denoise(audio: np.ndarray, name: str = "dns64", dry: float = 0.0) -> np.ndarray:
-    """Speech enhancement before recognition (round 18 measurement): the Demucs waveform denoiser (Defossez et al.,
-    Interspeech 2020; facebookresearch/denoiser, `pip install --no-deps denoiser==0.1.5`, weights CC BY-NC 4.0),
-    16 kHz in and out. `dry` mixes back that share of the original (enhancement artifacts can hurt recognition)."""
+def _load_denoiser(name: str):
+    import os
+
     import torch
-    model = _DENOISERS.get(name)
-    if model is None:
-        from denoiser import pretrained
-        model = getattr(pretrained, name)().eval().to("cuda" if torch.cuda.is_available() else "cpu")
-        _DENOISERS[name] = model
-    device = next(model.parameters()).device
-    with torch.inference_mode():
-        out = model(torch.from_numpy(np.ascontiguousarray(audio, dtype=np.float32)).to(device)[None, None])
-    out = out[0, 0, :len(audio)].float().cpu().numpy()
+    from speechbrain.inference.separation import SepformerSeparation  # pip install --no-deps speechbrain==1.1.1
+    source = name if os.path.isdir(name) else DENOISER_SOURCES[name]
+    save = source if os.path.isdir(source) else os.path.join(os.environ.get("LIFEMATE_MODELS", "pretrained_models"),
+                                                             name)
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    model = SepformerSeparation.from_hparams(source=source, savedir=save, run_opts={"device": device})
+
+    def run(audio: np.ndarray) -> np.ndarray:
+        with torch.inference_mode():
+            out = model.separate_batch(torch.from_numpy(audio).to(device)[None])
+        return out[0, :, 0].float().cpu().numpy()
+    return run
+
+
+def _denoise(audio: np.ndarray, name: str = "sepformer_dns4", dry: float = 0.0) -> np.ndarray:
+    """The enhanced waveform at the input's speech level; `dry` mixes back that share of the original (enhancement
+    artifacts can hurt recognition)."""
+    fn = _DENOISERS.get(name)
+    if fn is None:
+        fn = _DENOISERS[name] = _load_denoiser(name)
+    audio = np.ascontiguousarray(audio, dtype=np.float32)
+    out = np.asarray(fn(audio), dtype=np.float32)[:len(audio)]
     if len(out) < len(audio):
         out = np.pad(out, (0, len(audio) - len(out)))
-    return ((1.0 - dry) * out + dry * audio).astype(np.float32)
+    gain = np.sqrt((audio ** 2).mean() + 1e-12) / np.sqrt((out ** 2).mean() + 1e-12)  # the separator's scale is free
+    out = out * gain
+    mixed = (1.0 - dry) * out + dry * audio
+    peak = float(np.abs(mixed).max()) or 1.0
+    return (mixed * min(1.0, 0.99 / peak)).astype(np.float32)
 
 
 def preprocess(audio: np.ndarray, trim: bool = False, max_pause: float | None = None, keep_pause: float = 0.15,
