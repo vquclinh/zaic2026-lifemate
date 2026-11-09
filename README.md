@@ -115,6 +115,13 @@ python scripts/apply_thoughts.py --dir runs/round16/thoughts --out runs/round16/
     --control runs/round16/sft_control.jsonl --drop runs/round16/thoughts/audit_drop.txt
 # step 2c: counterfactual ask twins (a second item with the same name in the list read before the last write)
 python scripts/make_ask_pairs.py --data runs/round16/sft_thought.jsonl --n 1500 --out runs/round16/ask_twins.jsonl
+# Round 17 (notebooks/nb17_cells.py): an in-domain n-gram LM re-orders the final request's N-best (lifemate/asr/ngram.py);
+# tuned on train_fit_seen only, then switched on with asr.lm (corpus_eval.txt for dev / unseen, corpus_all.txt for the
+# test; the Docker image needs both files of runs/round17/lm copied next to the models)
+python scripts/lm_tune.py --data $LIFEMATE_DATA_ROOT/train --cache result/asr_cache/train.jsonl \
+    --extra runs/round15/tts_text.jsonl --out runs/round17/lm
+python -m lifemate.runtime.predict --data $LIFEMATE_DATA_ROOT/public_test --config configs/system_a.yaml \
+    --set asr.lm.corpus=runs/round17/lm/corpus_all.txt asr.lm.params=runs/round17/lm/params.json
 ```
 
 Any config field can be overridden with `--set key.sub=value` (YAML values, e.g. `runtime.sample_seconds=null`).

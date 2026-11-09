@@ -31,6 +31,7 @@ from ..agent.rules import Rules
 from ..agent.select import AdaptiveConfig
 from ..asr import GoldASR, Transcripts, build_asr, transcribe_sample
 from ..asr.biasing import bias_text
+from ..asr.ngram import context_text, load_rescorer
 from ..config import SystemConfig
 from ..guard import Guard, GuardConfig
 from ..guard.grounding import Grounding
@@ -75,7 +76,28 @@ def run_asr(config: SystemConfig, split: Split, samples: list[dict], cache_path:
         _free_gpu()
     if cache_path:
         write_jsonl(cache_path, [{"id": k, **v.to_dict()} for k, v in cached.items()])
-    return cached
+    return rescore_cache(config, samples, cached)
+
+
+def rescore_cache(config: SystemConfig, samples: list[dict], cached: dict[str, Transcripts]) -> dict[str, Transcripts]:
+    """Round 17: the final request's N-best re-ordered by the n-gram rescorer (asr.lm), with the sample's context
+    (history as recognised, replies, tool results, profile). New Transcripts objects: the cache keeps the recogniser's
+    order."""
+    rescorer = load_rescorer(config.asr.lm)
+    if rescorer is None:
+        return cached
+    by_id = {s["id"]: s for s in samples}
+    out, changed = {}, 0
+    for key, t in cached.items():
+        sample = by_id.get(key)
+        if sample is None or len(t.final_nbest) < 2:
+            out[key] = t
+            continue
+        nbest = rescorer.rescore(t.final_nbest, context_text(sample, t.history))
+        changed += nbest[0] != t.final_nbest[0]
+        out[key] = Transcripts(final_nbest=nbest, history=t.history, seconds=t.seconds)
+    log.info("n-gram rescoring: the 1-best of %d of %d requests changed", changed, len(by_id))
+    return out
 
 
 def _free_gpu() -> None:

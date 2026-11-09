@@ -18,6 +18,10 @@ class ASRSection:
     bias_terms: int = 0
     history_bias: bool = False
     bias_extended: bool = False  # also names in the assistant's replies and the profile places (asr/biasing.py)
+    # Round 17: n-gram rescoring of the final request's N-best (asr/ngram.py), off when empty. {corpus: raw sentences
+    # (scripts/lm_tune.py corpus_eval.txt for dev / unseen, corpus_all.txt for the test), params: its params.json}.
+    # Applied after the transcript cache is read or written: the cache always keeps the recogniser's own order.
+    lm: dict = field(default_factory=dict)
 
 
 @dataclass
