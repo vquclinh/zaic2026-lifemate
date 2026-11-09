@@ -76,6 +76,12 @@ Round 17 family (from a read of the replayed public answers, no labels):
                       ("a còng", "@") is not executed: look it up first        dictated (8); it12 made one up on
                       (block, once per address)                                dev 2 times, public 1
 
+    threshold_hint    "giá vàng bán ra trên 124 triệu thì A, không thì B": once  gold: the 24 train requests of this
+                      a result gives the value (gold price, balance, bill,      form that it decides all follow
+                      cooking time, stock...), the first write is not run       the decided branch; it12 took the
+                      and the model is told which case holds (block, once;     wrong one on dev 4 of 6, on public
+                      agent/threshold.py decides only when nothing is doubtful) 5 of the 15 it decides
+
 Rules that were measured and rejected (kept out of this file): dropping a read that is not a producer of a later write
 (negative), asking when a request word does not single out the chosen item (14% false asks on gold acts), snapping
 dates to a spoken weekday (as many losses as gains), a default `end` = start + 1 h for every calendar event (the label
@@ -92,10 +98,13 @@ from datetime import date, datetime, timedelta
 from ..guard.grounding import words
 from ..io.catalog import ASK_TOOL, Catalog
 from ..prompt.id_index import IdIndex
+from .threshold import candidates as threshold_candidates
+from .threshold import condition_of
+from .threshold import decide as threshold_decide
 
 RULE_NAMES = ("produce", "no_reread", "weather_branch", "superlative_tie", "span_minutes", "day_of_month",
               "unique_match", "origin_location", "no_repeat", "empty_relax", "weather_more", "event_end", "days_hours",
-              "wallet_branch", "meeting_no_join", "known_email")
+              "wallet_branch", "meeting_no_join", "known_email", "threshold_hint")
 
 
 # =====================================================================================================================
@@ -737,6 +746,16 @@ class Rules:
         self.join_blocked = False
         self.seen_emails = {a.lower() for a in EMAIL_ADDRESS.findall(json.dumps(history, ensure_ascii=False))}
         self.email_blocked: set[str] = set()
+        # threshold_hint: the request's numeric condition, decided by the first result that holds a value of its kind
+        self.condition = condition_of(self.text) if "threshold_hint" in self.enabled else None
+        self.condition_holds: bool | None = None
+        self.condition_values: list = []
+        self.condition_settled = False
+        self.condition_hinted = False
+        if self.condition is not None and not self.condition["after_action"]:
+            for turn in history:
+                for res in turn.get("tool_results") or []:
+                    self._settle(res)
         self.paid_from: str | None = None  # source of this turn's executed bill payment
 
     # -- state -----------------------------------------------------------------------------------
@@ -760,6 +779,8 @@ class Rules:
         self._add_items(name, result)
         if name.startswith("weather.") and self.weather is None:
             self.weather = rained(result)
+        if self.condition is not None and (not self.condition["after_action"] or self._is(name, "write")):
+            self._settle(result)
         if name == "video_meeting.create" and isinstance(result, dict) and result.get("ok") \
                 and result.get("done") is not False:
             self.created_meeting = True
@@ -779,7 +800,7 @@ class Rules:
         is_ask = name == ASK_TOOL
         target = args.get("tool_name") if is_ask else name
         for rule in (self._no_repeat, self._no_reread, self._weather_branch, self._wallet_branch, self._meeting_no_join,
-                     self._known_email,
+                     self._known_email, self._threshold_hint,
                      self._origin_location, self._produce,
                      self._superlative_tie,
                      self._unique_match, self._fix_arguments):
@@ -878,6 +899,34 @@ class Rules:
         return RuleAction("wallet_branch", "block", feedback=(
             f"not executed: the bill was paid {paid}, so only that branch of the request applies: {todo}. "
             f"{name} belongs to the other branch."))
+
+    # threshold_hint: the first result holding a value of the condition's kind decides it (agent/threshold.py);
+    # the first write (or ask) after that is not run and the model is told which case of the request applies.
+    def _settle(self, result) -> None:
+        if self.condition_settled or not isinstance(result, (dict, list)):
+            return
+        if not threshold_candidates(self.condition, result):
+            return
+        self.condition_settled = True
+        decided = threshold_decide(self.condition, result)
+        if decided is not None:
+            self.condition_holds, self.condition_values = decided
+
+    def _threshold_hint(self, call, name, args, is_ask, target):
+        if self.condition is None or self.condition_holds is None or self.condition_hinted:
+            return None
+        if not (is_ask or self._is(name, "write")):
+            return None
+        self.condition_hinted = True
+        c = self.condition
+        key, value = self.condition_values[0]
+        side = "above" if value > c["value"] else "below"
+        case, other = (c["then"], c["else"]) if self.condition_holds else (c["else"], c["then"])
+        return RuleAction("threshold_hint", "block", feedback=(
+            f"not executed yet, check the condition first: {key} = {value:,.0f} is {side} {c['value']:,.0f}, so "
+            f"\"{c['said']}\" is {'TRUE' if self.condition_holds else 'FALSE'}. For the conditional part of the "
+            f"request do only the case that applies: \"{case}\" (not \"{other}\"; if the case that applies asks "
+            f"for nothing, do nothing for it). Then decide your next action again."))
 
     # meeting_no_join: the turn that created a meeting does not join one (gold 14 / 14).
     def _meeting_no_join(self, call, name, args, is_ask, target):

@@ -106,3 +106,43 @@ def test_known_email():
     assert r.before(draft) is None                     # read from a result (case does not matter)
     for said in ("gửi team chấm qa a còng example chấm test", "gửi vô PDFs an còng example trên test"):
         assert Rules(MCAT, SAMPLE, said, ["known_email"]).before(draft) is None   # dictated
+
+
+# threshold_hint -----------------------------------------------------------------------------------------------------
+from lifemate.agent.threshold import condition_of, spoken_amount  # noqa: E402
+
+TCAT = Catalog({"apps": [
+    {"id": "gold_price", "name_vi": "Giá vàng", "tools": [
+        {"name": "gold_price.get_price", "kind": "read", "description": "", "returns": "",
+         "parameters": {"type": "object", "properties": {"type": {"type": "string"}}}}]},
+    {"id": "reminders", "name_vi": "Nhắc", "tools": [
+        {"name": "reminders.create", "kind": "write", "description": "", "returns": "",
+         "parameters": {"type": "object", "properties": {"content": {"type": "string"}}}}]},
+    {"id": "banking", "name_vi": "Ngân hàng", "tools": [
+        {"name": "banking.transfer", "kind": "write", "description": "", "returns": "",
+         "parameters": {"type": "object", "properties": {"amount": {"type": "integer"}}}}]}]})
+GOLD = {"ok": True, "prices": [{"type": "sjc", "buy": 121600000, "sell": 123600000},
+                               {"type": "ring", "buy": 113000000, "sell": 115000000}]}
+
+
+def test_spoken_amounts():
+    assert spoken_amount("trăm hai ba triệu") == (123e6, "money")
+    assert spoken_amount("hai mốt nghìn rưỡi") == (21500, "money")
+    assert spoken_amount("một tiếng") == (60, "minutes") and spoken_amount("triệu") == (1e6, "money")
+    assert spoken_amount("hai bài rưỡi") is None
+
+
+def test_threshold_hint():
+    text = ("Vàng SJC bán ra hôm nay trên 124 triệu thì nhắc tôi 9 giờ sáng mai đi bán, không thì chuyển 2 triệu "
+            "cho Lan.")
+    c = condition_of(text)
+    assert c["above"] and c["value"] == 124e6 and c["then"].startswith("nhắc") and c["else"].startswith("chuyển")
+    r = Rules(TCAT, SAMPLE, text, ["threshold_hint"])
+    assert r.before({"name": "reminders.create", "arguments": {}}) is None      # nothing read yet
+    r.record({"name": "gold_price.get_price", "arguments": {"type": "sjc"}}, GOLD)
+    act = r.before({"name": "reminders.create", "arguments": {}})
+    assert act.kind == "block" and "FALSE" in act.feedback and "chuyển 2 triệu" in act.feedback
+    assert r.before({"name": "banking.transfer", "arguments": {"amount": 2000000}}) is None   # once
+    assert condition_of("Nếu vé của tôi với team tổng quá năm triệu thì huỷ, không thì thôi.") is None   # a sum
+    after = condition_of("Trừ đi ba cân, trừ xong mà còn dưới hai cân thì đặt thêm, còn đủ thì thôi.")
+    assert after["after_action"] and not after["above"] and after["value"] == 2

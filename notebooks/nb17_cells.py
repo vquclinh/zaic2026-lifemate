@@ -442,12 +442,16 @@ for name in PICK:
 #   -> runs/submission/public_r17_rules.jsonl  -> SEND the printed table, then submit the file
 # ===================================================================================================================
 import json
-# round 2 (09/11 11:40): meeting_no_join and known_email. BASE = the 69.49 file (public_r17_rules.jsonl, made by the
+# round 2 (09/11 12:10): meeting_no_join, known_email and threshold_hint. BASE = the 69.49 file (public_r17_rules.jsonl, made by the
 #   first run of this cell: days_hours + wallet_branch). Round 1 was BASE public_it12_r14_eventend_days.jsonl,
 #   PUBLIC_IDS public_0038 public_0110, DEV_IDS train_0203 train_0236, OUT public_r17_rules.jsonl.
 BASE = f'{OUT_ROOT}/submission/public_r17_rules.jsonl'
-PUBLIC_IDS = ['public_0301']                     # known_email (no public request joins a meeting it creates)
-DEV_IDS = ['train_0516', 'train_0539', 'train_0801', 'train_0472', 'train_0203', 'train_0236']   # all score 0 with it12 r14
+PUBLIC_IDS = ['public_0301',                    # known_email
+              # threshold_hint (the rule fires on these 14; the answer was the wrong case on 0068 0419 0470 0546 0575)
+              'public_0044', 'public_0068', 'public_0109', 'public_0111', 'public_0125', 'public_0161', 'public_0395',
+              'public_0419', 'public_0470', 'public_0497', 'public_0546', 'public_0571', 'public_0575', 'public_0627']
+DEV_IDS = ['train_0516', 'train_0539', 'train_0801', 'train_0472', 'train_0203', 'train_0236',   # score 0 with it12 r14
+           'train_0272', 'train_1184']           # threshold_hint: 0272 took the wrong case, 1184 the right one
 OUT_NAME = 'public_r17_rules2.jsonl'
 restore('submission'); restore('round17'); os.makedirs(R17, exist_ok=True)
 assert os.path.isfile(BASE), f'{BASE} not found on Drive (runs/submission/)'
@@ -469,10 +473,15 @@ out = f'{OUT_ROOT}/submission/{OUT_NAME}'
 with open(out, 'w') as f:
     for r in base:
         f.write(json.dumps(new.get(r['id'], r), ensure_ascii=False) + '\n')
+old = {r['id']: r for r in base}
 for i in PUBLIC_IDS:
     log = json.load(open(f'{R17}/public_rules_logs/{i}.json'))
-    print(i, 'rules fired:', [s.get('rule', {}).get('rule') for s in log['trace']['steps'] if s.get('rule')])
-    print('   calls:', [c['name'] for c in new[i]['tool_calls']])
+    print(i, 'rules fired:', [s.get('rule', {}).get('rule') for s in log['trace']['steps'] if s.get('rule')],
+          '' if old[i]['state_hash'] != new[i]['state_hash'] else '(same state as before)')
+    print('   before:', [(c['name'], c.get('arguments')) for c in old[i]['tool_calls'] if '.get' not in c['name']
+                         and 'list' not in c['name'] and 'search' not in c['name']])
+    print('   after: ', [(c['name'], c.get('arguments')) for c in new[i]['tool_calls'] if '.get' not in c['name']
+                         and 'list' not in c['name'] and 'search' not in c['name']])
 print(open(f'{R17}/dev_rules/report.md').read()[:600])
 print(sum(1 for _ in open(out)), 'lines in', out)
 sync('round17'); sync('submission')
