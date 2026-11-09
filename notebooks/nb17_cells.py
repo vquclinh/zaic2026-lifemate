@@ -242,3 +242,182 @@ open(f'{R17}/tts_gate.md', 'w').write('\n'.join(gate) + '\n')
 sync('round17')
 print('\n'.join(gate))
 from google.colab import files; files.download(f'{R17}/tts_gate.md')
+
+
+# ###################################################################################################################
+# STEP 2.3 (cell 7 passed on 09/11: same WER 9.4%, synthetic noise costs it12 0.5 points, real recognition 18.1;
+#   93 requests worse with the real N-best, 5 better): the agent learns the real errors. Every recorded FINAL request
+#   of the six round-15 scenario splits (public-test apps, invented apps, round-3 hard templates), except the 400 of
+#   the measuring set (they stay the test of this step), gets the real 3-best of the submission's recogniser; the gold
+#   calls are replayed on it (scripts/build_sft.py); training continues from grpo10_it12 (the sft3 recipe: lr 1e-4,
+#   one pass, a third of replay of the data it12 was made from), then soups with it12 (round 7: soup70 +0.6 / +2.2).
+# ###################################################################################################################
+
+
+# ===================================================================================================================
+# CELL 8 · nb17_train_set (CPU, ~15-30 min): the training requests, their clips (local disk only, /content/tts_train_clips:
+#   a lost runtime extracts them again) and the carrier history of each (scripts/noisy_cache.py --final-text).
+#   Prints how many requests and the expected recognition time  -> SEND the printed lines
+# ===================================================================================================================
+import json, glob
+TR = f'{R17}/tts_train'
+CLIPS = '/content/tts_train_clips'
+ALL15 = list(SPLITS15)   # all six; [n for n in SPLITS15 if 'hard' not in n] keeps only the public / invented apps (~2/3)
+SHARDS = sorted(glob.glob(f'{DRIVE_RUNS}/round15/tts/shard_*.tar'))
+first_clip = None
+if os.path.isfile(f'{TR}/final_text.jsonl'):
+    first_clip = json.loads(open(f'{TR}/final_text.jsonl').readline())['clip']
+if first_clip is None or not os.path.isfile(first_clip):
+    sh(f'python scripts/tts_eval_set.py --tts-text {TT}/tts_text.jsonl --origins {TT}/origins.jsonl --synth {SYN15} '
+       f'--splits {" ".join(ALL15)} --shards {" ".join(SHARDS)} --n 0 '
+       f'--exclude {TE}/tts_public_15_ids.txt {TE}/tts_invented_15_ids.txt --out {TR} --clips-dir {CLIPS}',
+       'tts training set')
+if not os.path.isfile(f'{TR}/cache_syn.jsonl'):
+    sh(f'python scripts/noisy_cache.py --cache {ASR_CACHE} --base /content/data/train --ids eval/splits/train_fit_seen.txt '
+       f'--split {" ".join(f"{SYN15}/{n}" for n in ALL15)} --final-text {TR}/final_text.jsonl '
+       f'--out {TR}/cache_syn.jsonl', 'carrier histories of the training set')
+sync('round17')
+print(open(f'{TR}/report.md').read().split('regions')[0])
+n_train = sum(1 for _ in open(f'{TR}/final_text.jsonl'))
+sec = [json.loads(l)['seconds'] for l in open(f'{TE}/cache_real.jsonl')]
+print(f'{n_train} training requests; recognition ~{n_train * sum(sec) / len(sec) / 3600:.1f} h on this GPU '
+      f'({sum(sec) / len(sec):.2f} s per request in cell 6)')
+
+
+# ===================================================================================================================
+# CELL 9 · nb17_train_asr (GPU, the time printed by cell 8): the real 3-best of every training request. A copy goes to
+#   Drive every 200 requests (runs/round17/tts_train_cache_real.jsonl): after a lost runtime run cells 1, 5 (fast:
+#   everything is on Drive), 8 and this one again and it continues. Progress: tail -f /content/runs/round17/run.log
+# ===================================================================================================================
+MIRROR = f'{DRIVE_RUNS}/round17/tts_train_cache_real.jsonl'
+ensure_drive(); os.makedirs(f'{DRIVE_RUNS}/round17', exist_ok=True)
+if not os.path.isfile(f'{TR}/wer.md'):
+    sh(f'python scripts/tts_transcribe.py --config {CFG} --set-dir {TR} --synth {SYN15} '
+       f'--base-cache {TR}/cache_syn.jsonl --out {TR} --mirror {MIRROR}', 'transcribe the training set')
+sync('round17')
+print(open(f'{TR}/wer.md').read()[:1200])
+
+
+# ===================================================================================================================
+# CELL 10 · nb17_train_sft (CPU, ~30-60 min): the gold calls replayed on the real 3-best of each training request
+#   (one trajectory per request; a replay that does not reach the gold state is dropped)  -> runs/round17/sft/real_<split>.jsonl
+# ===================================================================================================================
+SFT17 = f'{R17}/sft'
+os.makedirs(SFT17, exist_ok=True)
+for name in ALL15:
+    out = f'{SFT17}/real_{name}.jsonl'
+    if not os.path.isfile(out):
+        sh(f'python scripts/build_sft.py --data {SYN15}/{name} --config {CFG} --ids {TR}/{name}_ids.txt '
+           f'--cache {TR}/cache_real.jsonl --tokenizer {LLM} --out {out} --set {flags()}', f'sft rows {name}')
+        sync('round17')
+    print(name, sum(1 for _ in open(out)), 'trajectories')
+
+
+# ===================================================================================================================
+# CELL 11 · nb17_train (H100, ~3-5 h): sftR = grpo10_it12 trained one more pass on the new trajectories + a replay of
+#   the mixture it12 comes from (sft2 data + the round-3 hard data, same relative weights), the replay being a third of
+#   the whole (as sft3). lr 1e-4. Checkpoints on Drive every 100 steps: run the cell again after a lost runtime.
+# ===================================================================================================================
+REPLAY_SHARE = 1 / 3
+S2, S3 = f'{OUT_ROOT}/sft', f'{OUT_ROOT}/round3/sft'
+restore('sft')
+ensure_drive(); os.makedirs(f'{OUT_ROOT}/round3', exist_ok=True)
+subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/round3/sft', f'{OUT_ROOT}/round3/'], check=True)
+MIX_IT12 = ([(f'{S2}/gold_asr_seen.jsonl', 2), (f'{S2}/gold_ref_seen.jsonl', 1)]
+            + [(f'{S2}/synth_w{w:02d}.jsonl', 0.25) for w in range(16)]
+            + [(f'{S2}/{n}.jsonl', 0.2) for n in ('scen_public2', 'scen_invented2')]
+            + [(f'{S2}/{p}_w{w:02d}.jsonl', 0.04) for p in ('scenpub2', 'sceninv2') for w in range(1, 5)]
+            + [(f'{S3}/hard_train.jsonl', 0.5)] + [(f'{S3}/hardw_w{w:02d}.jsonl', 0.2) for w in (1, 2)])
+missing = [p for p, _ in MIX_IT12 if not os.path.isfile(p)]
+assert not missing, f'not found: {missing}'
+rows_of = lambda p: sum(1 for _ in open(p))
+NEW = [f'{SFT17}/real_{n}.jsonl' for n in ALL15]
+n_new = sum(rows_of(p) for p in NEW)
+n_mix = sum(rows_of(p) * w for p, w in MIX_IT12)
+scale = REPLAY_SHARE / (1 - REPLAY_SHARE) * n_new / n_mix
+DATA17 = NEW + [f'{p}:{w * scale:.4f}' for p, w in MIX_IT12]
+print(f'new {n_new} + replay {n_mix * scale:.0f} trajectories (replay {REPLAY_SHARE:.0%}; scale {scale:.3f} of the it12 mixture)')
+if not os.path.isfile(f'{ADAPTERS}/grpo10_it12/adapter_config.json'):
+    ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/grpo10_it12', ADAPTERS + '/'], check=True)
+sh('python -m pytest -q -p no:cacheprovider tests/test_init_adapter.py', 'init-adapter check')
+if not os.path.isfile(f'{ADAPTERS}/sftR/train_info.json'):
+    sh(f'python scripts/train_lora.py --model {LLM} --data {" ".join(DATA17)} --epochs 1 --lr 1e-4 '
+       f'--init-adapter {ADAPTERS}/grpo10_it12 --out {ADAPTERS}/sftR --resume-dir {DRIVE_RUNS}/resume/sftR', 'train sftR')
+    sync('adapters')
+print(open(f'{ADAPTERS}/sftR/train_info.json').read()[:800])
+
+
+# ===================================================================================================================
+# CELL 12 · nb17_eval (H100, ~1.5 h): it12, sftR and two soups (soupR70 = 0.7 it12 + 0.3 sftR, soupR50 = half each,
+#   exact: scripts/soup_adapters.py) on: the measuring set with the real recogniser (meas_public, meas_invented: never
+#   trained on), dev, unseen (real speech, the public estimate 0.43 dev + 0.57 unseen) and the round-4 gate of 8 apps
+#   no adapter was trained on (v4_gate). 12 rules, greedy, no time limit.  -> runs/round17/eval.md  -> SEND eval.md
+# ===================================================================================================================
+for a in (0.7, 0.5):
+    name = f'soupR{int(a * 100)}'
+    if not os.path.isfile(f'{ADAPTERS}/{name}/soup_info.json'):
+        sh(f'python scripts/soup_adapters.py --adapters {ADAPTERS}/grpo10_it12 {ADAPTERS}/sftR --weights {a} {1 - a:.1f} '
+           f'--out {ADAPTERS}/{name}', f'soup {name}')
+        sync('adapters')
+ensure_drive(); os.makedirs(f'{OUT_ROOT}/round4', exist_ok=True)
+for f in ('v4_gate_set.tgz', 'v4_gate_noisy_cache.jsonl'):
+    subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/round4/{f}', f'{OUT_ROOT}/round4/'], check=True)
+if not os.path.isdir(f'{SYN}/v4_gate'):
+    os.makedirs(SYN, exist_ok=True)
+    subprocess.run(['tar', 'xzf', f'{OUT_ROOT}/round4/v4_gate_set.tgz', '-C', SYN], check=True)
+EVAL17 = {'meas_public': (f'{SYN15}/tts_public_15', f'--ids {TE}/tts_public_15_ids.txt', f'{TE}/cache_real.jsonl'),
+          'meas_invented': (f'{SYN15}/tts_invented_15', f'--ids {TE}/tts_invented_15_ids.txt', f'{TE}/cache_real.jsonl'),
+          'dev': ('/content/data/train', f'--ids {SETS["dev"]}', ASR_CACHE),
+          'unseen': ('/content/data/train', f'--ids {SETS["unseen"]}', ASR_CACHE),
+          'v4_gate': (f'{SYN}/v4_gate', '', f'{OUT_ROOT}/round4/v4_gate_noisy_cache.jsonl')}
+MODELS17 = {k: adapter_flags(f'{ADAPTERS}/{f}') for k, f in
+            (('it12', 'grpo10_it12'), ('sftR', 'sftR'), ('soupR70', 'soupR70'), ('soupR50', 'soupR50'))}
+KNOWN = {('meas_public', 'it12'): f'{R17}/tts_public_15_real', ('meas_invented', 'it12'): f'{R17}/tts_invented_15_real'}
+score = {}
+for key, (data, ids, cache) in EVAL17.items():
+    runs = []
+    for name, extra in MODELS17.items():
+        out = KNOWN.get((key, name), f'{R17}/{key}_{name}')
+        if not os.path.isfile(f'{out}/report.md'):
+            sh(f'python eval/run_eval.py --data {data} --config {CFG} {ids} --out {out} --asr-cache {cache} '
+               f'--set {flags(NO_LIMIT + extra)}', f'eval {key} {name}')
+            sync('round17')
+        runs.append(out)
+        rows = [json.loads(l) for l in open(f'{out}/scores.jsonl')]
+        score[(key, name)] = 100 * sum(r['score'] for r in rows) / len(rows)
+    subprocess.run(f'python eval/compare_runs.py {" ".join(runs)} --base {runs[0]} --out {R17}/cmp17_{key}.md > /dev/null',
+                   shell=True, check=True, cwd=REPO)
+lines = ['# Round 17, step 2.3: it12 vs sftR and its soups', '',
+         '| model | meas_public | meas_invented | dev | unseen | v4_gate | public estimate | vs it12 |',
+         '|---|---|---|---|---|---|---|---|']
+est = {m: 0.43 * score[('dev', m)] + 0.57 * score[('unseen', m)] for m in MODELS17}
+for m in MODELS17:
+    lines.append(f'| {m} | ' + ' | '.join(f"{score[(k, m)]:.2f}" for k in EVAL17) +
+                 f" | {est[m]:.2f} | {est[m] - est['it12']:+.2f} |")
+for key in EVAL17:
+    lines += ['', f'## {key} (first row is it12)', open(f'{R17}/cmp17_{key}.md').read()]
+open(f'{R17}/eval.md', 'w').write('\n'.join(lines) + '\n')
+sync('round17')
+print('\n'.join(lines[:9]))
+from google.colab import files; files.download(f'{R17}/eval.md')
+
+
+# ===================================================================================================================
+# CELL 13 · nb17_public (H100, ~20-40 min per model; after the go on cell 12): the public-test file of PICK with the
+#   submission settings (time limits on, 12 rules, the public transcript cache) -> runs/submission/public_r17_<name>.jsonl
+# ===================================================================================================================
+PICK = []   # e.g. ['soupR70'] after reading eval.md
+assert PICK, 'set PICK from the cell 12 table'
+restore('submission')
+SUB = f'{OUT_ROOT}/submission'
+assert os.path.isfile(f'{SUB}/public_asr_cache.jsonl'), 'submission/public_asr_cache.jsonl not found on Drive'
+for name in PICK:
+    ensure_drive(); subprocess.run(['rsync', '-a', f'{ADAPTERS}/{name}', f'{DRIVE_RUNS}/adapters/'], check=True)
+    target = f'{SUB}/public_r17_{name}.jsonl'
+    if not os.path.isfile(target):
+        sh(f'python -m lifemate.runtime.predict --data /content/data/public_test --config {CFG} '
+           f'--asr-cache {SUB}/public_asr_cache.jsonl --out {target} --set {flags(adapter_flags(f"{ADAPTERS}/{name}"))}',
+           f'public {name}')
+    print(sum(1 for _ in open(target)), 'lines in', target)
+    sync('submission')
+    from google.colab import files; files.download(target)

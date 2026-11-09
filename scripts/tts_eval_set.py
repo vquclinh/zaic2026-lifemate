@@ -10,7 +10,7 @@ links a TTS row to {split, sample id, turn}. Only rows of a FINAL request are us
 real transcripts, as in scripts/noisy_cache.py). Per split, --n random samples (seed 17) whose recording exists in the
 shards (a failed reading was left out by scripts/tts_synth.py) are kept.
 
-Writes in --out: clips/<tts id>.wav, <split>_ids.txt, final_text.jsonl ({"id", "split", "tts_id", "text" = the words
+Writes in --out: clips/<tts id>.wav (or in --clips-dir), <split>_ids.txt, final_text.jsonl ({"id", "split", "tts_id", "text" = the words
 the voice read, "audio_text" = the scenario text, "clip"}), report.md.
 """
 from __future__ import annotations
@@ -30,13 +30,19 @@ def main() -> None:
     parser.add_argument("--synth", required=True, help="folder of the regenerated scenario splits")
     parser.add_argument("--splits", nargs="+", required=True)
     parser.add_argument("--shards", nargs="+", required=True, help="round-15 TTS shards (tar files)")
-    parser.add_argument("--n", type=int, default=200)
+    parser.add_argument("--n", type=int, default=200, help="requests per split (0: every recorded final request)")
+    parser.add_argument("--exclude", nargs="*", default=[], help="id files whose samples are left out (the measuring "
+                        "set, when the training set is built)")
     parser.add_argument("--seed", type=int, default=17)
     parser.add_argument("--out", required=True)
+    parser.add_argument("--clips-dir", default=None, help="where the clips go (default <out>/clips; a large set is "
+                        "kept off the folder that is synced to Drive)")
     args = parser.parse_args()
 
     out = Path(args.out)
-    (out / "clips").mkdir(parents=True, exist_ok=True)
+    out.mkdir(parents=True, exist_ok=True)
+    clips = Path(args.clips_dir) if args.clips_dir else out / "clips"
+    clips.mkdir(parents=True, exist_ok=True)
     labels = {r["id"]: r for r in map(json.loads, Path(args.tts_text).read_text(encoding="utf-8").splitlines())}
     origins = [json.loads(x) for x in Path(args.origins).read_text(encoding="utf-8").splitlines() if x.strip()]
     texts = {}
@@ -45,11 +51,12 @@ def main() -> None:
             s = json.loads(line)
             texts[s["id"]] = s.get("audio_text") or ""
     rng = random.Random(args.seed)
+    excluded = {x.strip() for f in args.exclude for x in Path(f).read_text(encoding="utf-8").splitlines() if x.strip()}
     wanted = {}   # tts id -> origin, a reserve of 30% for failed readings
     for name in args.splits:
-        rows = [o for o in origins if o["split"] == name and o["turn"] == "final"]
+        rows = [o for o in origins if o["split"] == name and o["turn"] == "final" and o["id"] not in excluded]
         rng.shuffle(rows)
-        for o in rows[: int(args.n * 1.3) + 10]:
+        for o in (rows[: int(args.n * 1.3) + 10] if args.n else rows):
             wanted[o["tts_id"]] = o
     found = set()
     for shard in args.shards:
@@ -58,18 +65,19 @@ def main() -> None:
                 stem = Path(m.name).stem
                 if m.isfile() and m.name.endswith(".wav") and stem in wanted and stem not in found:
                     data = t.extractfile(m).read()
-                    (out / "clips" / f"{stem}.wav").write_bytes(data)
+                    (clips / f"{stem}.wav").write_bytes(data)
                     found.add(stem)
     lines, report = [], Counter()
     for name in args.splits:
-        kept = [o for o in wanted.values() if o["split"] == name and o["tts_id"] in found][: args.n]
+        kept = [o for o in wanted.values() if o["split"] == name and o["tts_id"] in found]
+        kept = kept[: args.n] if args.n else kept
         report[f"{name}: candidates"] = sum(o["split"] == name for o in wanted.values())
         report[f"{name}: with a recording, kept"] = len(kept)
         (out / f"{name}_ids.txt").write_text("".join(o["id"] + "\n" for o in kept), encoding="utf-8")
         for o in kept:
             lines.append({"id": o["id"], "split": name, "tts_id": o["tts_id"], "text": labels[o["tts_id"]]["label"],
                           "audio_text": texts[o["id"]], "region": labels[o["tts_id"]]["region"],
-                          "clip": str((out / "clips" / f"{o['tts_id']}.wav").resolve())})
+                          "clip": str((clips / f"{o['tts_id']}.wav").resolve())})
     (out / "final_text.jsonl").write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in lines),
                                           encoding="utf-8")
     body = ["# TTS measuring set (round 17, step 2.0)", "", "| count | n |", "|---|---|"]

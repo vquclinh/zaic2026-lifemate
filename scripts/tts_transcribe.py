@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -45,6 +46,8 @@ def main() -> None:
     parser.add_argument("--base-cache", required=True, help="scripts/noisy_cache.py --final-text output")
     parser.add_argument("--out", required=True)
     parser.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE")
+    parser.add_argument("--mirror", default=None, help="a copy of cache_real.jsonl kept up to date every 200 requests "
+                        "(on Drive: a lost runtime continues from it)")
     args = parser.parse_args()
 
     config = load_config(args.config, args.set)
@@ -58,9 +61,19 @@ def main() -> None:
             s = json.loads(line)
             samples[s["id"]] = s
     real_path = out / "cache_real.jsonl"
+    if args.mirror and Path(args.mirror).is_file() and (not real_path.is_file() or
+                                                        Path(args.mirror).stat().st_size > real_path.stat().st_size):
+        shutil.copy(args.mirror, real_path)
     done = {}
     if real_path.is_file():   # a stopped run continues
-        done = {r["id"]: r for r in map(json.loads, real_path.read_text(encoding="utf-8").splitlines())}
+        for line in real_path.read_text(encoding="utf-8").splitlines():
+            try:
+                r = json.loads(line)
+            except json.JSONDecodeError:   # a line cut by a lost runtime
+                continue
+            done[r["id"]] = r
+        real_path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in done.values()),
+                             encoding="utf-8")
     asr = build_asr(config.asr.kind, **config.asr.args)
     t0 = time.monotonic()
     with real_path.open("a", encoding="utf-8") as f:
@@ -77,6 +90,10 @@ def main() -> None:
             done[r["id"]] = row
             if (i + 1) % 50 == 0:
                 print(f"{i + 1}/{len(rows)} ({time.monotonic() - t0:.0f} s)", flush=True)
+            if args.mirror and len(done) % 200 == 0:
+                shutil.copy(real_path, args.mirror)
+    if args.mirror:
+        shutil.copy(real_path, args.mirror)
     with (out / "cache_text.jsonl").open("w", encoding="utf-8") as f:
         for r in rows:
             f.write(json.dumps({"id": r["id"], "final_nbest": [r["text"]], "history": base[r["id"]]["history"],
