@@ -56,6 +56,18 @@ Round 16 family:
                       "rand" batch (evt_4410) or before any ID is seen (run)     batch), "rand" 1/10; replay: fires
                                                                                  4 times on unseen, all right
 
+Round 17 family (from a read of the replayed public answers, no labels):
+
+    days_hours        a write with an integer `hours` (parking.reserve) whose    public answers: "gửi năm ngày" sent as
+                      value is the N of a single "N ngày" / "N tuần" of the      hours = 5 in 4 requests, as 72 for
+                      request gets N x 24 / N x 168 (run)                        "ba ngày" in 2 (the model knows it)
+
+    wallet_branch     "nếu ví đủ thì trả bằng ví và nhắn X, còn thiếu thì trả    gold: 5/5 train requests of this
+                      ngân hàng và nhắc tôi ...": once the bill is paid, the     form follow the paid branch (ewallet:
+                      follow-up of the OTHER branch is not executed and the      search + SMS; bank: the reminder);
+                      model is told which branch the payment took (block)        it12 mixed them on dev 2/2 and on
+                                                                                 public 2 of 4
+
 Rules that were measured and rejected (kept out of this file): dropping a read that is not a producer of a later write
 (negative), asking when a request word does not single out the chosen item (14% false asks on gold acts), snapping
 dates to a spoken weekday (as many losses as gains), a default `end` = start + 1 h for every calendar event (the label
@@ -74,7 +86,8 @@ from ..io.catalog import ASK_TOOL, Catalog
 from ..prompt.id_index import IdIndex
 
 RULE_NAMES = ("produce", "no_reread", "weather_branch", "superlative_tie", "span_minutes", "day_of_month",
-              "unique_match", "origin_location", "no_repeat", "empty_relax", "weather_more", "event_end")
+              "unique_match", "origin_location", "no_repeat", "empty_relax", "weather_more", "event_end", "days_hours",
+              "wallet_branch")
 
 
 # =====================================================================================================================
@@ -312,6 +325,64 @@ _COND = re.compile(rf"((?:{_DRY})|(?:{_RAIN}))\s+(?:\S+\s+){{0,2}}?thì\s+"
                    r"([^,.;!?]*(?:[,]\s*(?:rồi|với|và|xong)\b[^,.;!?]*)*)", re.I)
 _ELSE = re.compile(r"(?:còn\s+|,\s*|\.\s*)(?:không|hông|hổng|ko)\s+thì\s+([^,.;!?]*)", re.I)
 _NOT_ONLY_RAIN = re.compile(r"độ|lạnh|nóng|\bhay\b|hoặc|gió|bão", re.I)
+
+
+_DAYS = re.compile(rf"(?<!\w)(?P<n>{NUM})\s+(?P<unit>ngày|tuần)(?!\s+(?:nữa|tới|sau|trước|kia|mai))(?!\w)", re.I)
+
+
+def days_hours(text: str, hours: int) -> int | None:
+    """The hours of a stay said in days or weeks, when the model copied the number of days as hours.
+
+    >>> days_hours("giữ chỗ ở bãi sân bay từ chín giờ sáng mai, chị gửi xe năm ngày.", 5)
+    120
+    >>> days_hours("gửi hai ngày nhé", 48), days_hours("gửi ba tiếng", 3), days_hours("đi hai ngày, về sau ba ngày", 2)
+    (None, None, None)
+    >>> days_hours("gửi một tuần", 1), days_hours("hai ngày nữa gửi xe", 2)
+    (168, None)
+    """
+    found = []
+    for m in _DAYS.finditer(text or ""):
+        n = words_to_int(m.group("n").lower())
+        if n:
+            found.append((n, 24 if m.group("unit").lower() == "ngày" else 168))
+    if len(found) != 1:
+        return None
+    n, per = found[0]
+    return n * per if hours == n and n * per != hours else None
+
+
+_OTHER = re.compile(r"(?:^|[,.;]|\s)còn\s+(?:ví\s+|tiền\s+)?(?:thiếu|không\s+đủ|không)\s+thì\b", re.I)
+
+
+def _follow_kind(part: str) -> str | None:
+    sms = bool(re.search(r"\b(nhắn|sms|tin nhắn)\b", part, re.I))
+    remind = bool(re.search(r"\bnhắc\b", part, re.I))
+    return "sms" if sms and not remind else "reminder" if remind and not sms else None
+
+
+def wallet_branches(text: str) -> dict | None:
+    """The follow-up of each branch of "(nếu) ví đủ thì ... , còn thiếu thì ...": {"enough": "sms" | "reminder",
+    "short": ...}, or None when the request is not of that form.
+
+    >>> wallet_branches("Nếu ví đủ thì trả tiền nước bằng ví và nhắn SMS cho Bố là đã đóng, còn thiếu thì trả bằng "
+    ...                 "ngân hàng và nhắc tôi tám giờ tối nay nạp ví.")
+    {'enough': 'sms', 'short': 'reminder'}
+    >>> wallet_branches("Tiền nước trả bằng ví, ví không đủ thì lấy ngân hàng, xong nhắn SMS cho Tuấn.") is None
+    True
+    """
+    m = _OTHER.search(text or "")
+    if not m:
+        return None
+    first, second = text[:m.start()], text[m.end():]
+    if not re.search(r"\bđủ\s+thì\b", first, re.I):
+        return None
+    a, b = _follow_kind(first), _follow_kind(second)
+    if a is None or b is None or a == b:
+        return None
+    return {"enough": a, "short": b}
+
+
+_FOLLOW_CALLS = {"sms": ("sms.send", "contacts.search"), "reminder": ("reminders.create",)}
 
 
 def empty_weather_branch(text: str, loose: bool = False) -> str | None:
@@ -642,6 +713,8 @@ class Rules:
         self.relaxed: set[str] = set()  # tools already re-run without filters
         self.fired: list[str] = []
         self.id_lengths: list[int] = id_digit_lengths([t.get("tool_results") for t in history] + self.history_calls)
+        self.wallet = wallet_branches(self.text) if "wallet_branch" in self.enabled else None
+        self.paid_from: str | None = None  # source of this turn's executed bill payment
 
     # -- state -----------------------------------------------------------------------------------
     def _add_items(self, name: str, result) -> None:
@@ -664,6 +737,8 @@ class Rules:
         self._add_items(name, result)
         if name.startswith("weather.") and self.weather is None:
             self.weather = rained(result)
+        if name == "bill_payment.pay" and isinstance(result, dict) and result.get("ok") and result.get("done") is not False:
+            self.paid_from = (call.get("arguments") or {}).get("source")
 
     def _listed(self, collection: str) -> list[dict]:
         return list((self.items.get(collection.split(".")[0]) or {}).values())
@@ -676,7 +751,8 @@ class Rules:
         name, args = call.get("name", ""), call.get("arguments") or {}
         is_ask = name == ASK_TOOL
         target = args.get("tool_name") if is_ask else name
-        for rule in (self._no_repeat, self._no_reread, self._weather_branch, self._origin_location, self._produce,
+        for rule in (self._no_repeat, self._no_reread, self._weather_branch, self._wallet_branch,
+                     self._origin_location, self._produce,
                      self._superlative_tie,
                      self._unique_match, self._fix_arguments):
             act = rule(call, name, args, is_ask, target)
@@ -760,6 +836,21 @@ class Rules:
             f"not executed: the weather result says {said}, and for that case the request asks for nothing to be "
             "done. Do only what does not depend on the weather; otherwise stop."))
 
+    # wallet_branch: after the bill is paid, the follow-up of the branch that was not taken is not executed.
+    def _wallet_branch(self, call, name, args, is_ask, target):
+        if self.wallet is None or self.paid_from not in ("ewallet", "bank") or is_ask:
+            return None
+        taken = "enough" if self.paid_from == "ewallet" else "short"
+        mine, other = self.wallet[taken], self.wallet["short" if taken == "enough" else "enough"]
+        if name not in _FOLLOW_CALLS[other] or name in _FOLLOW_CALLS[mine]:
+            return None
+        todo = "send the SMS that it is paid (look the contact up first if needed)" if mine == "sms" \
+            else "create the reminder the request asks for in that case"
+        paid = "from the e-wallet (it had enough)" if self.paid_from == "ewallet" else "by bank (the wallet was short)"
+        return RuleAction("wallet_branch", "block", feedback=(
+            f"not executed: the bill was paid {paid}, so only that branch of the request applies: {todo}. "
+            f"{name} belongs to the other branch."))
+
     # produce: before a write (or an ask for it) whose IDs or fields are not known yet, run the read that returns
     # them, then let the model decide again.
     def _produce(self, call, name, args, is_ask, target):
@@ -835,6 +926,11 @@ class Rules:
                         continue
                     new[k] = fixed.isoformat() + v[10:]
                     changed[k] = [v, new[k]]
+        if "days_hours" in self.enabled and isinstance(args.get("hours"), int) and self._integer_param(name, "hours"):
+            h = days_hours(self.text, args["hours"])
+            if h is not None:
+                new["hours"] = h
+                changed["hours"] = [args["hours"], h]
         if "event_end" in self.enabled and self._event_end_tool(name) and new.get("start") and not new.get("end") \
                 and id_style(self.id_lengths) == "seq2":
             try:
@@ -847,8 +943,13 @@ class Rules:
         if not changed:
             return None
         families = (["span_minutes"] if "minutes" in changed else []) + \
-            (["day_of_month"] if set(changed) - {"minutes", "end"} else []) + (["event_end"] if "end" in changed else [])
+            (["day_of_month"] if set(changed) - {"minutes", "end", "hours"} else []) + \
+            (["event_end"] if "end" in changed else []) + (["days_hours"] if "hours" in changed else [])
         return RuleAction("+".join(families), "run", call={"name": name, "arguments": new}, note={"changed": changed})
+
+    def _integer_param(self, name: str, param: str) -> bool:
+        spec = ((self.catalog.tools.get(name) or {}).get("parameters") or {}).get("properties") or {}
+        return (spec.get(param) or {}).get("type") == "integer"
 
     def _event_end_tool(self, name: str) -> bool:
         """A write that creates a timed event: optional `end` next to `start` (calendar.create_event in train)."""

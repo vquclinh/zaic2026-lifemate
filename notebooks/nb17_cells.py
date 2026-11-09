@@ -431,3 +431,44 @@ for name in PICK:
     print(sum(1 for _ in open(target)), 'lines in', target)
     sync('submission')
     from google.colab import files; files.download(target)
+
+
+# ===================================================================================================================
+# CELL 14 · nb17_rules_patch (any GPU that runs the agent, ~5-10 min; NOT on the runtime while cell 11 trains): the
+#   round-17 rules that need the model to decide again (wallet_branch: after the bill is paid, the follow-up of the
+#   other branch is blocked and the model told which branch the payment took) on the requests where they fire,
+#   with it12 and the submission settings; their lines replace those of BASE (the 69.17 file, days_hours included).
+#   Also the 2 dev requests where it fires (score 0 with it12 r14), as a check.
+#   -> runs/submission/public_r17_rules.jsonl  -> SEND the printed table, then submit the file
+# ===================================================================================================================
+import json
+BASE = f'{OUT_ROOT}/submission/public_it12_r14_eventend_days.jsonl'   # copy the 69.17 file here (Drive: runs/submission/)
+PUBLIC_IDS = ['public_0038', 'public_0110']
+DEV_IDS = ['train_0203', 'train_0236']
+restore('submission'); restore('round17'); os.makedirs(R17, exist_ok=True)
+assert os.path.isfile(BASE), f'{BASE} not found: put public_it12_r14_eventend_days.jsonl in Drive runs/submission/'
+if not os.path.isfile(f'{ADAPTERS}/grpo10_it12/adapter_config.json'):
+    ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/grpo10_it12', ADAPTERS + '/'], check=True)
+IT12 = adapter_flags(f'{ADAPTERS}/grpo10_it12')
+open(f'{R17}/rules_public_ids.txt', 'w').write('\n'.join(PUBLIC_IDS) + '\n')
+open(f'{R17}/rules_dev_ids.txt', 'w').write('\n'.join(DEV_IDS) + '\n')
+part = f'{R17}/public_rules_part.jsonl'
+sh(f'python -m lifemate.runtime.predict --data /content/data/public_test --config {CFG} --ids {R17}/rules_public_ids.txt '
+   f'--asr-cache {OUT_ROOT}/submission/public_asr_cache.jsonl --out {part} --set {flags(IT12)} '
+   f'runtime.log_dir={R17}/public_rules_logs', 'public rules part')
+sh(f'python eval/run_eval.py --data /content/data/train --config {CFG} --ids {R17}/rules_dev_ids.txt '
+   f'--out {R17}/dev_rules --asr-cache {ASR_CACHE} --set {flags(NO_LIMIT + IT12)}', 'dev rules check')
+new = {r['id']: r for r in map(json.loads, open(part))}
+base = [json.loads(l) for l in open(BASE)]
+out = f'{OUT_ROOT}/submission/public_r17_rules.jsonl'
+with open(out, 'w') as f:
+    for r in base:
+        f.write(json.dumps(new.get(r['id'], r), ensure_ascii=False) + '\n')
+for i in PUBLIC_IDS:
+    log = json.load(open(f'{R17}/public_rules_logs/{i}.json'))
+    print(i, 'rules fired:', [s.get('rule', {}).get('rule') for s in log['trace']['steps'] if s.get('rule')])
+    print('   calls:', [c['name'] for c in new[i]['tool_calls']])
+print(open(f'{R17}/dev_rules/report.md').read()[:600])
+print(sum(1 for _ in open(out)), 'lines in', out)
+sync('round17'); sync('submission')
+from google.colab import files; files.download(out)

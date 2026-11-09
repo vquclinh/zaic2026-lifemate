@@ -67,10 +67,12 @@ class GuardSection:
 
 
 DEFAULT_RULES = ("produce", "no_reread", "weather_branch", "superlative_tie", "span_minutes", "day_of_month",
-                 "unique_match", "origin_location", "no_repeat", "empty_relax", "weather_more", "event_end")
+                 "unique_match", "origin_location", "no_repeat", "empty_relax", "weather_more", "event_end",
+                 "days_hours", "wallet_branch")
 # = all of agent/rules.py RULE_NAMES (tests/test_round13.py checks it): the seven of round 12 (public 67.70), the
 # four of round 14 (public 68.85; dev/unseen losses were run-to-run drift with no rule in the trace) and event_end of
-# round 16 (end = start + 1 h on calendar events of the "seq2" data batch)
+# round 16 (end = start + 1 h on calendar events of the "seq2" data batch) and days_hours of round 17 (a stay said in
+# days, sent as hours = the number of days) and wallet_branch (the follow-up of the bill branch that was paid)
 
 
 @dataclass
