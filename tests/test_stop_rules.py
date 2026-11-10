@@ -161,7 +161,13 @@ def test_pm_hour_moves_a_morning_hour_when_every_clock_is_afternoon():
     call = {"name": "notes.remind", "arguments": {"time": "2026-10-02T03:40:00+07:00", "content": "đi chợ"}}
     act = Rules(cat, SAMPLE, "Nhắc tôi lúc bốn giờ chiều mai đi chợ, trước hai mươi phút.", ["pm_hour"]).before(call)
     assert act.rule == "pm_hour" and act.call["arguments"]["time"] == "2026-10-02T15:40:00+07:00"
-    for text in ("Tối nay tám giờ nhắc tôi đi chợ.",               # a clock time without "chiều" / "tối"
+    for text in ("Phòng tối om, ba giờ nhắc tôi đi chợ.",          # "tối om" is dark, not evening
                  "Bốn giờ chiều đi chợ, sáng mai nhắc tôi nha."):    # a morning word
         assert Rules(cat, SAMPLE, text, ["pm_hour"]).before(call) is None
+    # the evening said in an earlier turn ("tối mai ... tám giờ") counts, unless the data shows that morning time
+    r = Rules(cat, SAMPLE, "Nhắc tôi trước giờ đó một tiếng nha.", ["pm_hour"], {0: "Tối mai tám giờ có khách nha."})
+    assert r.before(call).call["arguments"]["time"] == "2026-10-02T15:40:00+07:00"
+    r = Rules(cat, SAMPLE, "Nhắc tôi trước giờ đó một tiếng nha.", ["pm_hour"], {0: "Tối mai tám giờ có khách nha."})
+    r.record({"name": "notes.remind", "arguments": {}}, {"ok": True, "items": [{"time": "2026-10-02T04:40:00+07:00"}]})
+    assert r.before(call) is None
     assert Rules(cat, SAMPLE, "Bốn giờ chiều mai đi chợ.", []).before(call) is None   # switched off

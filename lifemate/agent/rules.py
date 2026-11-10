@@ -125,7 +125,10 @@ check: 0 fires on gold, dev and unseen replays):
                       no checkout after them: told once (block)
     pm_hour           a written hour from 1 to 11 when every clock time of the  gold: 67 / 67 such train requests
                       request is said with "chiều" / "tối" and no morning or    with a time agree (0 changes); dev,
-                      night word is said: the afternoon / evening hour (run)    unseen: 0 changes; public: fires on 1
+                      night word is said: the afternoon / evening hour (run).   unseen: 0 changes; public: fires on 1.
+                      Also when the conversation (history transcripts + the     With the history: gold 80 / 80 agree
+                      request) says "tối" / "chiều", no morning word, and all   ("tối om" = dark is left out);
+                      its clock times are 1-11 without another period word      public: fires on 1 more
 
 Measured and dropped in round 18: reading the wallet balance before the first write of a "ví đủ" request (gold does it
 in 36 of 37, but the model already does too: 0 fires on dev, unseen and public, 2 gold answers changed).
@@ -258,6 +261,23 @@ def pm_only(text: str) -> bool:
         return False
     clocks = [c for i in [0] + [m.end() for m in re.finditer(r"\s+", t)] for c in [parse_clock(t[i:])] if c]
     return bool(clocks) and all(per in _PM for _, _, per in clocks)
+
+
+def pm_context(texts: list[str]) -> bool:
+    """The conversation so far says "tối" / "chiều" (not "tối om", dark), no morning or night word, and every clock
+    time in it is from 1 to 11 with "chiều" / "tối" or no period word ("tối mai ... tám giờ mới ăn").
+
+    >>> pm_context(["Tối mai nhà có khách, tám giờ mới ăn.", "Nhắc nấu trước một tiếng."])
+    True
+    >>> pm_context(["Đèn tối om à.", "lúc sáu giờ rưỡi"]), pm_context(["tối nay", "sáu giờ sáng mai"])
+    (False, False)
+    """
+    t = " . ".join(texts).lower()
+    t = re.sub(r"\btối\s+(?:om|thui|mù|đen)\b", " ", t)
+    if _AM_WORD.search(t) or not re.search(r"\b(?:tối|chiều)\b", t):
+        return False
+    clocks = [c for i in [0] + [m.end() for m in re.finditer(r"\s+", t)] for c in [parse_clock(t[i:])] if c]
+    return bool(clocks) and all(per in _PM | {""} and 1 <= h <= 11 for h, _, per in clocks)
 
 
 RETRACT = r"(?:,?\s*(?:à|ờ|ấy|á)\s*,?\s*(?:không|nhầm|lộn|quên)\s*,?\s*)"  # "chín giờ, à nhầm, chín rưỡi"
@@ -882,7 +902,8 @@ class Rules:
     """The rule families of one sample. `before(call)` is asked about every call the model proposes; `record(call,
     result)` is told about every executed call."""
 
-    def __init__(self, catalog: Catalog, sample: dict, transcript: str, enabled):
+    def __init__(self, catalog: Catalog, sample: dict, transcript: str, enabled,
+                 history_texts: dict[int, str] | None = None):
         enabled = parse_rule_names(enabled)
         unknown = set(enabled) - set(RULE_NAMES)
         if unknown:
@@ -893,6 +914,7 @@ class Rules:
         ctx = sample.get("context") or {}
         self.now = datetime.fromisoformat(ctx["current_time"]) if ctx.get("current_time") else None
         history = sample.get("history") or []
+        self.history = history
         self.history_calls = [c for t in history for c in (t.get("tool_calls") or [])]
         self.history_keys = {_key(c) for c in self.history_calls}
         self.history_names = {c.get("name") for c in self.history_calls}
@@ -905,6 +927,9 @@ class Rules:
         self.weather: bool | None = None  # rain, from this turn's first weather read
         self.blocked_reread: set[str] = set()
         self.city = location_city(ctx.get("location"))
+        # pm_hour: what the user said in the history (the recogniser's transcripts when given, else the sample text)
+        self.user_history = list(history_texts.values()) if history_texts is not None else \
+            [str(t.get("text") or t.get("audio_text") or "") for t in history if t.get("role") == "user"]
         self.history_text = " ".join([str(t.get("text") or t.get("audio_text") or "") for t in history] +
                                      [json.dumps(c.get("arguments") or {}, ensure_ascii=False)
                                       for c in self.history_calls])
@@ -1505,10 +1530,13 @@ class Rules:
                     new[k] = fixed.isoformat() + v[10:]
                     changed[k] = [v, new[k]]
         pm_keys = []
-        if "pm_hour" in self.enabled and pm_only(self.text):
+        strict = "pm_hour" in self.enabled and pm_only(self.text)
+        if "pm_hour" in self.enabled and (strict or pm_context(self.user_history + [self.text])):
+            seen = self.turn_seen + json.dumps([t.get("tool_results") for t in self.history], ensure_ascii=False)
             for k, v in list(new.items()):
                 if isinstance(v, str) and _DATE_VALUE.match(v) and re.match(r"\d{4}-\d\d-\d\dT\d\d:", v) \
-                        and 1 <= int(v[11:13]) <= 11:
+                        and 1 <= int(v[11:13]) <= 11 and (strict or not re.search(
+                            re.escape(v[:11]) + r"(?:0[1-9]|1[01]):", seen)):  # not a morning time the data shows
                     new[k] = f"{v[:11]}{int(v[11:13]) + 12:02d}{v[13:]}"
                     changed[k] = [args.get(k), new[k]]
                     pm_keys.append(k)

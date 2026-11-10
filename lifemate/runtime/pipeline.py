@@ -237,7 +237,7 @@ class Agent:
             adaptive = AdaptiveConfig(a.adaptive_first, a.adaptive_step, a.candidates, a.adaptive_confidence) \
                 if a.adaptive else None
             verify = getattr(llm, "verify", None) if v.enabled else None
-            rules = Rules(self.catalog, sample, heard[0], a.rules) if a.rules else None
+            rules = Rules(self.catalog, sample, heard[0], a.rules, transcripts.history) if a.rules else None
             item_check = None
             if a.item_check and not oracle:  # round 13: needs the listings that Rules keeps track of
                 rules = rules or Rules(self.catalog, sample, heard[0], [])
