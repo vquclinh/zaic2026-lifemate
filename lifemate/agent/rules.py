@@ -112,6 +112,21 @@ Round 18 family (from the error groups of the round-15 dev / unseen runs):
                       current price is moved by N (run); when both directions    fires on 1 (an alert at the current
                       are said, the other one is added right after (insert)      price, the other direction missing)
 
+Round 19 family (stop_retry and order_checkout are asked when the model answers stop; public-only apps, so no gold
+check: 0 fires on gold, dev and unseen replays):
+
+    stop_retry        the model stops after a call the app turned down as not   public: fires on 3 (unknown stock
+                      found and never made again: when one listed item is       symbols; the portfolio held the
+                      named in the request (its name without "CTCP", "TMCP"...) asked one, or the last reply about
+                      or in the last reply of the app, the call runs again     stocks named the held one)
+                      with its value (insert)
+    order_checkout    "đặt mua / đặt hàng / chốt đơn / thanh toán" and the       public: fires on 1 (two items in the
+                      model stops with items added to a cart in this turn and   cart, no checkout)
+                      no checkout after them: told once (block)
+    pm_hour           a written hour from 1 to 11 when every clock time of the  gold: 67 / 67 such train requests
+                      request is said with "chiều" / "tối" and no morning or    with a time agree (0 changes); dev,
+                      night word is said: the afternoon / evening hour (run)    unseen: 0 changes; public: fires on 1
+
 Measured and dropped in round 18: reading the wallet balance before the first write of a "ví đủ" request (gold does it
 in 36 of 37, but the model already does too: 0 fires on dev, unseen and public, 2 gold answers changed).
 
@@ -140,7 +155,8 @@ from .threshold import decide as threshold_decide
 RULE_NAMES = ("produce", "no_reread", "weather_branch", "superlative_tie", "span_minutes", "day_of_month",
               "unique_match", "origin_location", "no_repeat", "empty_relax", "weather_more", "event_end", "days_hours",
               "wallet_branch", "meeting_no_join", "known_email", "threshold_hint", "weather_pick",
-              "failed_relist", "capacity_check", "already_done", "checkout_empty", "alert_offset")
+              "failed_relist", "capacity_check", "already_done", "checkout_empty", "alert_offset",
+              "stop_retry", "order_checkout", "pm_hour")
 
 
 # =====================================================================================================================
@@ -224,6 +240,24 @@ def parse_clock(text: str) -> tuple[int, int, str] | None:
     if not (m.group("half") or m.group("half2") or m.group("less") or m.group("m")) and not has_marker:
         return None
     return h, minute, (m.group("per") or "").lower()
+
+
+_AM_WORD = re.compile(r"\b(?:sáng|trưa|đêm|khuya|rạng|sớm mai|mai sớm)\b")
+_PM = {"chiều", "tối"}
+
+
+def pm_only(text: str) -> bool:
+    """Every clock time of the request is said with "chiều" / "tối" and no morning or night word is said: a written
+    hour from 1 to 11 is then the afternoon or evening one.
+
+    >>> pm_only("lúc bốn giờ bốn lăm chiều nhắc tôi"), pm_only("tối nay tám giờ"), pm_only("bảy giờ tối, sáng mai")
+    (True, False, False)
+    """
+    t = text.lower()
+    if _AM_WORD.search(t):
+        return False
+    clocks = [c for i in [0] + [m.end() for m in re.finditer(r"\s+", t)] for c in [parse_clock(t[i:])] if c]
+    return bool(clocks) and all(per in _PM for _, _, per in clocks)
 
 
 RETRACT = r"(?:,?\s*(?:à|ờ|ấy|á)\s*,?\s*(?:không|nhầm|lộn|quên)\s*,?\s*)"  # "chín giờ, à nhầm, chín rưỡi"
@@ -449,6 +483,12 @@ _DONE_STATUS = {"cancelled", "canceled", "ended", "completed", "done", "finished
 _RELATIVE_MOVE = re.compile(r"\b(?:lên|tăng|xuống|giảm|rớt)\s+(?!dưới|trên|quá|qua|về|bằng|mức|tới|đến|lại)(?:thêm\s+)?(?:\S+\s+){0,3}?(?:nghìn|ngàn|trăm|triệu|chục)\b")
 _UP_WORD = re.compile(r"\b(?:lên|tăng|vượt)\b")
 _DOWN_WORD = re.compile(r"\b(?:xuống|giảm|rớt)\b")
+# order_checkout: the request asks for the order itself, not only for the cart
+_ORDER_WORD = re.compile(r"\b(?:đặt mua|đặt hàng|chốt đơn|đặt giao|thanh toán)\b")
+# stop_retry: a value the app does not know (an ended or cancelled item is not retried)
+_UNKNOWN = re.compile(r"không tìm thấy|không tồn tại", re.I)
+# stop_retry: words of a company or place name that do not single it out
+_NAME_FILLER = {"ctcp", "tmcp", "công", "ty", "cổ", "phần", "tập", "đoàn", "ngân", "hàng", "bãi", "đỗ", "xe"}
 
 
 def _whole(x: float):
@@ -574,6 +614,37 @@ STOP = set(words("cái con chiếc cuốn bài phòng của và với cho em anh
                  "trưa đêm nữa được xong làm vô vào ra lên xuống lại thôi"))
 GENERIC = set(words("xe đạp thường điện thể thao trạm phòng đèn quạt máy cửa nhóm họp cuộc gói bài tin lịch nhắc "
                     "việc ghi chú hóa đơn tiền voucher vé chuyến khách hàng"))
+
+
+def _done_ok(result) -> bool:
+    return isinstance(result, dict) and result.get("ok") is True and result.get("done") is not False
+
+
+def _list_entries(result) -> list[dict]:
+    """Every object inside a list of a result (portfolio holdings have a symbol and no id)."""
+    out: list[dict] = []
+
+    def walk(o, in_list):
+        if isinstance(o, dict):
+            if in_list:
+                out.append(o)
+            for v in o.values():
+                walk(v, False)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v, True)
+
+    walk(result, False)
+    return out
+
+
+def _named_in(name, text: str) -> bool:
+    """The distinctive words of a listed name ("CTCP Vitech" -> "vitech") said in a row in `text` (padded words)."""
+    if not isinstance(name, str):
+        return False
+    filler = {w for f in _NAME_FILLER for w in words(f)}
+    kept = [w for w in words(name) if w not in filler]
+    return bool(kept) and f" {' '.join(kept)} " in text
 
 
 def items_of(result) -> list[dict]:
@@ -850,6 +921,15 @@ class Rules:
             for r in turn.get("tool_results") or []:
                 self._add_prices(r)
         self.alerts_done: set[tuple] = set()
+        self.turn_log: list[tuple[dict, object]] = []  # every executed call of this turn with its result
+        self.relist_pairs: list[tuple[dict, str]] = []  # failed_relist: (turned-down call, listing read after it)
+        self.stop_fired: set[str] = set()
+        self.app_replies: dict[str, tuple[str, list[dict]]] = {}  # stop_retry: app -> (reply, listed entries) of
+        for turn in history:                                       # the last history turn that used the app
+            for c, r in zip(turn.get("tool_calls") or [], turn.get("tool_results") or []):
+                app = c.get("name", "").split(".")[0]
+                if self._is(c.get("name", ""), "read"):
+                    self.app_replies[app] = (str(turn.get("text") or ""), _list_entries(r))
         self.fired: list[str] = []
         self.id_lengths: list[int] = id_digit_lengths([t.get("tool_results") for t in history] + self.history_calls)
         self.wallet = wallet_branches(self.text) if "wallet_branch" in self.enabled else None
@@ -888,6 +968,7 @@ class Rules:
         if self._is(name, "read"):
             self.turn_keys.add(_key(call))
         self.turn_names.append(name)
+        self.turn_log.append((call, result))
         self.ids.add_call(call, result)
         self.id_lengths += id_digit_lengths(result)
         self._add_items(name, result)
@@ -1094,8 +1175,87 @@ class Rules:
             if read in self.catalog.tools and not self.catalog.required_params(read) and read not in self.relisted \
                     and read not in self.history_names and _key({"name": read, "arguments": {}}) not in self.turn_keys:
                 self.relisted.add(read)
+                self.relist_pairs.append((call, read))
                 return RuleAction("failed_relist", "insert", call={"name": read, "arguments": {}},
                                   note={"after": name})
+        return None
+
+    # -- when the model stops ---------------------------------------------------------------------
+    def at_stop(self) -> RuleAction | None:
+        """Asked when the model answers stop: a call to run before the model decides again (stop_retry), a
+        reminder (order_checkout, block), or None. Each family fires at most once in a turn."""
+        for rule in (self._stop_retry, self._order_checkout):
+            act = rule()
+            if act is not None:
+                self.stop_fired.add(act.rule)
+                self.fired.append(act.rule)
+                return act
+        return None
+
+    # stop_retry: the model stops after a call the app turned down as not found ("không tìm thấy mã 'X'") and never
+    # made again with success; when exactly one listed item is the one meant, the call runs again with its value
+    # and the model goes on. The item is meant when the request names it (a listing of this turn, e.g. the one
+    # failed_relist added, or of the history), or when the assistant reply of the last history turn that used the
+    # app names it ("bán chỗ đấy" after "còn 500 cổ ZKN"). Public: the model stopped on the listing that held the
+    # asked symbol, and sold a misheard symbol after the reply had named the held one.
+    def _stop_retry(self):
+        if "stop_retry" not in self.enabled or "stop_retry" in self.stop_fired:
+            return None
+        text = " " + " ".join(words(self.text)) + " "
+        for k, (failed, result) in enumerate(self.turn_log):
+            name, args = failed.get("name", ""), failed.get("arguments") or {}
+            if name not in self.catalog.tools or not (isinstance(result, dict) and result.get("ok") is True
+                                                       and result.get("done") is False
+                                                       and _UNKNOWN.search(str(result.get("message") or ""))):
+                continue
+            if any(c.get("name") == name and _done_ok(r) for c, r in self.turn_log[k + 1:]):
+                continue
+            app = name.split(".")[0]
+            listed = [e for c, r in self.turn_log if c.get("name", "").startswith(app + ".") and self._is(c["name"], "read")
+                      for e in _list_entries(r)]
+            reply, earlier = self.app_replies.get(app, ("", []))
+            reply = " " + " ".join(words(reply)) + " "
+            for key, value in args.items():
+                if not isinstance(value, str):
+                    continue
+                pool = listed + earlier
+                field_name = key if any(key in it for it in pool) or not key.endswith("_id") else "id"
+                hits = {it[field_name] for it in pool if isinstance(it.get(field_name), str) and it[field_name] != value
+                        and _named_in(it.get("name"), text)}
+                if not hits:
+                    hits = {it[field_name] for it in earlier if isinstance(it.get(field_name), str)
+                            and it[field_name] != value
+                            and (_named_in(it.get("name"), reply) or _named_in(it[field_name], reply))}
+                if "_" in value:  # an ID: only one of the same kind ("park_01" -> "park_02", never "lot_7")
+                    hits = {h for h in hits if h.split("_")[0] == value.split("_")[0]}
+                if len(hits) == 1:
+                    fixed = dict(args, **{key: hits.pop()})
+                    return RuleAction("stop_retry", "insert", call={"name": name, "arguments": fixed},
+                                      note={"after": args})
+        return None
+
+    # order_checkout: the request says to order ("đặt mua", "đặt hàng", "chốt đơn") and the model stops with items
+    # added to an app's cart in this turn and no checkout of that app after them: it is told once and decides again.
+    def _order_checkout(self):
+        if "order_checkout" not in self.enabled or "order_checkout" in self.stop_fired \
+                or not _ORDER_WORD.search(self.text.lower()):
+            return None
+        unpaid: dict[str, bool] = {}
+        for c, r in self.turn_log:
+            name = c.get("name", "")
+            app = name.split(".")[0]
+            if name.endswith(".add_to_cart") and _done_ok(r):
+                unpaid[app] = True
+            elif name.endswith(".checkout") and _done_ok(r):
+                unpaid.pop(app, None)
+        for app in unpaid:
+            checkout = f"{app}.checkout"
+            if checkout in self.catalog.tools:
+                return RuleAction("order_checkout", "block", feedback=(
+                    f"stop not executed: the request asks to place the order, and the items added to the {app} cart "
+                    f"in this turn have not been checked out. Call {checkout} now if the order should be placed, then "
+                    "finish whatever else the request asks; if it should not be placed, answer stop again."),
+                    note={"app": app})
         return None
 
     def _empty_relax(self, call, result):
@@ -1344,6 +1504,14 @@ class Rules:
                         continue
                     new[k] = fixed.isoformat() + v[10:]
                     changed[k] = [v, new[k]]
+        pm_keys = []
+        if "pm_hour" in self.enabled and pm_only(self.text):
+            for k, v in list(new.items()):
+                if isinstance(v, str) and _DATE_VALUE.match(v) and re.match(r"\d{4}-\d\d-\d\dT\d\d:", v) \
+                        and 1 <= int(v[11:13]) <= 11:
+                    new[k] = f"{v[:11]}{int(v[11:13]) + 12:02d}{v[13:]}"
+                    changed[k] = [args.get(k), new[k]]
+                    pm_keys.append(k)
         if "days_hours" in self.enabled and isinstance(args.get("hours"), int) and self._integer_param(name, "hours"):
             h = days_hours(self.text, args["hours"])
             if h is not None:
@@ -1361,7 +1529,8 @@ class Rules:
         if not changed:
             return None
         families = (["span_minutes"] if "minutes" in changed else []) + \
-            (["day_of_month"] if set(changed) - {"minutes", "end", "hours"} else []) + \
+            (["day_of_month"] if set(changed) - {"minutes", "end", "hours"} - set(pm_keys) else []) + \
+            (["pm_hour"] if pm_keys else []) + \
             (["event_end"] if "end" in changed else []) + (["days_hours"] if "hours" in changed else [])
         return RuleAction("+".join(families), "run", call={"name": name, "arguments": new}, note={"changed": changed})
 

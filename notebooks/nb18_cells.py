@@ -17,11 +17,16 @@
 #   Note: unseen requests were in the recogniser's fine-tuning data, so dev is the clean measurement.
 # ===================================================================================================================
 import json, shlex
-subprocess.run('pip install -q --no-deps speechbrain==1.1.1 hyperpyyaml ruamel.yaml', shell=True, check=True)
+# ruamel.yaml 0.18.6: newer versions break hyperpyyaml ('Loader' object has no attribute 'max_depth')
+subprocess.run('pip install -q --no-deps speechbrain==1.1.1 hyperpyyaml "ruamel.yaml==0.18.6"', shell=True, check=True)
 os.environ['LIFEMATE_MODELS'] = '/content/models'   # where the SepFormer checkpoint is saved (and kept for the image)
 R18 = f'{OUT_ROOT}/round18'
 restore('round18'); os.makedirs(R18, exist_ok=True)
 assert 'denoise_above_db' in open(f'{REPO}/lifemate/asr/audio.py').read(), 'run nb17 cell 1 (pull) first'
+FT = '/content/models/PhoWhisper-large-ft'   # the system's recogniser (not copied by notebook 12's setup)
+if not os.path.isfile(f'{FT}/.download_complete'):
+    ensure_drive(); subprocess.run(['rsync', '-a', f'{MODELS}/PhoWhisper-large-ft', '/content/models/'], check=True)
+assert os.path.isfile(f'{FT}/.download_complete'), 'models/PhoWhisper-large-ft not found on Drive'
 SIZE = {'dev': 232, 'unseen': 142}
 VARIANTS18 = {'base': [],
               'dn': ['asr.args.preprocess.denoise=sepformer_dns4'],
@@ -84,3 +89,50 @@ open(f'{R18}/gate_{VARIANT}.md', 'w').write('\n'.join(gate) + '\n')
 sync('round18')
 print('\n'.join(gate))
 from google.colab import files; files.download(f'{R18}/gate_{VARIANT}.md')
+
+
+# ===================================================================================================================
+# CELL 3 · nb18_rules19 (any GPU that runs the agent, ~3-5 min; NOT while another cell uses the GPU): the round-19
+#   rules asked when the model answers stop (stop_retry: a turned-down read run again with the value of the one listed
+#   item the request names; order_checkout: one reminder when the request says to order and the cart is unpaid; on
+#   by default) and pm_hour (a written hour 1-11 when every clock time
+#   of the request is "chiều" / "tối") on the 5 public requests where they fire, with it12 and the submission settings. Their lines replace
+#   those of BASE (the 70.24 file, public_r18_rules5.jsonl from nb17 cell 15). public_0665 also gets alert_offset,
+#   which BASE was made without.
+#   -> runs/submission/public_r19_rules7.jsonl  -> SEND the printed output (do not submit yet: more rules are batched)
+# ===================================================================================================================
+import json, shutil
+R18 = f'{OUT_ROOT}/round18'
+BASE = f'{OUT_ROOT}/submission/public_r18_rules5.jsonl'
+PUBLIC_IDS = ['public_0392',                                  # order_checkout
+              'public_0429', 'public_0516', 'public_0665',    # stop_retry (0665: also alert_offset)
+              'public_0303']                                  # pm_hour
+OUT_NAME = 'public_r19_rules7.jsonl'
+restore('submission'); restore('round18'); os.makedirs(R18, exist_ok=True)
+assert os.path.isfile(BASE), f'{BASE} not found: it is the 70.24 file written by nb17 cell 15'
+assert 'order_checkout' in open(f'{REPO}/lifemate/config.py').read(), 'run nb17 cell 1 (pull) first: round-19 rules missing'
+if not os.path.isfile(f'{ADAPTERS}/grpo10_it12/adapter_config.json'):
+    ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/grpo10_it12', ADAPTERS + '/'], check=True)
+IT12 = adapter_flags(f'{ADAPTERS}/grpo10_it12')
+open(f'{R18}/r19_public_ids.txt', 'w').write('\n'.join(PUBLIC_IDS) + '\n')
+part = f'{R18}/public_r19_part.jsonl'
+shutil.rmtree(f'{R18}/public_r19_logs', ignore_errors=True)
+sh(f'python -m lifemate.runtime.predict --data /content/data/public_test --config {CFG} --ids {R18}/r19_public_ids.txt '
+   f'--asr-cache {OUT_ROOT}/submission/public_asr_cache.jsonl --out {part} --set {flags(IT12)} '
+   f'runtime.log_dir={R18}/public_r19_logs', 'public r19 part')
+new = {r['id']: r for r in map(json.loads, open(part))}
+base = [json.loads(l) for l in open(BASE)]
+out = f'{OUT_ROOT}/submission/{OUT_NAME}'
+with open(out, 'w') as f:
+    for r in base:
+        f.write(json.dumps(new.get(r['id'], r), ensure_ascii=False) + '\n')
+old = {r['id']: r for r in base}
+for i in PUBLIC_IDS:
+    log = json.load(open(f'{R18}/public_r19_logs/{i}.json'))
+    print(i, 'rules fired:', [s.get('rule', {}).get('rule') for s in log['trace']['steps'] if s.get('rule')],
+          '' if old[i]['state_hash'] != new[i]['state_hash'] else '(same state as before)')
+    print('   before:', [(c['name'], c.get('arguments')) for c in old[i]['tool_calls']])
+    print('   after: ', [(c['name'], c.get('arguments')) for c in new[i]['tool_calls']])
+print(sum(1 for _ in open(out)), 'lines in', out)
+sync('round18'); sync('submission')
+from google.colab import files; files.download(out)

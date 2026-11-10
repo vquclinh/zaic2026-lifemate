@@ -182,6 +182,26 @@ def run_agent(conv: Conversation, decode: Callable[..., Decoded], env, guard: Gu
             continue
 
         if action.kind == STOP:
+            stop_act = rules.at_stop() if rules is not None else None
+            if stop_act is not None:  # round 19: stop_retry (a read run again) or order_checkout (one reminder)
+                record["rule"] = {"rule": stop_act.rule, "kind": "stop", **stop_act.note}
+                if stop_act.kind == "insert" and guard.check(stop_act.call).ok:
+                    extra = stop_act.call
+                    extra_result = env.call(extra["name"], extra["arguments"])
+                    guard.record(extra, extra_result)
+                    rules.record(extra, extra_result)
+                    trace.calls.append(extra)
+                    trace.steps.append({"step": step, "kind": "call", "name": extra["name"],
+                                        "arguments": extra["arguments"],
+                                        "rule": {"rule": stop_act.rule, "kind": "stop", **stop_act.note},
+                                        "result": extra_result})
+                    conv.add_action(action_text(extra["name"], extra["arguments"]))
+                    conv.add_result(annotate_result(catalog, extra["name"], extra_result))
+                    continue
+                if stop_act.kind == "block":
+                    conv.add_action(action_text(STOP, {}, action.thought))
+                    conv.add_feedback(stop_act.feedback)
+                    continue
             undone = undone_writes(trace, catalog) if config.plan_tracker and not reminded else []
             if undone:
                 reminded = True
