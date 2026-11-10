@@ -136,3 +136,37 @@ for i in PUBLIC_IDS:
 print(sum(1 for _ in open(out)), 'lines in', out)
 sync('round18'); sync('submission')
 from google.colab import files; files.download(out)
+
+
+# ===================================================================================================================
+# CELL 4 · nb18_rules20 (any GPU that runs the agent, ~3-5 min; NOT while another cell uses the GPU): the round-20 rules
+#   on the 5 public requests where they fire, with it12 and the submission settings (all rules on by default):
+#   threshold_stop (stopping while the numeric condition is decided and its case was not done: told once; also
+#   one-case conditions "dưới N thì A"), already_done reading the status a write result shows (ending a parking
+#   session the history already ended), ask_after_done (no ask for a tool this turn already called with those
+#   parameters). Only the 5 answers are written; they are merged into the 70.66 file offline.
+#   -> runs/round18/public_r20_part.jsonl  -> SEND it and the printed output
+# ===================================================================================================================
+import json, shutil
+R18 = f'{OUT_ROOT}/round18'
+PUBLIC_IDS = ['public_0043', 'public_0333',     # threshold_stop
+              'public_0662', 'public_0674',     # already_done (a session the history ended)
+              'public_0652']                    # ask_after_done
+restore('submission'); restore('round18'); os.makedirs(R18, exist_ok=True)
+assert 'threshold_stop' in open(f'{REPO}/lifemate/config.py').read(), 'run nb17 cell 1 (pull) first: round-20 rules missing'
+if not os.path.isfile(f'{ADAPTERS}/grpo10_it12/adapter_config.json'):
+    ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/grpo10_it12', ADAPTERS + '/'], check=True)
+IT12 = adapter_flags(f'{ADAPTERS}/grpo10_it12')
+open(f'{R18}/r20_public_ids.txt', 'w').write('\n'.join(PUBLIC_IDS) + '\n')
+part = f'{R18}/public_r20_part.jsonl'
+shutil.rmtree(f'{R18}/public_r20_logs', ignore_errors=True)
+sh(f'python -m lifemate.runtime.predict --data /content/data/public_test --config {CFG} --ids {R18}/r20_public_ids.txt '
+   f'--asr-cache {OUT_ROOT}/submission/public_asr_cache.jsonl --out {part} --set {flags(IT12)} '
+   f'runtime.log_dir={R18}/public_r20_logs', 'public r20 part')
+new = {r['id']: r for r in map(json.loads, open(part))}
+for i in PUBLIC_IDS:
+    log = json.load(open(f'{R18}/public_r20_logs/{i}.json'))
+    print(i, 'rules fired:', [s.get('rule', {}).get('rule') for s in log['trace']['steps'] if s.get('rule')])
+    print('   after: ', [(c['name'], c.get('arguments')) for c in new[i]['tool_calls']])
+sync('round18')
+from google.colab import files; files.download(part)

@@ -112,7 +112,10 @@ def spoken_amount(phrase: str) -> tuple[float, str] | None:
     return value, kind
 
 
-def condition_of(text: str) -> dict | None:
+_THEN_END = re.compile(r"[.;!?]|,?\s+(?:rồi|xong|với lại|sau đó|còn|và)\s", re.I)
+
+
+def condition_of(text: str, need_else: bool = True) -> dict | None:
     """The single numeric condition of a request that also says what to do otherwise:
     {"above": bool, "value": float, "kind": str, "then": str, "else": str, "said": str}."""
     t = text or ""
@@ -127,13 +130,18 @@ def condition_of(text: str) -> dict | None:
         return None
     rest = t[m.end():]
     e = _ELSE.search(_norm(rest))
-    if not e:
+    if e:
+        then, otherwise = rest[:e.start()], rest[e.end():]
+    elif need_else or re.search(r"\bthì\b", _norm(rest)):  # another case the else words do not catch
         return None
+    else:  # one case only ("dưới 132 triệu thì nhắc tôi"): the case ends with its clause, the rest is not in it
+        end = _THEN_END.search(rest)
+        then, otherwise = (rest[:end.start()] if end else rest), ""
     word = m.group(1).lower()
     # "trừ xong mà còn dưới hai cân": the value after an action of this request, not one read before it
     after = bool(re.search(r"\b(xong|sau khi|còn lại|rồi mà)\b", _norm(t)[max(0, m.start() - 40):m.start()]))
     return {"above": word in ABOVE or word in ("hơn",), "value": amount[0], "kind": amount[1],
-            "then": rest[:e.start()].strip(" ,."), "else": rest[e.end():].strip(" ,."),
+            "then": then.strip(" ,."), "else": otherwise.strip(" ,."), "one_case": e is None,
             "said": t[m.start():m.end()].strip(), "after_action": after, "text": t}
 
 

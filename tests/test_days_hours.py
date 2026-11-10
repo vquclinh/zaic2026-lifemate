@@ -156,3 +156,20 @@ def test_threshold_hint_leaves_the_right_case_alone():
     # the price is below: the transfer IS the case that holds -> not blocked (blocking it made the model stop)
     assert r.before({"name": "banking.transfer", "arguments": {"amount": 2000000}}) is None
     assert r.before({"name": "reminders.create", "arguments": {}}).kind == "block"
+
+
+def test_threshold_stop_tells_the_case_when_the_model_stops_without_it():
+    text = "Vàng SJC bán ra hôm nay dưới 130 triệu thì nhắc tôi 9 giờ sáng mai đi mua nha."
+    c = condition_of(text, need_else=False)
+    assert c["one_case"] and c["then"].startswith("nhắc") and c["else"] == "" and condition_of(text) is None
+    r = Rules(TCAT, SAMPLE, text, ["threshold_hint", "threshold_stop"])
+    assert r.at_stop() is None                                                   # nothing read yet
+    r.record({"name": "gold_price.get_price", "arguments": {"type": "sjc"}}, GOLD)
+    act = r.at_stop()
+    assert act.rule == "threshold_stop" and act.kind == "block" and "TRUE" in act.feedback
+    assert r.at_stop() is None                                                   # once
+    r = Rules(TCAT, SAMPLE, text, ["threshold_hint", "threshold_stop"])
+    r.record({"name": "gold_price.get_price", "arguments": {"type": "sjc"}}, GOLD)
+    r.record({"name": "reminders.create", "arguments": {}}, {"ok": True})
+    assert r.at_stop() is None                                                   # the case was done
+    assert condition_of("dưới 130 triệu thì nhắc tôi, rồi gọi Lan nha", need_else=False)["then"] == "nhắc tôi"

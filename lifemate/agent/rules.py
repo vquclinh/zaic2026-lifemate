@@ -123,6 +123,11 @@ check: 0 fires on gold, dev and unseen replays):
     order_checkout    "đặt mua / đặt hàng / chốt đơn / thanh toán" and the       public: fires on 1 (two items in the
                       model stops with items added to a cart in this turn and   cart, no checkout)
                       no checkout after them: told once (block)
+    threshold_stop    the model stops with the numeric condition decided and    asked at stop; public: fires on 1
+                      no tool of the case that applies called: told the case    (gold, dev, unseen: see the notes)
+                      (also one-case conditions, "dưới N thì A"); once
+    ask_after_done    an ask for parameters of a tool this turn already called  gold: 0 of 217 asks; dev: 1 fire
+                      with success, with those parameters set: block, once      (score 0 either way); public: 1
     pm_hour           a written hour from 1 to 11 when every clock time of the  gold: 67 / 67 such train requests
                       request is said with "chiều" / "tối" and no morning or    with a time agree (0 changes); dev,
                       night word is said: the afternoon / evening hour (run).   unseen: 0 changes; public: fires on 1.
@@ -159,7 +164,7 @@ RULE_NAMES = ("produce", "no_reread", "weather_branch", "superlative_tie", "span
               "unique_match", "origin_location", "no_repeat", "empty_relax", "weather_more", "event_end", "days_hours",
               "wallet_branch", "meeting_no_join", "known_email", "threshold_hint", "weather_pick",
               "failed_relist", "capacity_check", "already_done", "checkout_empty", "alert_offset",
-              "stop_retry", "order_checkout", "pm_hour")
+              "stop_retry", "order_checkout", "pm_hour", "ask_after_done", "threshold_stop")
 
 
 # =====================================================================================================================
@@ -920,6 +925,7 @@ class Rules:
         self.history_names = {c.get("name") for c in self.history_calls}
         self.ids = IdIndex.from_history(history)
         self.items: dict[str, dict[str, dict]] = {}  # app -> id -> item, from every listing seen
+        self.latest: dict[str, dict[str, dict]] = {}  # already_done: app -> id -> item as the last result showed it
         for turn in history:
             for c, r in zip(turn.get("tool_calls") or [], turn.get("tool_results") or []):
                 self._add_items(c.get("name", ""), r)
@@ -964,6 +970,8 @@ class Rules:
         self.email_blocked: set[str] = set()
         # threshold_hint: the request's numeric condition, decided by the first result that holds a value of its kind
         self.condition = condition_of(self.text) if "threshold_hint" in self.enabled else None
+        if self.condition is None and "threshold_stop" in self.enabled:  # one case: "dưới 132 triệu thì nhắc tôi"
+            self.condition = condition_of(self.text, need_else=False)
         self.condition_holds: bool | None = None
         self.condition_values: list = []
         self.condition_settled = False
@@ -979,6 +987,10 @@ class Rules:
 
     # -- state -----------------------------------------------------------------------------------
     def _add_items(self, name: str, result) -> None:
+        app = name.split(".")[0]
+        if self.catalog.kind(name) in ("read", "write") and not (isinstance(result, dict) and result.get("done") is False):
+            for it in items_of(result):  # a write result shows the item after the change ("status": "ended")
+                self.latest.setdefault(app, {})[str(it.get("id"))] = it
         if self.catalog.kind(name) != "read":
             return
         its = items_of(result)
@@ -1023,7 +1035,7 @@ class Rules:
         name, args = call.get("name", ""), call.get("arguments") or {}
         is_ask = name == ASK_TOOL
         target = args.get("tool_name") if is_ask else name
-        for rule in (self._no_repeat, self._no_reread, self._weather_branch, self._weather_pick, self._wallet_branch,
+        for rule in (self._ask_after_done, self._no_repeat, self._no_reread, self._weather_branch, self._weather_pick, self._wallet_branch,
                      self._meeting_no_join,
                      self._known_email, self._threshold_hint, self._capacity_check,
                      self._already_done, self._checkout_empty, self._alert_offset,
@@ -1086,7 +1098,7 @@ class Rules:
         key = _key(call)
         if key in self.capacity_blocked:
             return None
-        listed = self.items.get(name.split(".")[0]) or {}
+        listed = self.latest.get(name.split(".")[0]) or {}
         item = next((listed[str(v)] for k, v in args.items() if isinstance(v, str) and str(v) in listed), None)
         if item is None:
             return None
@@ -1205,11 +1217,30 @@ class Rules:
                                   note={"after": name})
         return None
 
+    # ask_after_done: asking for parameters of a tool this turn already called with success, with those very
+    # parameters set, is not run (gold: 0 of 217 asks; the one ask after the same tool asks for a parameter the call
+    # had left out); the model is told the call was made.
+    def _ask_after_done(self, call, name, args, is_ask, target):
+        if "ask_after_done" not in self.enabled or not is_ask or "ask_after_done" in self.stop_fired:
+            return None
+        params = [p for p in (args.get("params") or []) if isinstance(p, str)]
+        if not params:
+            return None
+        for c, r in self.turn_log:
+            done_args = c.get("arguments") or {}
+            if c.get("name") == target and _done_ok(r) and all(done_args.get(p) not in (None, "", [], {}) for p in params):
+                self.stop_fired.add("ask_after_done")
+                return RuleAction("ask_after_done", "block", feedback=(
+                    f"not executed: {target} was already called in this turn with {', '.join(params)} set and it "
+                    "succeeded. If the request needs one more such call, make it; otherwise go on with the rest of "
+                    "the request or stop."))
+        return None
+
     # -- when the model stops ---------------------------------------------------------------------
     def at_stop(self) -> RuleAction | None:
         """Asked when the model answers stop: a call to run before the model decides again (stop_retry), a
         reminder (order_checkout, block), or None. Each family fires at most once in a turn."""
-        for rule in (self._stop_retry, self._order_checkout):
+        for rule in (self._stop_retry, self._order_checkout, self._threshold_stop):
             act = rule()
             if act is not None:
                 self.stop_fired.add(act.rule)
@@ -1258,6 +1289,26 @@ class Rules:
                     return RuleAction("stop_retry", "insert", call={"name": name, "arguments": fixed},
                                       note={"after": args})
         return None
+
+    # threshold_stop: the model stops while the numeric condition of the request is decided (by a result of the
+    # history or of this turn) and none of the tools the case that applies names by its verbs was called: it is told
+    # which case applies, once (public: "vàng mua vào dưới 132 triệu thì nhắc tôi" with 131.7 million read, and no
+    # reminder).
+    def _threshold_stop(self):
+        c = self.condition
+        if "threshold_stop" not in self.enabled or "threshold_stop" in self.stop_fired or c is None \
+                or self.condition_holds is None or not self.condition_values:
+            return None
+        case, other = (c["then"], c["else"]) if self.condition_holds else (c["else"], c["then"])
+        mine = branch_tools(case)
+        if not mine or any(n in mine for n in self.turn_names):
+            return None
+        key, value = self.condition_values[0]
+        side = "above" if value > c["value"] else "below"
+        return RuleAction("threshold_stop", "block", feedback=(
+            f"stop not executed: {key} = {value:,.0f} is {side} {c['value']:,.0f}, so \"{c['said']}\" is "
+            f"{'TRUE' if self.condition_holds else 'FALSE'}, and the case that applies asks for \"{case}\". Do it now "
+            "(read what it needs first), then stop."), note={"holds": self.condition_holds})
 
     # order_checkout: the request says to order ("đặt mua", "đặt hàng", "chốt đơn") and the model stops with items
     # added to an app's cart in this turn and no checkout of that app after them: it is told once and decides again.
@@ -1410,7 +1461,7 @@ class Rules:
     def _threshold_hint(self, call, name, args, is_ask, target):
         if self.condition is None or self.condition_holds is None or self.condition_hinted or is_ask:
             return None
-        if not self._is(name, "write"):
+        if self.condition.get("one_case") or not self._is(name, "write"):  # one case: only told at stop
             return None
         c = self.condition
         mine = branch_tools(c["then"] if self.condition_holds else c["else"])

@@ -71,7 +71,8 @@ DEFAULT_RULES = ("produce", "no_reread", "weather_branch", "superlative_tie", "s
                  "days_hours", "wallet_branch", "meeting_no_join",
                  "known_email", "threshold_hint", "weather_pick", "failed_relist", "capacity_check",
                  "already_done", "checkout_empty", "alert_offset", "stop_retry", "order_checkout",
-                 "pm_hour")
+                 "pm_hour", "ask_after_done",
+                 "threshold_stop")
 # = all of agent/rules.py RULE_NAMES (tests/test_round13.py checks it): the seven of round 12 (public 67.70), the
 # four of round 14 (public 68.85; dev/unseen losses were run-to-run drift with no rule in the trace) and event_end of
 # round 16 (end = start + 1 h on calendar events of the "seq2" data batch) and days_hours of round 17 (a stay said in
@@ -83,7 +84,8 @@ DEFAULT_RULES = ("produce", "no_reread", "weather_branch", "superlative_tie", "s
 # checkout_empty (no checkout after a product search that found nothing), and alert_offset (a price alert "lên thêm /
 # xuống N" is relative to the current price), and two asked at stop in round 19: stop_retry (a turned-down read run
 # again with the value of the one listed item the request names) and order_checkout (a cart left unpaid when the
-# request says to order), and pm_hour (a written hour 1-11 when every clock time of the request is "chiều" / "tối")
+# request says to order), and pm_hour (a written hour 1-11 when every clock time of the request is "chiều" / "tối"), ask_after_done (no ask for a tool this turn already called with
+# those parameters) and already_done also reads the status a write result shows
 
 
 @dataclass

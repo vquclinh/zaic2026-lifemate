@@ -171,3 +171,34 @@ def test_pm_hour_moves_a_morning_hour_when_every_clock_is_afternoon():
     r.record({"name": "notes.remind", "arguments": {}}, {"ok": True, "items": [{"time": "2026-10-02T04:40:00+07:00"}]})
     assert r.before(call) is None
     assert Rules(cat, SAMPLE, "Bốn giờ chiều mai đi chợ.", []).before(call) is None   # switched off
+
+
+ASK = "sys.ask_missing_info"
+CAT2 = Catalog({"apps": [
+    {"id": "todo", "name_vi": "Việc", "tools": [_tool("todo.add", "write", ["title"])]},
+    {"id": "garage", "name_vi": "Bãi xe", "tools": [_tool("garage.sessions", "read"),
+                                                    _tool("garage.end_session", "write", ["session_id"])]},
+    {"id": "sys", "name_vi": "Hệ thống", "tools": [_tool(ASK, "meta", ["tool_name"])]},
+]})
+
+
+def test_ask_after_done_blocks_an_ask_for_what_was_just_done():
+    r = Rules(CAT2, SAMPLE, "Thêm việc thu tiền nhé.", ["ask_after_done"])
+    r.record({"name": "todo.add", "arguments": {"title": "Thu tiền"}}, {"ok": True, "id": "t1"})
+    ask = {"name": ASK, "arguments": {"tool_name": "todo.add", "params": ["title"]}}
+    act = r.before(ask)
+    assert act.rule == "ask_after_done" and act.kind == "block"
+    assert r.before(ask) is None                                                 # only once
+    r = Rules(CAT2, SAMPLE, "Thêm việc thu tiền nhé.", ["ask_after_done"])
+    r.record({"name": "todo.add", "arguments": {"title": "Thu tiền"}}, {"ok": True, "id": "t1"})
+    assert r.before({"name": ASK, "arguments": {"tool_name": "todo.add", "params": ["due"]}}) is None  # not set yet
+
+
+def test_already_done_reads_the_status_a_write_result_shows():
+    history = [{"role": "user", "audio": "u1.wav"},
+               {"role": "assistant", "text": "Đã kết thúc ạ.",
+                "tool_calls": [{"name": "garage.end_session", "arguments": {"session_id": "s_1"}}],
+                "tool_results": [{"ok": True, "session": {"id": "s_1", "status": "ended"}}]}]
+    r = Rules(CAT2, dict(SAMPLE, history=history), "Kết thúc lượt gửi xe giùm nha.", ["already_done"])
+    act = r.before({"name": "garage.end_session", "arguments": {"session_id": "s_1"}})
+    assert act.rule == "already_done" and act.kind == "block"
