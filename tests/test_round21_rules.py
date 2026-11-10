@@ -81,3 +81,16 @@ def test_twelve_twin_keeps_two_asked_times():
 
 def test_one_clock():
     assert one_clock("đặt báo thức 9 giờ sáng tối mai") and not one_clock("báo thức sáu giờ với sáu rưỡi")
+
+
+def test_symbol_first_then_runs_the_wanted_read_with_the_named_holding():
+    r = Rules(CAT, SAMPLE, "Cổ phiếu Sao Mai giờ bao nhiêu em?", ["symbol_first"])
+    act = r.before(QUOTE)
+    r.record(act.call, PORTFOLIO)
+    follow = r.after(act.call, PORTFOLIO)
+    assert follow.kind == "insert" and follow.call == {"name": "stocks.get_quote", "arguments": {"symbol": "ZSM"}}
+    assert r.after(act.call, PORTFOLIO) is None                        # once
+    r = Rules(CAT, SAMPLE, "Mã đấy giờ bao nhiêu em?", ["symbol_first"])  # no holding named: the model decides
+    act = r.before(QUOTE)
+    r.record(act.call, PORTFOLIO)
+    assert r.after(act.call, PORTFOLIO) is None

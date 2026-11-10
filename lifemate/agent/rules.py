@@ -139,7 +139,9 @@ Round 21 family (public-only apps or conventions with no counter-example in trai
 
     symbol_first      a stock call on a symbol that no result shows and the     public: fires on 3 (each made-up
                       person did not say: the portfolio is read first, while    symbol was turned down as not
-                      it has not been read in this turn or the history (insert) found, then the portfolio was read)
+                      it has not been read in this turn or the history (insert) found, then the portfolio was read);
+                      then a wanted read runs at once with the symbol of the    without the follow-up the model
+                      one holding the request names (after)                     dropped the asked quote: -0.02)
     draft_no_send     "nháp" in the request and the model calls email.send:     gold: 25 requests with "nháp", no
                       not run, once ("gửi luôn / gửi ngay", "khỏi nháp" keep it) email.send in any; public: fires on 1
     twelve_twin       a second create with the same tool exactly 12 hours from  gold: no such pair in 1,545 answers;
@@ -994,6 +996,7 @@ class Rules:
         self.relaxed: set[str] = set()  # tools already re-run without filters
         self.draft_blocked = False  # draft_no_send: told once
         self.twin_blocked = False  # twelve_twin: told once
+        self.symbol_pending: tuple[str, dict] | None = None  # symbol_first: (listing, the read the model wanted)
         self.relisted: set[str] = set()  # failed_relist: listings already run
         self.capacity_blocked: set[str] = set()
         self.empty_reads: set[str] = set()  # reads of this turn that returned nothing (checkout_empty)
@@ -1103,7 +1106,9 @@ class Rules:
 
     def after(self, call: dict, result) -> RuleAction | None:
         """Asked after every executed call: a read to run right away (empty_relax, failed_relist), or None."""
-        act = self._empty_relax(call, result)
+        act = self._symbol_follow(call, result)
+        if act is None:
+            act = self._empty_relax(call, result)
         if act is None:
             act = self._failed_relist(call, result)
         if act is None:
@@ -1592,8 +1597,26 @@ class Rules:
         seen = self.turn_seen + json.dumps([t.get("tool_results") for t in self.history], ensure_ascii=False)
         if any(sym_words in f" {' '.join(words(t))} " for t in (seen, " ".join(self.user_history + [self.text]))):
             return None
+        if self._is(name, "read"):
+            self.symbol_pending = (listing, call)
         return RuleAction("symbol_first", "insert", call={"name": listing, "arguments": {}}, note={"before": name,
                                                                                                    "symbol": sym})
+
+    def _symbol_follow(self, call, result):
+        """symbol_first, after the listing it ran: the read the model wanted runs right away with the symbol of the one
+        listed item the request names (public: once the portfolio was read the model left out the asked quote)."""
+        if self.symbol_pending is None or call.get("name") != self.symbol_pending[0]:
+            return None
+        wanted = self.symbol_pending[1]
+        self.symbol_pending = None
+        text = " " + " ".join(words(" ".join(self.user_history + [self.text]))) + " "
+        hits = {e["symbol"] for e in _list_entries(result) if isinstance(e.get("symbol"), str)
+                and _named_in(e.get("name"), text)}
+        if len(hits) != 1:
+            return None
+        fixed = dict(wanted.get("arguments") or {}, symbol=hits.pop())
+        return RuleAction("symbol_first", "insert", call={"name": wanted["name"], "arguments": fixed},
+                          note={"after_listing": True})
 
     # draft_no_send: the person asked for a draft ("email nháp", "để nháp") and the model sends the email anyway: not
     # run, once (gold train: 25 requests with "nháp", no email.send in any of them).
