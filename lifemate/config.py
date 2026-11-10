@@ -72,7 +72,8 @@ DEFAULT_RULES = ("produce", "no_reread", "weather_branch", "superlative_tie", "s
                  "known_email", "threshold_hint", "weather_pick", "failed_relist", "capacity_check",
                  "already_done", "checkout_empty", "alert_offset", "stop_retry", "order_checkout",
                  "pm_hour", "ask_after_done",
-                 "threshold_stop", "symbol_first", "draft_no_send", "twelve_twin")
+                 "threshold_stop", "symbol_first", "draft_no_send", "twelve_twin",
+                 "vehicle_ask")
 # = all of agent/rules.py RULE_NAMES (tests/test_round13.py checks it): the seven of round 12 (public 67.70), the
 # four of round 14 (public 68.85; dev/unseen losses were run-to-run drift with no rule in the trace) and event_end of
 # round 16 (end = start + 1 h on calendar events of the "seq2" data batch) and days_hours of round 17 (a stay said in
@@ -87,7 +88,8 @@ DEFAULT_RULES = ("produce", "no_reread", "weather_branch", "superlative_tie", "s
 # request says to order), and pm_hour (a written hour 1-11 when every clock time of the request is "chiều" / "tối"), ask_after_done (no ask for a tool this turn already called with
 # those parameters) and already_done also reads the status a write result shows; round 21: symbol_first (the
 # portfolio before a made-up stock symbol), draft_no_send (no email.send when a draft was asked) and twelve_twin (no
-# second create 12 hours from the first when one time was said)
+# second create 12 hours from the first when one time was said), vehicle_ask (ask for the vehicle of a booking when
+# nothing in the conversation names one)
 
 
 @dataclass

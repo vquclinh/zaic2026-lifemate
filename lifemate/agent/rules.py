@@ -147,6 +147,9 @@ Round 21 family (public-only apps or conventions with no counter-example in trai
     twelve_twin       a second create with the same tool exactly 12 hours from  gold: no such pair in 1,545 answers;
                       one made in this turn, when the request says at most one  public: fires on 1 ("9 giờ sáng tối
                       clock time and nothing like "sáng và tối": block, once    mai" -> 09:00 and 21:00 alarms)
+    vehicle_ask       a booking whose vehicle nothing in the conversation names  gold: 42 / 44 bookings name it in the
+                      (request, history, results): the ask for the vehicle      request, 2 in the history, the one
+                      runs instead (replace), once                              request with none asks; public: 2
 
 Measured and dropped in round 18: reading the wallet balance before the first write of a "ví đủ" request (gold does it
 in 36 of 37, but the model already does too: 0 fires on dev, unseen and public, 2 gold answers changed).
@@ -178,7 +181,7 @@ RULE_NAMES = ("produce", "no_reread", "weather_branch", "superlative_tie", "span
               "wallet_branch", "meeting_no_join", "known_email", "threshold_hint", "weather_pick",
               "failed_relist", "capacity_check", "already_done", "checkout_empty", "alert_offset",
               "stop_retry", "order_checkout", "pm_hour", "ask_after_done", "threshold_stop",
-              "symbol_first", "draft_no_send", "twelve_twin")
+              "symbol_first", "draft_no_send", "twelve_twin", "vehicle_ask")
 
 
 # =====================================================================================================================
@@ -531,6 +534,9 @@ def wallet_branches(text: str) -> dict | None:
 # the listing of apps whose documented result does not name the field (stocks: holdings[] carry the symbols)
 _NOT_FOUND = re.compile(r"không tìm thấy|không có .* nào|đã kết thúc|đã (?:huỷ|hủy)|không tồn tại", re.I)
 _RELIST = {"stocks": "stocks.get_portfolio"}
+# vehicle_ask: words that name a vehicle (or a booking result that carries one)
+_VEHICLE_WORD = re.compile(r"xe máy|xe ôm|\bbike\b|\bchỗ\b|ô tô|xe hơi|\boto\b|taxi|tắc xi|\bcar\d?\b|xe con|xe lớn|"
+                           r"xe nhỏ|xe điện|xe tay ga|\bhonda\b|\"vehicle\"", re.I)
 # twelve_twin: the time argument of a create
 _TIME_KEYS = ("time", "start", "datetime", "remind_at", "due")
 
@@ -996,6 +1002,7 @@ class Rules:
         self.relaxed: set[str] = set()  # tools already re-run without filters
         self.draft_blocked = False  # draft_no_send: told once
         self.twin_blocked = False  # twelve_twin: told once
+        self.vehicle_asked = False  # vehicle_ask: once
         self.symbol_pending: tuple[str, dict] | None = None  # symbol_first: (listing, the read the model wanted)
         self.relisted: set[str] = set()  # failed_relist: listings already run
         self.capacity_blocked: set[str] = set()
@@ -1096,7 +1103,7 @@ class Rules:
                      self._already_done, self._checkout_empty, self._alert_offset,
                      self._origin_location, self._produce,
                      self._superlative_tie,
-                     self._symbol_first, self._draft_no_send, self._twelve_twin,
+                     self._symbol_first, self._draft_no_send, self._twelve_twin, self._vehicle_ask,
                      self._unique_match, self._fix_arguments):
             act = rule(call, name, args, is_ask, target)
             if act is not None:
@@ -1650,6 +1657,21 @@ class Rules:
                     f"not executed: {name} was already made for {other.isoformat()}, the same clock time 12 hours "
                     "apart. The person asked for one; keep the one that matches the time said and do not add the other."))
         return None
+
+    # vehicle_ask: a booking whose vehicle the conversation never names (no "xe máy", "bốn chỗ", "ô tô", "taxi"...,
+    # in the request, the history or a result) asks for it instead (gold train: 42 of 44 bookings say the vehicle in
+    # the request and the 2 others in the history; the one request with none asks for the vehicle).
+    def _vehicle_ask(self, call, name, args, is_ask, target):
+        if "vehicle_ask" not in self.enabled or is_ask or self.vehicle_asked or not self._is(name, "write") \
+                or "vehicle" not in self.catalog.param_names(name) or not args.get("vehicle"):
+            return None
+        said = " ".join(self.user_history + [self.text]) + self.turn_seen + \
+            json.dumps([t.get("tool_results") for t in self.history], ensure_ascii=False)
+        if _VEHICLE_WORD.search(said):
+            return None
+        self.vehicle_asked = True
+        return RuleAction("vehicle_ask", "replace", note={"vehicle": args.get("vehicle")},
+                          call={"name": ASK_TOOL, "arguments": {"tool_name": name, "params": ["vehicle"]}})
 
     # superlative_tie: "the cheapest / earliest ..." shared by two or more items -> ask which one.
     def _superlative_tie(self, call, name, args, is_ask, target):

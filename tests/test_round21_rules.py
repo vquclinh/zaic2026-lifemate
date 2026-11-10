@@ -16,6 +16,7 @@ CAT = Catalog({"apps": [
                                                          _tool("stocks.place_order", "write", ["symbol"])]},
     {"id": "email", "name_vi": "Thư", "tools": [_tool("email.create_draft", "write"), _tool("email.send", "write")]},
     {"id": "alarm", "name_vi": "Báo thức", "tools": [_tool("alarm.create", "write", ["time"])]},
+    {"id": "ride", "name_vi": "Gọi xe", "tools": [_tool("ride.book", "write", ["pickup", "dropoff", "vehicle"])]},
 ]})
 SAMPLE = {"id": "r1", "context": {"current_time": "2026-10-01T09:00:00+07:00"}, "history": []}
 PORTFOLIO = {"ok": True, "holdings": [{"symbol": "ZSM", "name": "CTCP Sao Mai", "quantity": 100}]}
@@ -94,3 +95,22 @@ def test_symbol_first_then_runs_the_wanted_read_with_the_named_holding():
     act = r.before(QUOTE)
     r.record(act.call, PORTFOLIO)
     assert r.after(act.call, PORTFOLIO) is None
+
+
+BOOK = {"name": "ride.book", "arguments": {"pickup": "nhà", "dropoff": "ga Hà Nội", "vehicle": "car4"}}
+
+
+def test_vehicle_ask_asks_when_no_vehicle_is_named():
+    r = Rules(CAT, SAMPLE, "Gọi giúp anh cái xe từ nhà ra ga Hà Nội nhé.", ["vehicle_ask"])
+    act = r.before(BOOK)
+    assert act.kind == "replace"
+    assert act.call == {"name": "sys.ask_missing_info", "arguments": {"tool_name": "ride.book", "params": ["vehicle"]}}
+    assert r.before(BOOK) is None                                      # once
+
+
+def test_vehicle_ask_keeps_a_named_or_known_vehicle():
+    for text in ("Gọi xe bốn chỗ ra ga Hà Nội.", "Đặt xe máy ra ga giúp em.", "Book taxi ra ga nhé."):
+        assert Rules(CAT, SAMPLE, text, ["vehicle_ask"]).before(BOOK) is None, text
+    r = Rules(CAT, SAMPLE, "Đặt lại chuyến đó ra ga Hà Nội nhé.", ["vehicle_ask"])
+    r.record({"name": "ride.list", "arguments": {}}, {"ok": True, "rides": [{"id": "ride_1", "vehicle": "car7"}]})
+    assert r.before(BOOK) is None                                      # a result names the vehicle

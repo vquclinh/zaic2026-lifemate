@@ -269,3 +269,33 @@ for key in ('dev', 'unseen'):
 shutil.make_archive(pack, 'zip', pack)
 sync('round18')
 from google.colab import files; files.download(f'{pack}.zip')
+
+
+# ===================================================================================================================
+# CELL 8 · nb18_rules22 (any GPU that runs the agent, ~3-5 min; NOT while another cell uses the GPU): the round-21 rules
+#   + vehicle_ask (round 22) on the 2 public requests where it fires: a ride booking whose vehicle nothing in the
+#   conversation names asks for the vehicle instead of guessing car4. Only the 2 answers are written; they are merged
+#   into public_r21_rules12 offline.
+#   -> runs/round18/public_r22_part.jsonl  -> SEND it and the printed output
+# ===================================================================================================================
+import json, shutil
+R18 = f'{OUT_ROOT}/round18'
+PUBLIC_IDS = ['public_0175', 'public_0668']                    # vehicle_ask
+restore('submission'); restore('round18'); os.makedirs(R18, exist_ok=True)
+assert 'vehicle_ask' in open(f'{REPO}/lifemate/config.py').read(), 'run nb17 cell 1 (pull) first: vehicle_ask missing'
+if not os.path.isfile(f'{ADAPTERS}/grpo10_it12/adapter_config.json'):
+    ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/grpo10_it12', ADAPTERS + '/'], check=True)
+IT12 = adapter_flags(f'{ADAPTERS}/grpo10_it12')
+open(f'{R18}/r22_public_ids.txt', 'w').write('\n'.join(PUBLIC_IDS) + '\n')
+part = f'{R18}/public_r22_part.jsonl'
+shutil.rmtree(f'{R18}/public_r22_logs', ignore_errors=True)
+sh(f'python -m lifemate.runtime.predict --data /content/data/public_test --config {CFG} --ids {R18}/r22_public_ids.txt '
+   f'--asr-cache {OUT_ROOT}/submission/public_asr_cache.jsonl --out {part} --set {flags(IT12)} '
+   f'runtime.log_dir={R18}/public_r22_logs', 'public r22 part')
+new = {r['id']: r for r in map(json.loads, open(part))}
+for i in PUBLIC_IDS:
+    log = json.load(open(f'{R18}/public_r22_logs/{i}.json'))
+    print(i, 'rules fired:', [s.get('rule', {}).get('rule') for s in log['trace']['steps'] if s.get('rule')])
+    print('   after: ', [(c['name'], c.get('arguments')) for c in new[i]['tool_calls']])
+sync('round18')
+from google.colab import files; files.download(part)
