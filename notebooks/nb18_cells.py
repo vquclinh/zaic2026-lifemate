@@ -170,3 +170,36 @@ for i in PUBLIC_IDS:
     print('   after: ', [(c['name'], c.get('arguments')) for c in new[i]['tool_calls']])
 sync('round18')
 from google.colab import files; files.download(part)
+
+
+# ===================================================================================================================
+# CELL 5 · nb18_rules21 (any GPU that runs the agent, ~3-5 min; NOT while another cell uses the GPU): the round-21 rules
+#   on the 5 public requests where they fire, with it12 and the submission settings (all rules on by default):
+#   symbol_first (the portfolio is read before a stock symbol the model made up), draft_no_send (no email.send when
+#   the person asked for a draft), twelve_twin (no second alarm 12 hours from the first when one time was said).
+#   Only the 5 answers are written; they are merged into the 71.29 file offline.
+#   -> runs/round18/public_r21_part.jsonl  -> SEND it and the printed output
+# ===================================================================================================================
+import json, shutil
+R18 = f'{OUT_ROOT}/round18'
+PUBLIC_IDS = ['public_0477', 'public_0530', 'public_0665',     # symbol_first
+              'public_0197',                                   # draft_no_send
+              'public_0532']                                   # twelve_twin
+restore('submission'); restore('round18'); os.makedirs(R18, exist_ok=True)
+assert 'twelve_twin' in open(f'{REPO}/lifemate/config.py').read(), 'run nb17 cell 1 (pull) first: round-21 rules missing'
+if not os.path.isfile(f'{ADAPTERS}/grpo10_it12/adapter_config.json'):
+    ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/grpo10_it12', ADAPTERS + '/'], check=True)
+IT12 = adapter_flags(f'{ADAPTERS}/grpo10_it12')
+open(f'{R18}/r21_public_ids.txt', 'w').write('\n'.join(PUBLIC_IDS) + '\n')
+part = f'{R18}/public_r21_part.jsonl'
+shutil.rmtree(f'{R18}/public_r21_logs', ignore_errors=True)
+sh(f'python -m lifemate.runtime.predict --data /content/data/public_test --config {CFG} --ids {R18}/r21_public_ids.txt '
+   f'--asr-cache {OUT_ROOT}/submission/public_asr_cache.jsonl --out {part} --set {flags(IT12)} '
+   f'runtime.log_dir={R18}/public_r21_logs', 'public r21 part')
+new = {r['id']: r for r in map(json.loads, open(part))}
+for i in PUBLIC_IDS:
+    log = json.load(open(f'{R18}/public_r21_logs/{i}.json'))
+    print(i, 'rules fired:', [s.get('rule', {}).get('rule') for s in log['trace']['steps'] if s.get('rule')])
+    print('   after: ', [(c['name'], c.get('arguments')) for c in new[i]['tool_calls']])
+sync('round18')
+from google.colab import files; files.download(part)

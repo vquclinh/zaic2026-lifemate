@@ -135,6 +135,17 @@ check: 0 fires on gold, dev and unseen replays):
                       request) says "tối" / "chiều", no morning word, and all   ("tối om" = dark is left out);
                       its clock times are 1-11 without another period word      public: fires on 1 more
 
+Round 21 family (public-only apps or conventions with no counter-example in train; gold, dev, unseen: 0 changes):
+
+    symbol_first      a stock call on a symbol that no result shows and the     public: fires on 3 (each made-up
+                      person did not say: the portfolio is read first, while    symbol was turned down as not
+                      it has not been read in this turn or the history (insert) found, then the portfolio was read)
+    draft_no_send     "nháp" in the request and the model calls email.send:     gold: 25 requests with "nháp", no
+                      not run, once ("gửi luôn / gửi ngay", "khỏi nháp" keep it) email.send in any; public: fires on 1
+    twelve_twin       a second create with the same tool exactly 12 hours from  gold: no such pair in 1,545 answers;
+                      one made in this turn, when the request says at most one  public: fires on 1 ("9 giờ sáng tối
+                      clock time and nothing like "sáng và tối": block, once    mai" -> 09:00 and 21:00 alarms)
+
 Measured and dropped in round 18: reading the wallet balance before the first write of a "ví đủ" request (gold does it
 in 36 of 37, but the model already does too: 0 fires on dev, unseen and public, 2 gold answers changed).
 
@@ -164,7 +175,8 @@ RULE_NAMES = ("produce", "no_reread", "weather_branch", "superlative_tie", "span
               "unique_match", "origin_location", "no_repeat", "empty_relax", "weather_more", "event_end", "days_hours",
               "wallet_branch", "meeting_no_join", "known_email", "threshold_hint", "weather_pick",
               "failed_relist", "capacity_check", "already_done", "checkout_empty", "alert_offset",
-              "stop_retry", "order_checkout", "pm_hour", "ask_after_done", "threshold_stop")
+              "stop_retry", "order_checkout", "pm_hour", "ask_after_done", "threshold_stop",
+              "symbol_first", "draft_no_send", "twelve_twin")
 
 
 # =====================================================================================================================
@@ -283,6 +295,25 @@ def pm_context(texts: list[str]) -> bool:
         return False
     clocks = [c for i in [0] + [m.end() for m in re.finditer(r"\s+", t)] for c in [parse_clock(t[i:])] if c]
     return bool(clocks) and all(per in _PM | {""} and 1 <= h <= 11 for h, _, per in clocks)
+
+
+_TWO_TIMES = re.compile(r"\b(?:hai|2|mấy|vài) lần\b|\b(?:sáng|trưa)\s*(?:,|và|với|lẫn|rồi)\s*(?:cả\s+)?(?:chiều|tối)\b|"
+                        r"\bmỗi\b|\bcả hai\b", re.I)
+
+
+def one_clock(text: str) -> bool:
+    """At most one clock time is said and nothing asks for two times ("hai lần", "sáng và tối", "mỗi ...").
+
+    >>> one_clock("đặt báo thức 9 giờ sáng tối mai"), one_clock("nhắc uống thuốc tám giờ sáng và tám giờ tối")
+    (True, False)
+    >>> one_clock("nhắc uống thuốc lúc tám giờ sáng và tối")
+    False
+    """
+    t = text.lower()
+    if _TWO_TIMES.search(t):
+        return False
+    clocks = [c for i in [0] + [m.end() for m in re.finditer(r"\s+", t)] for c in [parse_clock(t[i:])] if c]
+    return len(clocks) <= 1
 
 
 RETRACT = r"(?:,?\s*(?:à|ờ|ấy|á)\s*,?\s*(?:không|nhầm|lộn|quên)\s*,?\s*)"  # "chín giờ, à nhầm, chín rưỡi"
@@ -498,6 +529,25 @@ def wallet_branches(text: str) -> dict | None:
 # the listing of apps whose documented result does not name the field (stocks: holdings[] carry the symbols)
 _NOT_FOUND = re.compile(r"không tìm thấy|không có .* nào|đã kết thúc|đã (?:huỷ|hủy)|không tồn tại", re.I)
 _RELIST = {"stocks": "stocks.get_portfolio"}
+# twelve_twin: the time argument of a create
+_TIME_KEYS = ("time", "start", "datetime", "remind_at", "due")
+
+
+def _first_time(args: dict) -> datetime | None:
+    for k in _TIME_KEYS:
+        v = args.get(k)
+        if isinstance(v, str) and len(v) > 10:
+            try:
+                t = datetime.fromisoformat(v)
+            except ValueError:
+                continue
+            return t if t.tzinfo is not None else None
+    return None
+
+
+# draft_no_send: the request asks for a draft
+_DRAFT_WORD = re.compile(r"\bnháp\b", re.I)
+_SEND_TOO = re.compile(r"\bgửi (?:đi )?(?:luôn|ngay)\b|\b(?:khỏi|không cần|đừng|bỏ qua)(?: để| lưu| soạn)? nháp\b", re.I)
 # capacity_check: what a listing says is left of an item, and the count a write asks for (1 when it has none)
 _CAPACITY_FIELDS = ("seats_left", "available_spots", "available", "stock", "tickets_left")
 _COUNT_ARGS = ("seats", "quantity", "passengers", "tickets", "count")
@@ -942,6 +992,8 @@ class Rules:
         self.turn_keys: set[str] = set()  # reads executed in this turn
         self.blocked_repeat: set[str] = set()
         self.relaxed: set[str] = set()  # tools already re-run without filters
+        self.draft_blocked = False  # draft_no_send: told once
+        self.twin_blocked = False  # twelve_twin: told once
         self.relisted: set[str] = set()  # failed_relist: listings already run
         self.capacity_blocked: set[str] = set()
         self.empty_reads: set[str] = set()  # reads of this turn that returned nothing (checkout_empty)
@@ -1041,6 +1093,7 @@ class Rules:
                      self._already_done, self._checkout_empty, self._alert_offset,
                      self._origin_location, self._produce,
                      self._superlative_tie,
+                     self._symbol_first, self._draft_no_send, self._twelve_twin,
                      self._unique_match, self._fix_arguments):
             act = rule(call, name, args, is_ask, target)
             if act is not None:
@@ -1522,6 +1575,57 @@ class Rules:
             if read not in done:
                 return RuleAction("produce", "insert", call={"name": read, "arguments": {}},
                                   note={"before": target})
+        return None
+
+    # symbol_first: a call on a stock symbol that no result shows and the person did not say (the model made it up from
+    # a company name) runs the app's listing first, while it has not been read in this turn or the history: the
+    # holdings carry the symbols, and the made-up one would be turned down as not found.
+    def _symbol_first(self, call, name, args, is_ask, target):
+        if "symbol_first" not in self.enabled or is_ask:
+            return None
+        app, sym = name.split(".")[0], args.get("symbol")
+        listing = _RELIST.get(app)
+        if not isinstance(sym, str) or not sym.strip() or listing is None or listing == name \
+                or listing in self.history_names or listing in self.turn_names:
+            return None
+        sym_words = f" {' '.join(words(sym))} "
+        seen = self.turn_seen + json.dumps([t.get("tool_results") for t in self.history], ensure_ascii=False)
+        if any(sym_words in f" {' '.join(words(t))} " for t in (seen, " ".join(self.user_history + [self.text]))):
+            return None
+        return RuleAction("symbol_first", "insert", call={"name": listing, "arguments": {}}, note={"before": name,
+                                                                                                   "symbol": sym})
+
+    # draft_no_send: the person asked for a draft ("email nháp", "để nháp") and the model sends the email anyway: not
+    # run, once (gold train: 25 requests with "nháp", no email.send in any of them).
+    def _draft_no_send(self, call, name, args, is_ask, target):
+        if "draft_no_send" not in self.enabled or is_ask or name != "email.send" or self.draft_blocked \
+                or "email.create_draft" not in self.catalog.tools or not _DRAFT_WORD.search(self.text or "") \
+                or _SEND_TOO.search(self.text or ""):
+            return None
+        self.draft_blocked = True
+        return RuleAction("draft_no_send", "block", feedback=(
+            "not executed: the person asked for a draft (nháp) to read before sending, so the email is not sent. "
+            "Use email.create_draft if the draft is not made yet; otherwise stop."))
+
+    # twelve_twin: a second create with the same tool whose time is exactly 12 hours from one already made in this
+    # turn (the model hedging between morning and evening for one spoken time) is not run, once (gold train: no such
+    # pair in 1,545 answers).
+    def _twelve_twin(self, call, name, args, is_ask, target):
+        if "twelve_twin" not in self.enabled or is_ask or self.twin_blocked \
+                or not name.endswith((".create", ".create_event")):
+            return None
+        mine = _first_time(args)
+        if mine is None or not one_clock(self.text or ""):
+            return None
+        for done, result in self.turn_log:
+            if done.get("name") != name or not _done_ok(result):
+                continue
+            other = _first_time(done.get("arguments") or {})
+            if other is not None and abs((mine - other).total_seconds()) == 12 * 3600:
+                self.twin_blocked = True
+                return RuleAction("twelve_twin", "block", note={"twin": other.isoformat()}, feedback=(
+                    f"not executed: {name} was already made for {other.isoformat()}, the same clock time 12 hours "
+                    "apart. The person asked for one; keep the one that matches the time said and do not add the other."))
         return None
 
     # superlative_tie: "the cheapest / earliest ..." shared by two or more items -> ask which one.
