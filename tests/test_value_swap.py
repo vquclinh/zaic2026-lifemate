@@ -12,7 +12,9 @@ from pathlib import Path
 from conftest import DATA_ROOT, needs_data
 
 from lifemate.synth.value_swap import (
+    call_values,
     field_values,
+    good_arg,
     has_word,
     plan_swaps,
     shape,
@@ -73,6 +75,26 @@ def test_swapped_copy_changes_every_place_but_ids_and_meta():
     assert new_tr["id"] == "q1" and swap_all({"id": "Bác Tư"}, [("Bác Tư", "X")]) == {"id": "Bác Tư"}
 
 
+def _reminder(text="Nhắc tôi tưới cây lúc tám giờ tối nha.", content="tưới cây"):
+    return {"id": "q2", "audio": "audio/q2.wav", "audio_text": text, "history": [],
+            "label": {"tool_calls": [{"name": "reminders.create",
+                                      "arguments": {"content": content, "time": "2026-03-02T20:00:00+07:00"}}],
+                      "tool_results": [{"ok": True, "reminder": {"id": "rem_05", "content": content}}]}}
+
+
+def test_free_text_arguments_swap_only_with_args_kinds():
+    state = {"_meta": {"tools": ["reminders.create"], "question_id": "q2"}, "reminders": {"reminders": []}}
+    assert dict(call_values(_reminder())) == {("arg", "reminders.create", "content", ""): "tưới cây"}
+    assert good_arg("tưới cây") and not good_arg("nhà") and not good_arg("Kuala Lumpur")
+    pool = value_pool([], [_reminder(content="mua sữa"), _reminder(content="Mua sữa"), _reminder(content="mua rau"), _reminder(content="đi bơi lội")])
+    tr = {"final_nbest": ["nhắc tôi tưới cây lúc tám giờ tối nha"], "history": {}}
+    assert plan_swaps(_reminder(), state, tr, pool, random.Random(0)) == []  # names only by default
+    assert plan_swaps(_reminder(), state, tr, pool, random.Random(0), kinds="args") == [("tưới cây", "mua sữa")]
+    twice = {"final_nbest": ["tưới cây xong rồi nhắc tôi tưới cây nha"], "history": {}}
+    assert plan_swaps(_reminder(), state, twice, pool, random.Random(0), kinds="args") == []  # said twice
+    assert shape("Minh") == shape("Lucas") and shape("Minh", True) != shape("Lucas", True)
+
+
 @needs_data
 def test_make_value_swap_on_train(tmp_path):
     ids = tmp_path / "ids.txt"
@@ -85,7 +107,11 @@ def test_make_value_swap_on_train(tmp_path):
                    env={**os.environ, "PYTHONHASHSEED": "0"})
     from lifemate.io.dataset import Split
     from lifemate.io.zaic import load_zaic_tools
-    for name in ("grpoval_w00", "grpoval_w01"):
+    subprocess.run([sys.executable, str(ROOT / "scripts/make_value_swap.py"), "--base", f"{DATA_ROOT}/train",
+                    "--ids", str(ids), "--reference", "--worlds", "2", "--copies", "1", "--out", str(out),
+                    "--prefix", "grpoval3", "--id-tag", "t", "--kinds", "args", "--drop", "0.5", "--distract", "0.35",
+                    "--shuffle", "0.5"], check=True, cwd=ROOT, env={**os.environ, "PYTHONHASHSEED": "0"})
+    for name in ("grpoval_w00", "grpoval_w01", "grpoval3_w02"):
         split = Split.load(out / name)
         assert split.samples and all(s["source_id"] in fit for s in split.samples)
         rows = {json.loads(x)["id"] for x in (out / name / "transcripts.jsonl").read_text().splitlines()}
@@ -96,3 +122,28 @@ def test_make_value_swap_on_train(tmp_path):
             for call, result in zip(s["label"]["tool_calls"], s["label"]["tool_results"]):
                 if call["name"] != "sys.ask_missing_info":
                     assert env.call(call["name"], call.get("arguments") or {}) == result
+
+
+@needs_data
+def test_measuring_copies_use_names_no_training_request_has(tmp_path):
+    out = tmp_path / "m"
+    run = [sys.executable, str(ROOT / "scripts/make_value_swap.py"), "--base", f"{DATA_ROOT}/train", "--reference",
+           "--worlds", "0", "--copies", "2", "--out", str(out), "--prefix", "devswap", "--id-tag", "m", "--kinds",
+           "both", "--measure"]
+    env = {**os.environ, "PYTHONHASHSEED": "0"}
+    fit = ROOT / "eval/splits/train_fit_seen.txt"
+    assert subprocess.run([*run, "--ids", str(fit)], cwd=ROOT, env=env, capture_output=True, check=False).returncode != 0
+    subprocess.run([*run, "--ids", str(ROOT / "eval/splits/train_dev.txt")], check=True, cwd=ROOT, env=env)
+    from lifemate.io.dataset import Split
+    from lifemate.synth.augment import Base
+    split = Split.load(out / "devswap_w00")
+    dev = set((ROOT / "eval/splits/train_dev.txt").read_text().split())
+    assert len(split.samples) >= 40 and all(s["source_id"] in dev for s in split.samples)
+    ids = fit.read_text().split()
+    train = Base.load(f"{DATA_ROOT}/train", ids)
+    known = {v.lower() for vals in value_pool((train.states[i] for i in ids if i in train.states),
+                                              train.samples(ids)).values() for v in vals}
+    for s in split.samples:  # every new name is one that no training request has, and it is in the transcript
+        pairs = s["synth"]["pairs"]
+        assert pairs and not any(new.lower() in known for _, new in pairs), (s["id"], pairs)
+        assert all(has_word(s["audio_text"], new) for _, new in pairs), s["id"]

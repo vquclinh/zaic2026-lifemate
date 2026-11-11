@@ -10,6 +10,12 @@ cached transcripts with the same names swapped. --merged-cache writes the source
 single --cache that scripts/rollouts.py reads. Every copy is replayed in the organisers' runtime (augment.py) and
 dropped when a result differs. Only training requests: a dev source stops the run. --reference uses the reference
 texts as 1-best transcripts (tests and dry runs without a cache).
+Round 24b: --kinds args swaps free-text call arguments instead of item names (value_swap.ARG_FIELDS), and --drop,
+--distract, --shuffle vary the rest of the request as make_synth does (unused apps dropped, apps of other groups
+installed, app order shuffled). The defaults (names, 0, 0, 0) rebuild the round-24 draws identically.
+--measure makes MEASURING sets instead (dev / unseen ids only, never a training pool): the new names come from the
+measured requests' own states and arguments, minus every name of the training requests, so a policy is measured on
+names it has never seen (about half the public test's state names are not in the training states).
 """
 from __future__ import annotations
 
@@ -28,11 +34,17 @@ if os.environ.get("PYTHONHASHSEED") != "0":  # set order feeds the random draws:
     os.environ["PYTHONHASHSEED"] = "0"
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
-from lifemate.io.dataset import read_jsonl, write_jsonl  # noqa: E402
-from lifemate.synth.augment import Base, Recipe, augment, used_apps  # noqa: E402
-from lifemate.synth.split import write_split  # noqa: E402
-from lifemate.synth.value_swap import plan_swaps, swapped_copy, value_pool  # noqa: E402
-from lifemate.synth.world import make_world  # noqa: E402
+from lifemate.io.dataset import read_jsonl, write_jsonl
+from lifemate.synth.augment import (
+    Base,
+    Recipe,
+    augment,
+    distractor_pool,
+    used_apps,
+)
+from lifemate.synth.split import write_split
+from lifemate.synth.value_swap import plan_swaps, swapped_copy, value_pool
+from lifemate.synth.world import make_world
 
 ROOT = Path(__file__).resolve().parents[1]
 MEASURED = ("train_dev.txt", "train_dev_unseen.txt")
@@ -46,6 +58,30 @@ def reference_row(sample: dict) -> dict:
     hist = {str(i): t.get("audio_text") or "" for i, t in enumerate(sample.get("history") or [])
             if t.get("role") == "user"}
     return {"id": sample["id"], "final_nbest": [sample.get("audio_text") or ""], "history": hist}
+
+
+# kinds whose values are people's names: only these are mixed by novel_names (mixed places or titles make no sense)
+PEOPLE = {("contacts", "contacts", "name"), ("chat_ott", "chats", "name"), ("banking", "beneficiaries", "name"),
+          ("arg", "contacts.search", "query"), ("arg", "household_chores.assign", "assignee")}
+
+
+def novel_names(values: list[str], known: set[str], mix: bool = True) -> list[str]:
+    """Names of one kind that no training request has: the given ones not in `known`, two-word proper names made of
+    the first word of one and the second word of another ("Cô Hạnh", "Anh Dũng" -> "Cô Dũng"), and those second words
+    alone ("Dũng"). Only names whose two words are capitalised are mixed: mixed words of other phrases ("rau muống",
+    "khám răng") would not make sense.
+
+    >>> novel_names(["Cô Hạnh", "Anh Dũng", "Lan", "rau muống", "giá đỗ"], {"cô hạnh", "anh dũng", "lan", "dũng"})
+    ['Anh Hạnh', 'Cô Dũng', 'Hạnh', 'giá đỗ', 'rau muống']
+    """
+    out = {v for v in values if v.lower() not in known}
+    if not mix:
+        return sorted(out)
+    pairs = [v.split() for v in values if len(v.split()) == 2 and all(w[:1].isupper() for w in v.split())]
+    firsts, seconds = sorted({a for a, _ in pairs}), sorted({b for _, b in pairs})
+    out |= {f"{a} {b}" for a in firsts for b in seconds}
+    out |= set(seconds)
+    return sorted(v for v in out if v.lower() not in known)
 
 
 def main() -> None:
@@ -65,25 +101,45 @@ def main() -> None:
     parser.add_argument("--id-tag", default="v", help="first letter of the new ids (sets made apart need other tags)")
     parser.add_argument("--merged-cache", default=None)
     parser.add_argument("--seed", type=int, default=2424)
+    parser.add_argument("--kinds", choices=("names", "args", "both"), default="names",
+                        help="item names of the state, free-text call arguments, or both")
+    parser.add_argument("--drop", type=float, default=0.0, help="chance to drop some unused apps")
+    parser.add_argument("--distract", type=float, default=0.0, help="chance to install apps of other groups")
+    parser.add_argument("--shuffle", type=float, default=0.0, help="chance to shuffle the installed apps")
+    parser.add_argument("--measure", action="store_true",
+                        help="a measuring set of dev / unseen requests with names unseen in training")
     args = parser.parse_args()
     if bool(args.cache) == args.reference:
         parser.error("give --cache, or --reference for a dry run")
 
     ids = read_ids(args.ids)
     measured = set().union(*(read_ids(ROOT / "eval/splits" / n) for n in MEASURED))
-    leaked = sorted(set(ids) & measured)
-    assert not leaked, f"dev / unseen requests are never training data, e.g. {leaked[:3]}"
+    if args.measure:
+        outside = sorted(set(ids) - measured)
+        assert not outside, f"--measure takes dev / unseen requests only, e.g. {outside[:3]}"
+        assert "grpo" not in args.prefix, "a measuring set must not look like a training pool"
+    else:
+        leaked = sorted(set(ids) & measured)
+        assert not leaked, f"dev / unseen requests are never training data, e.g. {leaked[:3]}"
     holdout = set(read_ids(args.holdout)) if args.holdout else set()
     base = Base.load(args.base, ids)
     sources = [s for s in base.samples(ids) if not used_apps(s) & holdout]
     cache = {r["id"]: r for r in read_jsonl(args.cache)} if args.cache else \
         {s["id"]: reference_row(s) for s in sources}
-    pool = value_pool(base.states[s["id"]] for s in sources)
+    pool = value_pool((base.states[s["id"]] for s in sources), sources if args.kinds != "names" else ())
+    if args.measure:
+        fit = read_ids(ROOT / "eval/splits/train_fit_seen.txt")
+        train = Base.load(args.base, fit)
+        train_pool = value_pool((train.states[i] for i in fit if i in train.states), train.samples(fit))
+        known = {v.lower() for vals in train_pool.values() for v in vals}
+        pool = {k: novel_names(pool.get(k, []) + train_pool.get(k, []), known, k[:3] in PEOPLE)
+                for k in set(pool) | set(train_pool)}
+    apps_pool = distractor_pool(base, [s["id"] for s in sources], holdout) if args.distract else {}
     stats, new_rows = {}, []
     for w in [int(x) for x in args.worlds.split(",") if x.strip()]:
         world = make_world(base.catalog, w, args.rename_p)
         rng = random.Random(zlib.crc32(f"{args.seed}:{w}".encode()))
-        recipe = Recipe(renumber=args.renumber, drop=0.0, distract=0.0, shuffle=0.0)
+        recipe = Recipe(renumber=args.renumber, drop=args.drop, distract=args.distract, shuffle=args.shuffle)
         samples, states, rows, counts = [], {}, [], Counter()
         for source in sources:
             row = cache.get(source["id"])
@@ -92,7 +148,7 @@ def main() -> None:
                 continue
             done = set()
             for c in range(args.copies):
-                pairs = plan_swaps(source, base.states[source["id"]], row, pool, rng, args.max_swaps)
+                pairs = plan_swaps(source, base.states[source["id"]], row, pool, rng, args.max_swaps, args.kinds)
                 key = tuple(sorted(new for _, new in pairs))
                 if not pairs or key in done:
                     counts["no name to swap" if not pairs else "same swap again"] += 1
@@ -104,7 +160,7 @@ def main() -> None:
                 base.states[tmp] = state
                 new_id = f"{args.id_tag}{w:03d}{c}_{source['id']}"
                 try:
-                    out, out_state, info = augment(base, sample, world, rng, recipe, {}, new_id, holdout)
+                    out, out_state, info = augment(base, sample, world, rng, recipe, apps_pool, new_id, holdout)
                 finally:
                     del base.states[tmp]
                 if out is None:
@@ -112,6 +168,8 @@ def main() -> None:
                     continue
                 out["source_id"] = source["id"]
                 out["synth"] = dict(out.get("synth") or {}, swaps=len(pairs))
+                if args.measure:  # measuring sets keep what was swapped (the checks read it)
+                    out["synth"]["pairs"] = [list(x) for x in pairs]
                 out["synth"]["ops"] = [*out["synth"].get("ops", []), "value_swap"]
                 counts["kept"] += 1
                 counts[f"swaps {len(pairs)}"] += 1

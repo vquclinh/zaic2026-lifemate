@@ -660,8 +660,178 @@ sync('round24')
 
 
 # ===================================================================================================================
+# CELL 16B · nb18_grpo_val_pool3 (H100 ~45-60 min; NOT while another cell uses the GPU; after cell 16, same session):
+#   more kinds of requests in the pool. Cells 14-16 change only item names (238 of 1,171 source requests). Here the
+#   free text a person says and a call copies (a reminder's content, a new note's title, a search query, a province,
+#   ...; value_swap.ARG_FIELDS) is swapped instead, and the rest of the request varies as in make_synth (unused apps
+#   dropped, apps of other groups installed, app order shuffled). Worlds 0, 404, 405, 3 copies each, new ids "t...".
+#   Gated like cell 16; the training pool becomes every mixed request of the three gates (pool24b.json).
+#   -> SEND the printed stats, the gate-3 table and the pool size
+# ===================================================================================================================
+import json
+R24, SYN24 = f'{OUT_ROOT}/round24', '/content/synth24'
+MERGED24B = f'{SYN24}/cache_all24.jsonl'
+assert os.path.isfile(f'{R24}/pool24.json') and os.path.isfile(MERGED24B), 'run cells 14 and 16 first (in this session)'
+r = subprocess.run('LIFEMATE_DATA_ROOT=/content/data python -m pytest -q -rfE -p no:cacheprovider tests/test_value_swap.py',
+                   shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=REPO)
+print('\n'.join(r.stdout.splitlines()[-8:]))
+assert r.returncode == 0, 'the value-swap tests failed on this runtime: send the output above'
+IT12_DIR = f'{ADAPTERS}/grpo10_it12'
+POLICY_ONLY = ['runtime.sample_seconds=null', 'runtime.asr_and_agent_seconds=null', 'llm.args.top_p=1.0',
+               'llm.args.top_k=0', 'agent.rules=[]']
+W3 = (0, 404, 405)
+MERGED24C = f'{SYN24}/cache_all24c.jsonl'   # train + grpoval + grpoval2 + grpoval3 transcripts
+if not os.path.isfile(MERGED24C):
+    sh(f'python scripts/make_value_swap.py --base /content/data/train --ids eval/splits/train_fit_seen.txt '
+       f'--holdout eval/splits/holdout_apps.txt --cache {ASR_CACHE} --worlds {",".join(map(str, W3))} --copies 3 '
+       f'--seed 2626 --id-tag t --out {SYN24} --prefix grpoval3 --kinds args --drop 0.5 --distract 0.35 --shuffle 0.5',
+       'value-swapped pool, free-text arguments')
+    with open(f'{MERGED24C}.partial', 'w') as out:
+        for path in [MERGED24B] + [f'{SYN24}/grpoval3_w{w:02d}/transcripts.jsonl' for w in W3]:
+            out.write(open(path).read())
+    os.replace(f'{MERGED24C}.partial', MERGED24C)
+for name, s in json.load(open(f'{SYN24}/grpoval3_stats.json')).items():
+    print(name, s)
+SPLITS24C = [f'{SYN24}/grpoval3_w{w:02d}' for w in W3]
+SRC24C = sorted({json.loads(l)['source_id'] for d in SPLITS24C for l in open(f'{d}/{os.path.basename(d)}.jsonl')})
+OLD_SRC = set(open(f'{R24}/gate_source_ids.txt').read().split()) | set(open(f'{R24}/gate2_source_ids.txt').read().split())
+print(len(SRC24C), 'source requests with a copy here;', len(set(SRC24C) - OLD_SRC), 'not in cells 14-16; all sources:',
+      len(set(SRC24C) | OLD_SRC))
+IDS24C = f'{R24}/gate3_source_ids.txt'
+with open(IDS24C, 'w') as f:
+    f.write('\n'.join(SRC24C) + '\n')
+GATE24C = f'{R24}/gate3_rollouts.jsonl'
+if not os.path.isfile(GATE24C):
+    sh(f"python scripts/rollouts.py --data {' '.join(SPLITS24C)} --ids {' '.join([IDS24C] * len(SPLITS24C))} "
+       f"--config {CFG} --cache {MERGED24C} --k 4 --temperature 1.0 --seed 26 --measure --out {GATE24C}.partial "
+       f"--set {flags(adapter_flags(IT12_DIR) + POLICY_ONLY)}", 'gate 3 rollouts (it12, k=4)')
+    os.replace(f'{GATE24C}.partial', GATE24C)
+    sync('round24')
+sh(f'python scripts/grpo_gate.py --rollouts {GATE24C} --min-mixed 150 --pool mixed --out {R24}/gate3', 'gate 3 report')
+print(open(f'{R24}/gate3/report.md').read())
+POOL24B = {}
+for g in ('gate', 'gate2', 'gate3'):
+    for split, ids in json.load(open(f'{R24}/{g}/pool.json'))['splits'].items():
+        POOL24B[split] = sorted(set(POOL24B.get(split, [])) | set(ids))
+json.dump(POOL24B, open(f'{R24}/pool24b.json', 'w'), indent=1)
+SRC_MIXED = set(POOL24B.get('train', []))
+for g, splits in (('gate', ['grpoval_w00', 'grpoval_w401']), ('gate2', [f'grpoval2_w{w:02d}' for w in (0, 402, 403)]),
+                  ('gate3', [f'grpoval3_w{w:02d}' for w in W3])):
+    for split in splits:
+        for l in open(f'{SYN24}/{split}/{split}.jsonl'):
+            s = json.loads(l)
+            if s['id'] in set(POOL24B.get(split, [])):
+                SRC_MIXED.add(s['source_id'])
+print({k: len(v) for k, v in POOL24B.items()}, 'mixed requests per split;', sum(map(len, POOL24B.values())),
+      'in all, from', len(SRC_MIXED), 'source requests')
+
+
+# data checks: is the pool as noisy as real speech, and does it hold the kinds of requests dev gets wrong?
+def words(text):
+    return re.sub(r'[^\w\s]', ' ', (text or '').lower()).split()
+
+
+def wer(ref, hyp):
+    d = list(range(len(hyp) + 1))
+    for i, x in enumerate(ref, 1):
+        prev, d[0] = d[0], i
+        for j, y in enumerate(hyp, 1):
+            prev, d[j] = d[j], min(d[j] + 1, d[j - 1] + 1, prev + (x != y))
+    return d[len(hyp)] / max(1, len(ref))
+
+
+import re
+TRAIN = {json.loads(l)['id']: json.loads(l) for l in open('/content/data/train/train.jsonl')}
+CACHE = {json.loads(l)['id']: json.loads(l) for l in open(ASR_CACHE)}
+FIT = open('eval/splits/train_fit_seen.txt').read().split()
+
+
+def mean_wer(ids):
+    vals = [wer(words(TRAIN[i]['audio_text']), words(CACHE[i]['final_nbest'][0])) for i in ids if i in CACHE]
+    return sum(vals) / max(1, len(vals))
+
+
+def kinds(ids):
+    calls = [TRAIN[i]['label']['tool_calls'] for i in ids]
+    n = max(1, len(calls))
+    return (f"ask {sum(any(c['name'] == 'sys.ask_missing_info' for c in cs) for cs in calls) / n:.0%}, "
+            f"2+ calls {sum(len(cs) >= 2 for cs in calls) / n:.0%}, "
+            f"history {sum(bool(TRAIN[i].get('history')) for i in ids) / n:.0%}")
+
+
+DEV_FAIL = [json.loads(l)['id'] for l in open(f'{OUT_ROOT}/round18/r24_dev/scores.jsonl')
+            if l.strip() and json.loads(l)['score'] < 0.999]
+print(f"1-best WER (cross-fit transcripts): all train_fit {mean_wer(FIT):.3f}, mixed pool sources "
+      f"{mean_wer(SRC_MIXED):.3f}  (dev with the shipped ASR: about 0.08)")
+print(f"request kinds: train_fit {kinds(FIT)} | mixed pool sources {kinds(sorted(SRC_MIXED))} | "
+      f"dev answers it12 gets wrong {kinds(DEV_FAIL)}")
+sync('round24')
+
+
+# ===================================================================================================================
+# CELL 16C · nb18_swap_measure (H100 ~10-15 min; NOT while another cell uses the GPU; any time after cell 13): a
+#   measuring set for what rank 3 trains. dev and unseen requests (measuring only, never a training pool) get names
+#   that NO training request has (scripts/make_value_swap.py --measure: the measured requests' own names and mixed
+#   people's names, minus every training name), in the cell-13 transcripts. it12 with all rules answers them and is
+#   compared with its own answers on the source requests: the drop is how much it12 leans on names it has seen
+#   (dev shares 62% of its state names with training, the public test 50%). Cell 17 measures every kept candidate
+#   on the same sets. -> SEND the printed table
+# ===================================================================================================================
+import json, shutil
+R18, R24, SYNM = f'{OUT_ROOT}/round18', f'{OUT_ROOT}/round24', '/content/synth24m'
+restore('round24'); os.makedirs(f'{R24}/swapmeasure', exist_ok=True)
+for key in ('dev', 'unseen'):
+    assert os.path.isfile(f'{R18}/r24_{key}/report.md'), 'run cell 13 first (the it12 baseline with all rules)'
+IT12_DIR = f'{ADAPTERS}/grpo10_it12'
+if not os.path.isfile(f'{IT12_DIR}/adapter_config.json'):
+    ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/grpo10_it12', ADAPTERS + '/'], check=True)
+MSETS = {'dev': 'eval/splits/train_dev.txt', 'unseen': 'eval/splits/train_dev_unseen.txt'}
+
+
+def swap_measure_set(key):
+    """(split dir, ids file, cache) of the measuring copies of `key`, built once per session."""
+    name = f'{key}swap_w00'
+    split, cache, ids = f'{SYNM}/{name}', f'{R24}/swapmeasure/cache_{key}.jsonl', f'{R24}/swapmeasure/ids_{key}.txt'
+    if not os.path.isfile(f'{split}/{name}.jsonl'):
+        sh(f'python scripts/make_value_swap.py --base /content/data/train --ids {MSETS[key]} '
+           f'--cache {R18}/asr_base_{key}.jsonl --worlds 0 --copies 4 --seed 2727 --id-tag m --prefix {key}swap '
+           f'--kinds both --measure --out {SYNM}', f'measuring copies ({key})')
+    rows = [json.loads(l) for l in open(f'{split}/{name}.jsonl')]
+    with open(ids, 'w') as f:
+        f.write('\n'.join(r['id'] for r in rows) + '\n')
+    if not os.path.isfile(cache):   # run_eval rewrites its cache: each run gets a copy
+        with open(cache, 'w') as out:
+            out.write(open(f'{split}/transcripts.jsonl').read())
+    return split, ids, cache, sorted({r['source_id'] for r in rows})
+
+
+def swap_measure(key, adapter, out):
+    """Mean score of `adapter` (all rules) on the measuring copies of `key`."""
+    split, ids, cache, _ = swap_measure_set(key)
+    if not os.path.isfile(f'{out}/report.md'):
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        shutil.copy(cache, f'{out}.cache.jsonl')
+        sh(f'python eval/run_eval.py --data {split} --config {CFG} --ids {ids} --out {out} '
+           f'--asr-cache {out}.cache.jsonl --set {flags(adapter_flags(adapter))}', f'measure {key} {os.path.basename(out)}')
+        sync('round24')
+    rows = [json.loads(l) for l in open(f'{out}/scores.jsonl') if l.strip()]
+    return sum(r['score'] for r in rows) / len(rows), len(rows)
+
+
+for key in MSETS:
+    _, _, _, sources = swap_measure_set(key)
+    base_rows = {json.loads(l)['id']: json.loads(l)['score'] for l in open(f'{R18}/r24_{key}/scores.jsonl') if l.strip()}
+    src = sum(base_rows[s] for s in sources) / len(sources)
+    score, n = swap_measure(key, IT12_DIR, f'{R24}/swapmeasure/it12_{key}')
+    print(f'{key}: it12 on {len(sources)} source requests {100 * src:.2f}; on their {n} copies with unseen names '
+          f'{100 * score:.2f} ({100 * (score - src):+.2f})')
+sync('round24')
+
+
+# ===================================================================================================================
 # CELL 17 · nb18_grpo24 (H100, several hours, resumable: run it again after a disconnect and it continues; NOT while
-#   another cell uses the GPU; after cell 16): GRPO from it12 on the mixed pool of cell 16, round 10's trainer and
+#   another cell uses the GPU; after cell 16B, same session): GRPO from it12 on the mixed pool of cells 15, 16 and 16B
+#   (pool24b.json; the run lives in runs/round24/grpo_b, apart from the first start on cell 16's pool), round 10's trainer and
 #   settings (lr 5e-6, KL 0.04 to it12, 8 optimizer steps per iteration, 8 answers per request, no rules while
 #   sampling) with 128 requests per iteration (the pool is smaller than round 10's). After iterations 4, 8 and 12 the
 #   adapter answers dev and unseen as a submission (all rules on, the cell-13 transcripts) and is compared sample by
@@ -670,10 +840,12 @@ sync('round24')
 # ===================================================================================================================
 import json, shutil
 from lifemate.training.grpo import iteration_prompts
+assert 'swap_measure' in globals(), 'run cell 16C first (in this session): cell 17 uses its helpers'
 R18, R24, SYN24 = f'{OUT_ROOT}/round18', f'{OUT_ROOT}/round24', '/content/synth24'
 restore('round24')
-MERGED24B = f'{SYN24}/cache_all24.jsonl'
-assert os.path.isfile(f'{R24}/pool24.json') and os.path.isfile(MERGED24B), 'run cell 16 first (in this session)'
+MERGED24C = f'{SYN24}/cache_all24c.jsonl'
+assert os.path.isfile(f'{R24}/pool24b.json') and os.path.isfile(MERGED24C), 'run cell 16B first (in this session)'
+RG = f'{R24}/grpo_b'   # a run folder of its own: a start on cell 16's pool (runs/round24/it1) is left aside
 for key in ('dev', 'unseen'):
     assert os.path.isfile(f'{R18}/r24_{key}/report.md'), 'run cell 13 first (the it12 baseline with all rules)'
 IT12_DIR = f'{ADAPTERS}/grpo10_it12'
@@ -681,9 +853,9 @@ POLICY_ONLY = ['runtime.sample_seconds=null', 'runtime.asr_and_agent_seconds=nul
                'llm.args.top_k=0', 'agent.rules=[]']
 SPLIT_DIRS = {'train': '/content/data/train', **{os.path.basename(d): d for d in glob.glob(f'{SYN24}/grpoval*_w*')
                                                   if os.path.isdir(d)}}
-POOL24 = json.load(open(f'{R24}/pool24.json'))
+POOL24 = json.load(open(f'{R24}/pool24b.json'))
 pool = [(name, sid) for name, ids in POOL24.items() for sid in ids]
-assert all(name in SPLIT_DIRS for name, _ in pool), 'a pool split is missing: run cells 14 and 16 in this session'
+assert all(name in SPLIT_DIRS for name, _ in pool), 'a pool split is missing: run cells 14, 16 and 16B in this session'
 ITERS24, BATCH24, G24, SEED24, EVAL24 = 12, 128, 8, 24, (4, 8, 12)
 # a small pool can dip early and recover later: by default every iteration runs and 4, 8 and 12 are all measured;
 # set True to stop after iteration 4 when it is more than 1 point below it12 on average (round 10's rule)
@@ -700,10 +872,10 @@ BASE24 = {key: score_of(f'{R18}/r24_{key}') for key in SETS}
 print(len(pool), 'pool requests; it12 with all rules:', {k: round(100 * v, 2) for k, v in BASE24.items()})
 DELTA24 = {}
 for it in range(1, ITERS24 + 1):
-    d = f'{R24}/it{it}'
+    d = f'{RG}/it{it}'
     os.makedirs(d, exist_ok=True)
-    prev = IT12_DIR if it == 1 else f'{R24}/it{it - 1}/trained/adapter'
-    state = None if it == 1 else f'{R24}/it{it - 1}/trained/optimizer.pt'
+    prev = IT12_DIR if it == 1 else f'{RG}/it{it - 1}/trained/adapter'
+    state = None if it == 1 else f'{RG}/it{it - 1}/trained/optimizer.pt'
     if not os.path.isfile(f'{d}/trained/train_info.json'):
         assert it == 1 or os.path.isfile(state), f'{state} missing: the run cannot continue the optimizer state'
         by_split = {}
@@ -714,7 +886,7 @@ for it in range(1, ITERS24 + 1):
                 f.write('\n'.join(ids) + '\n')
         if not os.path.isfile(f'{d}/rollouts.jsonl'):
             sh(f"python scripts/rollouts.py --data {' '.join(SPLIT_DIRS[n] for n in by_split)} "
-               f"--ids {' '.join(f'{d}/ids_{n}.txt' for n in by_split)} --config {CFG} --cache {MERGED24B} "
+               f"--ids {' '.join(f'{d}/ids_{n}.txt' for n in by_split)} --config {CFG} --cache {MERGED24C} "
                f"--k {G24} --temperature 1.0 --seed {SEED24 * 100 + it} --sampled --out {d}/rollouts.jsonl.partial "
                f"--set {flags(adapter_flags(prev) + POLICY_ONLY)}", f'it{it} rollouts')
             os.replace(f'{d}/rollouts.jsonl.partial', f'{d}/rollouts.jsonl')
@@ -726,7 +898,7 @@ for it in range(1, ITERS24 + 1):
         if it > 1 and os.path.isfile(state):   # keep only the latest optimizer state (local and Drive)
             os.remove(state)
             ensure_drive()
-            old = f'{DRIVE_RUNS}/round24/it{it - 1}/trained/optimizer.pt'
+            old = f'{DRIVE_RUNS}/round24/grpo_b/it{it - 1}/trained/optimizer.pt'
             if os.path.isfile(old):
                 os.remove(old)
     info = json.load(open(f'{d}/trained/train_info.json'))
@@ -738,7 +910,7 @@ for it in range(1, ITERS24 + 1):
     if it in EVAL24:
         DELTA24[it] = {}
         for key in SETS:
-            out = f'{R24}/{key}_it{it}'
+            out = f'{RG}/{key}_it{it}'
             if not os.path.isfile(f'{out}/report.md'):
                 sh(f'python eval/run_eval.py --data /content/data/train --config {CFG} --ids {SETS[key]} --out {out} '
                    f'--asr-cache {R18}/asr_base_{key}.jsonl --set {flags(adapter_flags(f"{d}/trained/adapter"))}',
@@ -747,21 +919,27 @@ for it in range(1, ITERS24 + 1):
             DELTA24[it][key] = score_of(out) - BASE24[key]
         print(f"  it{it} with all rules: dev {100 * DELTA24[it]['dev']:+.2f}, unseen {100 * DELTA24[it]['unseen']:+.2f} "
               f"points vs it12", flush=True)
+        for key in SETS:   # the cell-16C copies with names no training request has (a diagnostic, not the keep rule)
+            if os.path.isfile(f'{R24}/swapmeasure/it12_{key}/report.md'):
+                new_s, _ = swap_measure(key, f'{d}/trained/adapter', f'{RG}/swap_{key}_it{it}')
+                old_s, n = swap_measure(key, IT12_DIR, f'{R24}/swapmeasure/it12_{key}')
+                DELTA24[it][f'{key}_swap'] = new_s - old_s
+                print(f"    unseen-name copies of {key} ({n}): {100 * (new_s - old_s):+.2f} points vs it12", flush=True)
         if EARLY_STOP24 and it == EVAL24[0] and (DELTA24[it]['dev'] + DELTA24[it]['unseen']) / 2 < -0.01:
             print('early stop: the first measured iteration is more than 1 point below it12 on average')
             break
 for key in SETS:
-    runs = ' '.join(f'{R24}/{key}_it{it}' for it in DELTA24)
-    sh(f'python eval/compare_runs.py {R18}/r24_{key} {runs} --base {R18}/r24_{key} --out {R24}/cmp_{key}.md',
+    runs = ' '.join(f'{RG}/{key}_it{it}' for it in DELTA24)
+    sh(f'python eval/compare_runs.py {R18}/r24_{key} {runs} --base {R18}/r24_{key} --out {RG}/cmp_{key}.md',
        f'compare {key}')
-    print(f'## {key}: it12 (first row) vs GRPO iterations'); print(open(f'{R24}/cmp_{key}.md').read())
+    print(f'## {key}: it12 (first row) vs GRPO iterations'); print(open(f'{RG}/cmp_{key}.md').read())
 kept = [it for it in DELTA24 if DELTA24[it]['dev'] > 0 and DELTA24[it]['unseen'] > 0]
 CHOICE24 = max(kept, key=lambda it: DELTA24[it]['dev'] + DELTA24[it]['unseen']) if kept else None
-json.dump({'delta': DELTA24, 'choice': CHOICE24}, open(f'{R24}/choice.json', 'w'), indent=1)
+json.dump({'delta': DELTA24, 'choice': CHOICE24}, open(f'{RG}/choice.json', 'w'), indent=1)
 if CHOICE24:
     dest = f'{ADAPTERS}/grpo24_it{CHOICE24}'
     if not os.path.isfile(f'{dest}/adapter_config.json'):
-        shutil.copytree(f'{R24}/it{CHOICE24}/trained/adapter', dest)
+        shutil.copytree(f'{RG}/it{CHOICE24}/trained/adapter', dest)
     ensure_drive(); subprocess.run(['rsync', '-a', dest, f'{DRIVE_RUNS}/adapters/'], check=True)
     print(f'kept: grpo24_it{CHOICE24} (saved to Drive adapters/)')
 else:
