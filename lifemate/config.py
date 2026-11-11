@@ -77,7 +77,7 @@ DEFAULT_RULES = ("produce", "no_reread", "weather_branch", "superlative_tie", "s
                  "rule_check", "scene_status", "camera_branch", "payment_unsaid", "contact_known",
                  "meeting_list_ask", "meeting_time", "calc_clock", "note_list_first", "note_tie_ask",
                  "arm_mode_ask", "lottery_number_ask", "unit_dimension",
-                 "package_tie_ask")
+                 "package_tie_ask", "meeting_start_ask", "goal_steps_ask", "reward_tie_ask")
 # = all of agent/rules.py RULE_NAMES (tests/test_round13.py checks it): the seven of round 12 (public 67.70), the
 # four of round 14 (public 68.85; dev/unseen losses were run-to-run drift with no rule in the trace) and event_end of
 # round 16 (end = start + 1 h on calendar events of the "seq2" data batch) and days_hours of round 17 (a stay said in

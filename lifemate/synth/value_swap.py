@@ -269,3 +269,9 @@ def swapped_copy(sample: dict, state: dict, transcripts: dict | None, pairs: lis
     new_tr = None if transcripts is None else {k: (swap_all(v, pairs) if k in ("final_nbest", "history") else v)
                                                for k, v in transcripts.items()}
     return swap_all(sample, pairs), new_state, new_tr
+
+
+def signature(sample: dict, state: dict) -> str:
+    """What a copy changes: the request without its ids and bookkeeping, and the app state without _meta."""
+    keep = {k: v for k, v in sample.items() if k not in ("id", "source_id", "synth", "audio")}
+    return json.dumps([keep, {k: v for k, v in state.items() if k != "_meta"}], sort_keys=True, ensure_ascii=False)

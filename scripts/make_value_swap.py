@@ -16,6 +16,9 @@ installed, app order shuffled). The defaults (names, 0, 0, 0) rebuild the round-
 --measure makes MEASURING sets instead (dev / unseen ids only, never a training pool): the new names come from the
 measured requests' own states and arguments, minus every name of the training requests, so a policy is measured on
 names it has never seen (about half the public test's state names are not in the training states).
+Round 24d: --kinds none swaps nothing: the copies vary only the app state and the tool names (--drop, --distract,
+--shuffle, the world, renumbered ids) and keep the source's transcripts, so requests the recogniser misheard (no
+name can be swapped in a misheard 1-best) also get copies. A copy equal to its source or to an earlier copy is skipped.
 """
 from __future__ import annotations
 
@@ -43,7 +46,7 @@ from lifemate.synth.augment import (
     used_apps,
 )
 from lifemate.synth.split import write_split
-from lifemate.synth.value_swap import plan_swaps, swapped_copy, value_pool
+from lifemate.synth.value_swap import plan_swaps, signature, swapped_copy, value_pool
 from lifemate.synth.world import make_world
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -101,7 +104,7 @@ def main() -> None:
     parser.add_argument("--id-tag", default="v", help="first letter of the new ids (sets made apart need other tags)")
     parser.add_argument("--merged-cache", default=None)
     parser.add_argument("--seed", type=int, default=2424)
-    parser.add_argument("--kinds", choices=("names", "args", "both"), default="names",
+    parser.add_argument("--kinds", choices=("names", "args", "both", "none"), default="names",
                         help="item names of the state, free-text call arguments, or both")
     parser.add_argument("--drop", type=float, default=0.0, help="chance to drop some unused apps")
     parser.add_argument("--distract", type=float, default=0.0, help="chance to install apps of other groups")
@@ -146,11 +149,14 @@ def main() -> None:
             if row is None:
                 counts["no transcript"] += 1
                 continue
-            done = set()
+            done = {signature(source, base.states[source["id"]])} if args.kinds == "none" else set()
             for c in range(args.copies):
-                pairs = plan_swaps(source, base.states[source["id"]], row, pool, rng, args.max_swaps, args.kinds)
-                key = tuple(sorted(new for _, new in pairs))
-                if not pairs or key in done:
+                if args.kinds == "none":
+                    pairs, key = [], None
+                else:
+                    pairs = plan_swaps(source, base.states[source["id"]], row, pool, rng, args.max_swaps, args.kinds)
+                    key = tuple(sorted(new for _, new in pairs))
+                if args.kinds != "none" and (not pairs or key in done):
                     counts["no name to swap" if not pairs else "same swap again"] += 1
                     continue
                 done.add(key)
@@ -166,11 +172,18 @@ def main() -> None:
                 if out is None:
                     counts[f"dropped: {info['dropped']}"] += 1
                     continue
+                if args.kinds == "none":
+                    key = signature(out, out_state)
+                    if key in done:
+                        counts["same copy again"] += 1
+                        continue
+                    done.add(key)
                 out["source_id"] = source["id"]
                 out["synth"] = dict(out.get("synth") or {}, swaps=len(pairs))
                 if args.measure:  # measuring sets keep what was swapped (the checks read it)
                     out["synth"]["pairs"] = [list(x) for x in pairs]
-                out["synth"]["ops"] = [*out["synth"].get("ops", []), "value_swap"]
+                if pairs:
+                    out["synth"]["ops"] = [*out["synth"].get("ops", []), "value_swap"]
                 counts["kept"] += 1
                 counts[f"swaps {len(pairs)}"] += 1
                 samples.append(out)

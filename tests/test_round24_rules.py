@@ -164,3 +164,49 @@ def test_robot_stop_on_a_condition_about_something_else():
     assert not robot_stop_only("Nếu nó còn ở phòng khách thì cho robot dừng lại.")
     assert not robot_stop_only("Hễ robot xong phòng ngủ thì cho nó dừng.")
     assert not robot_stop_only("Nếu khách tới cho robot dừng lại.")  # no "thì": left as before
+
+
+# round 24c: asks for a value the request leaves open (invented data)
+CAT2 = Catalog({"apps": [
+    {"id": "video_meeting", "name_vi": "Họp", "tools": [_tool("video_meeting.create", "write", ["title", "start"])]},
+    {"id": "fitness", "name_vi": "Sức khoẻ", "tools": [_tool("fitness.set_goal", "write", ["steps"])]},
+    {"id": "loyalty", "name_vi": "Điểm", "tools": [_tool("loyalty.get_points", "read"),
+                                                  _tool("loyalty.redeem", "write", ["program", "reward_id"])]},
+]})
+
+
+def test_meeting_start_ask():
+    create = {"name": "video_meeting.create", "arguments": {"title": "Họp tổ", "start": "2026-03-03T09:00:00+07:00"}}
+    r = Rules(CAT2, _sample(), "Tạo giúp tôi một phòng họp online cho buổi họp tổ ngày mai nhé.", ["meeting_start_ask"])
+    assert r.before(create).kind == "block"
+    assert r.before(create).call["arguments"] == {"tool_name": "video_meeting.create", "params": ["start"]}
+    for text in ("Mở phòng họp online lúc chín giờ sáng mai nhé.", "Tạo phòng họp cho cuộc đó, đúng giờ đó luôn.",
+                 "Tạo phòng họp trước buổi phỏng vấn một tiếng."):
+        assert Rules(CAT2, _sample(), text, ["meeting_start_ask"]).before(create) is None, text
+
+
+def test_goal_steps_ask():
+    goal = {"name": "fitness.set_goal", "arguments": {"steps": 5000}}
+    for text in ("Mục tiêu tám nghìn bước cao quá, hạ xuống giùm tôi.", "Cái mục tiêu bước nâng lên giùm chị nha."):
+        assert Rules(CAT2, _sample(), text, ["goal_steps_ask"]).before(goal).kind == "block", text
+    for text in ("Hạ mục tiêu xuống năm nghìn bước nhé.", "Đặt mục tiêu bằng hôm đi nhiều nhất tuần này."):
+        assert Rules(CAT2, _sample(), text, ["goal_steps_ask"]).before(goal) is None, text
+
+
+POINTS = {"ok": True, "programs": [{"id": "prog_7", "name": "SaoPoint", "rewards": [
+    {"id": "rw_1", "name": "Voucher Sao Mai 100.000đ"}, {"id": "rw_2", "name": "Voucher Sao Mai 50.000đ"},
+    {"id": "rw_3", "name": "Ly trà sữa miễn phí"}]}]}
+
+
+def test_reward_tie_ask():
+    redeem = {"name": "loyalty.redeem", "arguments": {"program": "prog_7", "reward_id": "rw_1"}}
+    r = Rules(CAT2, _sample(), "Đổi điểm lấy voucher Sao Mai cho chị nha.", ["reward_tie_ask"])
+    r.record({"name": "loyalty.get_points", "arguments": {}}, POINTS)
+    act = r.before(redeem)
+    assert act.kind == "block" and act.note["tied"] == ["rw_1", "rw_2"]
+    for text in ("Đổi voucher Sao Mai một trăm nghìn nha.", "Đổi cái voucher giá trị cao nhất nha.", "Đổi ly trà sữa nha."):
+        r = Rules(CAT2, _sample(), text, ["reward_tie_ask"])
+        r.record({"name": "loyalty.get_points", "arguments": {}}, POINTS)
+        call = redeem if "trà" not in text else {"name": "loyalty.redeem", "arguments": {"program": "prog_7",
+                                                                                         "reward_id": "rw_3"}}
+        assert r.before(call) is None, text

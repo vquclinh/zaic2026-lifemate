@@ -181,6 +181,11 @@ answer worse; public: 0 fires):
     meeting_time      that ask, one clock time said and exactly one meeting     gold: "họp tám giờ" with one at 8:00
                       this turn listed at it: join it (replace)                 joins; two at 13:00 -> ask; unseen +1
     calc_clock        a calculator expression with "9:30" or a date: block      gold: the 9 expressions are numbers
+    meeting_start_ask video_meeting.create when the request says no time (no    gold: 5 / 5 such creates ask, the 15
+                      clock, "đúng giờ đó", "trước ... một tiếng"): asked last   others say a time; unseen +1
+    goal_steps_ask    fitness.set_goal raised / lowered by no number: asked     gold: 4 / 4 ask, 13 others act
+    reward_tie_ask    loyalty.redeem whose words fit two rewards of the program  gold: "voucher MinhMart" 2 / 2 ask,
+                      and no amount or "nhất" picks one: asked last              22 redeems act; dev +1
 
 Measured and dropped in round 18: reading the wallet balance before the first write of a "ví đủ" request (gold does it
 in 36 of 37, but the model already does too: 0 fires on dev, unseen and public, 2 gold answers changed).
@@ -216,7 +221,8 @@ RULE_NAMES = ("produce", "no_reread", "weather_branch", "superlative_tie", "span
               "log_past", "relist_once", "door_not_camera", "rule_check", "scene_status", "camera_branch",
               "payment_unsaid", "contact_known", "meeting_list_ask", "meeting_time", "calc_clock",
               "note_list_first", "note_tie_ask", "arm_mode_ask", "lottery_number_ask", "unit_dimension",
-              "package_tie_ask")
+              "package_tie_ask", "meeting_start_ask", "goal_steps_ask",
+              "reward_tie_ask")
 
 
 # =====================================================================================================================
@@ -961,6 +967,72 @@ def shared_name_tie(text: str, chosen: dict, items: list[dict]) -> list[dict]:
     return [it for it in items if it is not chosen and match <= words_of(it.get("name"))]
 
 
+# meeting_start_ask: a new online meeting whose time the request leaves open
+_MEETING_ANCHOR = re.compile(
+    rf"đúng giờ|giờ (?:đó|đấy|ấy|nớ|mới|cũ)|cùng giờ|trên lịch|cho (?:buổi|cuộc|cái) (?:đó|đấy|ấy|này|nớ)|"
+    rf"(?:trước|sau)\b.{{0,40}}?(?:{NUM}|\d+)\s*(?:tiếng|phút|giờ)", re.IGNORECASE)
+
+
+def says_clock(text: str) -> bool:
+    """A clock time is said anywhere in `text`.
+
+    >>> says_clock("mở phòng họp lúc ba giờ chiều mai"), says_clock("tạo phòng họp cho buổi rà soát ngày mai")
+    (True, False)
+    """
+    t = (text or "").lower()
+    return any(parse_clock(t[i:]) for i in [0] + [m.end() for m in re.finditer(r"\s+", t)])
+
+
+def meeting_time_open(text: str) -> bool:
+    """The request creates a meeting but says no time: no clock, no "đúng giờ đó", no "trước ... một tiếng".
+
+    >>> meeting_time_open("Tạo giúp anh một phòng họp online cho buổi rà soát ngày mai nhé.")
+    True
+    >>> [meeting_time_open(x) for x in ("Mở phòng họp online đúng giờ đó nhé.", "Tạo phòng họp trước giờ đó một tiếng.",
+    ...                                  "Mở phòng họp lúc chín giờ sáng mai.")]
+    [False, False, False]
+    """
+    return not says_clock(text) and not _MEETING_ANCHOR.search(text or "")
+
+
+# goal_steps_ask: "hạ / nâng / đổi mục tiêu" with no number after it and nothing to take it from
+_GOAL_VERB = re.compile(r"\b(?:hạ|giảm|nâng|tăng|đổi)\b", re.IGNORECASE)
+_GOAL_DAY = re.compile(rf"\b(?:thứ|mùng|ngày)\s+(?:{NUM}|\d+)\b", re.IGNORECASE)
+_GOAL_NUMBER = re.compile(rf"\d|\b(?:{NUM})\b|nghìn|ngàn|chục|trăm", re.IGNORECASE)
+_GOAL_ANCHOR = re.compile(r"\by\b|bằng|y chang|số đó|cao hơn|thấp hơn|nhiều nhất|ít nhất|nửa|\bnhư\b|gấp", re.IGNORECASE)
+
+
+def goal_number_open(text: str) -> bool:
+    """A step goal is raised, lowered or changed with no number after the verb and no "bằng / y / số đó" to take one
+    from (a number before the verb is the current goal: "mục tiêu sáu nghìn nớ cao rứa, hạ xuống").
+
+    >>> goal_number_open("Mục tiêu sáu nghìn bước cao quá, hạ xuống giúp em."), goal_number_open("Hạ xuống năm nghìn nha.")
+    (True, False)
+    >>> goal_number_open("Thứ tư chị chạy bộ rồi, mục tiêu bước nâng lên nha."), goal_number_open("Hạ bằng hôm qua.")
+    (True, False)
+    """
+    t = _GOAL_DAY.sub(" ", text or "")
+    m = _GOAL_VERB.search(t)
+    return bool(m) and not _GOAL_NUMBER.search(t[m.end():]) and not _GOAL_ANCHOR.search(t)
+
+
+# reward_tie_ask: the reward named by words two rewards of the program share ("voucher MinhMart")
+_REWARD_PICK = re.compile(rf"\d|\b(?:{NUM})\b|nghìn|ngàn|chục|trăm|\bnhất\b|\bk\b", re.IGNORECASE)
+
+
+def reward_tie(text: str, chosen: dict, rewards: list[dict]) -> list[dict]:
+    """Other rewards that the words naming the chosen one fit too, when no amount or extreme ("cao nhất") picks one.
+
+    >>> rw = [{"id": "r1", "name": "Voucher Sao Mai 100.000đ"}, {"id": "r2", "name": "Voucher Sao Mai 50.000đ"},
+    ...       {"id": "r3", "name": "Ly trà sữa"}]
+    >>> [x["id"] for x in reward_tie("đổi điểm lấy voucher Sao Mai nha", rw[0], rw)], reward_tie("lấy voucher năm chục", rw[1], rw)
+    (['r2'], [])
+    """
+    if _REWARD_PICK.search(text or ""):
+        return []
+    return shared_name_tie(text, chosen, rewards)
+
+
 def _list_entries(result) -> list[dict]:
     """Every object inside a list of a result (portfolio holdings have a symbol and no id)."""
     out: list[dict] = []
@@ -1376,6 +1448,7 @@ class Rules:
                      self._payment_unsaid, self._contact_known, self._meeting_list_ask, self._meeting_time,
                      self._calc_clock, self._note_list_first, self._note_tie_ask, self._arm_mode_ask,
                      self._lottery_number_ask, self._unit_dimension, self._package_tie_ask,
+                     self._meeting_start_ask, self._goal_steps_ask, self._reward_tie_ask,
                      self._unique_match, self._fix_arguments):
             act = rule(call, name, args, is_ask, target)
             if act is not None:
@@ -2186,6 +2259,48 @@ class Rules:
         return self._ask_later("package_tie_ask", name, "tracking_id",
                                {"tied": [str(it.get("tracking_id")) for it in [chosen, *tied]]},
                                f"the words naming the shipment fit {len(tied) + 1} shipments ({names})")
+
+    # meeting_start_ask: video_meeting.create when the request says no time (gold train: the 5 creates with no clock,
+    # no "đúng giờ đó" and no "trước ... một tiếng" all ask for start; the 15 others give one).
+    def _meeting_start_ask(self, call, name, args, is_ask, target):
+        if "meeting_start_ask" not in self.enabled or is_ask or name != "video_meeting.create":
+            return None
+        if not meeting_time_open(self.text):
+            return None
+        return self._ask_later("meeting_start_ask", name, "start", {"start": args.get("start")},
+                               "the request says no time for the meeting")
+
+    # goal_steps_ask: fitness.set_goal when the request raises / lowers the goal by no number (gold train: 4 / 4 ask;
+    # the 13 with a number, "bằng ...", "y số ..." or a computed goal act).
+    def _goal_steps_ask(self, call, name, args, is_ask, target):
+        if "goal_steps_ask" not in self.enabled or is_ask or name != "fitness.set_goal":
+            return None
+        if not goal_number_open(self.text):
+            return None
+        return self._ask_later("goal_steps_ask", name, "steps", {"steps": args.get("steps")},
+                               "the request changes the step goal but says no number")
+
+    # reward_tie_ask: loyalty.redeem whose reward the request names by words another reward of the program shares
+    # (gold train: "voucher MinhMart" with a 100.000đ and a 50.000đ voucher asks 2 / 2; with an amount or "cao nhất"
+    # said, or words of one reward, the 22 redeems act).
+    def _reward_tie_ask(self, call, name, args, is_ask, target):
+        if "reward_tie_ask" not in self.enabled or is_ask or name != "loyalty.redeem":
+            return None
+        logs = [(c, r) for turn in self.history
+                for c, r in zip(turn.get("tool_calls") or [], turn.get("tool_results") or [])] + self.turn_log
+        programs = [p for c, r in logs if c.get("name") == "loyalty.get_points" and isinstance(r, dict)
+                    for p in (r.get("programs") or []) if isinstance(p, dict)]
+        program = next((p for p in reversed(programs) if str(args.get("program")) in (str(p.get("id")), str(p.get("name")))), None)
+        rewards = [x for x in (program or {}).get("rewards") or [] if isinstance(x, dict)]
+        chosen = next((x for x in rewards if str(x.get("id")) == str(args.get("reward_id"))), None)
+        if chosen is None:
+            return None
+        tied = reward_tie(self.text, chosen, rewards)
+        if not tied:
+            return None
+        return self._ask_later("reward_tie_ask", name, "reward_id",
+                               {"tied": [str(x.get("id")) for x in [chosen, *tied]]},
+                               "the words naming the reward fit " + ", ".join(str(x.get("name")) for x in [chosen, *tied]))
 
     # ask_later: note_tie_ask, arm_mode_ask, lottery_number_ask and package_tie_ask find a value the request leaves open. Gold asks
     # for it as the last step, after the other parts of the request (train_1476: the alerts are read and marked seen,

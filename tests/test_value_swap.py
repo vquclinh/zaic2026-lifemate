@@ -18,6 +18,7 @@ from lifemate.synth.value_swap import (
     has_word,
     plan_swaps,
     shape,
+    signature,
     swap_all,
     swap_text,
     swapped_copy,
@@ -147,3 +148,38 @@ def test_measuring_copies_use_names_no_training_request_has(tmp_path):
         pairs = s["synth"]["pairs"]
         assert pairs and not any(new.lower() in known for _, new in pairs), (s["id"], pairs)
         assert all(has_word(s["audio_text"], new) for _, new in pairs), s["id"]
+
+
+@needs_data
+def test_state_only_copies_keep_the_transcripts_and_replay(tmp_path):
+    ids = tmp_path / "ids.txt"
+    fit = (ROOT / "eval/splits/train_fit_seen.txt").read_text().split()[:200]
+    ids.write_text("\n".join(fit))
+    out = tmp_path / "synth"
+    subprocess.run([sys.executable, str(ROOT / "scripts/make_value_swap.py"), "--base", f"{DATA_ROOT}/train",
+                    "--ids", str(ids), "--reference", "--worlds", "0,3", "--copies", "2", "--out", str(out),
+                    "--prefix", "grpoval4", "--id-tag", "n", "--kinds", "none", "--drop", "0.5", "--distract", "0.35",
+                    "--shuffle", "0.5"], check=True, cwd=ROOT, env={**os.environ, "PYTHONHASHSEED": "0"})
+    from lifemate.io.dataset import Split
+    from lifemate.io.zaic import load_zaic_tools
+    from lifemate.synth.augment import Base
+    base = Base.load(f"{DATA_ROOT}/train", fit)
+    for name in ("grpoval4_w00", "grpoval4_w03"):
+        split = Split.load(out / name)
+        assert len(split.samples) >= 100
+        rows = {json.loads(x)["id"]: json.loads(x) for x in (out / name / "transcripts.jsonl").read_text().splitlines()}
+        zaic = load_zaic_tools(split.split_dir, split.name)
+        states = Base.load(out / name).states
+        seen = set()
+        for s in split.samples:
+            src = next(x for x in base.samples([s["source_id"]]))
+            assert rows[s["id"]]["final_nbest"][0] == src["audio_text"] and "value_swap" not in s["synth"]["ops"]
+            sig = signature(s, states[s["id"]])
+            if name.endswith("w00"):  # world 0: a copy always changes something, and never repeats
+                assert s["synth"]["ops"] and (s["source_id"], sig) not in seen
+            seen.add((s["source_id"], sig))
+        for s in split.samples[:40]:
+            env = zaic.tool_env(s["id"])
+            for call, result in zip(s["label"]["tool_calls"], s["label"]["tool_results"]):
+                if call["name"] != "sys.ask_missing_info":
+                    assert env.call(call["name"], call.get("arguments") or {}) == result
