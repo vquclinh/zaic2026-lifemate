@@ -853,10 +853,27 @@ sync('round24')
 #   the pool keeps 600 requests). -> SEND everything printed
 # ===================================================================================================================
 import glob, json, random
-assert 'mean_wer' in globals() and 'swap_measure' in globals(), 'run cells 16B and 16C first (in this session)'
+assert 'wer' in globals() and 'DEV_FAIL' in globals() and 'swap_measure' in globals(), \
+    'run cells 16B and 16C first (in this session)'
 assert os.path.isfile(f'{R24}/pool24b.json') and os.path.isfile(MERGED24C), 'run cell 16B first (in this session)'
 W4 = (0, 406)
-HOLDOUT = set(open('eval/splits/holdout_apps.txt').read().split())
+# the data-check helpers of cell 16B, on the train rows (a session that ran an older 16B has them on another name)
+TRAIN_ROWS = {json.loads(l)['id']: json.loads(l) for l in open('/content/data/train/train.jsonl')}
+
+
+def mean_wer(ids):
+    vals = [wer(words(TRAIN_ROWS[i]['audio_text']), words(CACHE[i]['final_nbest'][0])) for i in ids if i in CACHE]
+    return sum(vals) / max(1, len(vals))
+
+
+def kinds(ids):
+    calls = [TRAIN_ROWS[i]['label']['tool_calls'] for i in ids]
+    n = max(1, len(calls))
+    return (f"ask {sum(any(c['name'] == 'sys.ask_missing_info' for c in cs) for cs in calls) / n:.0%}, "
+            f"2+ calls {sum(len(cs) >= 2 for cs in calls) / n:.0%}, "
+            f"history {sum(bool(TRAIN_ROWS[i].get('history')) for i in ids) / n:.0%}")
+
+
 WER_SRC = {i: wer(words(TRAIN_ROWS[i]['audio_text']), words(CACHE[i]['final_nbest'][0])) for i in FIT if i in CACHE}
 NOISY = sorted(i for i, v in WER_SRC.items() if v > 0)
 print(f'{len(NOISY)} of {len(WER_SRC)} train_fit requests have a wrong word in the cross-fit 1-best '
