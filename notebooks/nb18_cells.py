@@ -609,3 +609,161 @@ report += (f"\nsources: mixed {src.get('mixed', 0)}/{src.get('requests', 0)} ({s
 open(f'{R24}/gate/report.md', 'w').write(report)
 print(report)
 sync('round24')
+
+
+# ===================================================================================================================
+# CELL 16 · nb18_grpo_val_pool2 (H100 ~45-60 min; NOT while another cell uses the GPU; after cells 14-15): cell 15
+#   found what GRPO needs (swapped copies are mixed twice as often as their sources: 16.4% vs 8.8%; it12's mean drops
+#   from 0.974 to about 0.93 when names change) but only 130 mixed copies. Three more sets of copies (other draws,
+#   worlds 0, 402, 403, 3 copies each; new ids "u...") are made and gated the same way. The training pool is every
+#   mixed request of both gates. -> SEND the printed table and the pool size
+# ===================================================================================================================
+import json
+R24, SYN24 = f'{OUT_ROOT}/round24', '/content/synth24'
+MERGED24 = f'{SYN24}/cache_train_and_grpoval.jsonl'
+assert os.path.isfile(f'{R24}/gate/pool.json') and os.path.isfile(MERGED24), 'run cells 14 and 15 first'
+IT12_DIR = f'{ADAPTERS}/grpo10_it12'
+POLICY_ONLY = ['runtime.sample_seconds=null', 'runtime.asr_and_agent_seconds=null', 'llm.args.top_p=1.0',
+               'llm.args.top_k=0', 'agent.rules=[]']
+MERGED24B = f'{SYN24}/cache_all24.jsonl'   # train + grpoval + grpoval2 transcripts
+if not os.path.isfile(MERGED24B):
+    sh(f'python scripts/make_value_swap.py --base /content/data/train --ids eval/splits/train_fit_seen.txt '
+       f'--holdout eval/splits/holdout_apps.txt --cache {ASR_CACHE} --worlds 0,402,403 --copies 3 --seed 2525 '
+       f'--id-tag u --out {SYN24} --prefix grpoval2', 'value-swapped pool, second draw')
+    with open(f'{MERGED24B}.partial', 'w') as out:
+        for path in [MERGED24] + [f'{SYN24}/grpoval2_w{w:02d}/transcripts.jsonl' for w in (0, 402, 403)]:
+            out.write(open(path).read())
+    os.replace(f'{MERGED24B}.partial', MERGED24B)
+for name, s in json.load(open(f'{SYN24}/grpoval2_stats.json')).items():
+    print(name, s)
+SPLITS24B = [f'{SYN24}/grpoval2_w{w:02d}' for w in (0, 402, 403)]
+SRC24B = sorted({json.loads(l)['source_id'] for d in SPLITS24B for l in open(f'{d}/{os.path.basename(d)}.jsonl')})
+IDS24B = f'{R24}/gate2_source_ids.txt'
+with open(IDS24B, 'w') as f:
+    f.write('\n'.join(SRC24B) + '\n')
+GATE24B = f'{R24}/gate2_rollouts.jsonl'
+if not os.path.isfile(GATE24B):
+    sh(f"python scripts/rollouts.py --data {' '.join(SPLITS24B)} --ids {' '.join([IDS24B] * len(SPLITS24B))} "
+       f"--config {CFG} --cache {MERGED24B} --k 4 --temperature 1.0 --seed 25 --measure --out {GATE24B}.partial "
+       f"--set {flags(adapter_flags(IT12_DIR) + POLICY_ONLY)}", 'gate 2 rollouts (it12, k=4)')
+    os.replace(f'{GATE24B}.partial', GATE24B)
+    sync('round24')
+sh(f'python scripts/grpo_gate.py --rollouts {GATE24B} --min-mixed 150 --pool mixed --out {R24}/gate2', 'gate 2 report')
+print(open(f'{R24}/gate2/report.md').read())
+POOL24 = {}
+for g in ('gate', 'gate2'):
+    for split, ids in json.load(open(f'{R24}/{g}/pool.json'))['splits'].items():
+        POOL24[split] = sorted(set(POOL24.get(split, [])) | set(ids))
+json.dump(POOL24, open(f'{R24}/pool24.json', 'w'), indent=1)
+print({k: len(v) for k, v in POOL24.items()}, 'mixed requests per split;', sum(map(len, POOL24.values())), 'in all')
+sync('round24')
+
+
+# ===================================================================================================================
+# CELL 17 · nb18_grpo24 (H100, several hours, resumable: run it again after a disconnect and it continues; NOT while
+#   another cell uses the GPU; after cell 16): GRPO from it12 on the mixed pool of cell 16, round 10's trainer and
+#   settings (lr 5e-6, KL 0.04 to it12, 8 optimizer steps per iteration, 8 answers per request, no rules while
+#   sampling) with 128 requests per iteration (the pool is smaller than round 10's). After iterations 4, 8 and 12 the
+#   adapter answers dev and unseen as a submission (all rules on, the cell-13 transcripts) and is compared sample by
+#   sample with cell 13 (it12: dev 80.59, unseen 76.69). An iteration is kept only if above it12 on BOTH. All 12
+#   iterations run (no early stop by default: EARLY_STOP24). -> SEND the printed lines and tables
+# ===================================================================================================================
+import json, shutil
+from lifemate.training.grpo import iteration_prompts
+R18, R24, SYN24 = f'{OUT_ROOT}/round18', f'{OUT_ROOT}/round24', '/content/synth24'
+restore('round24')
+MERGED24B = f'{SYN24}/cache_all24.jsonl'
+assert os.path.isfile(f'{R24}/pool24.json') and os.path.isfile(MERGED24B), 'run cell 16 first (in this session)'
+for key in ('dev', 'unseen'):
+    assert os.path.isfile(f'{R18}/r24_{key}/report.md'), 'run cell 13 first (the it12 baseline with all rules)'
+IT12_DIR = f'{ADAPTERS}/grpo10_it12'
+POLICY_ONLY = ['runtime.sample_seconds=null', 'runtime.asr_and_agent_seconds=null', 'llm.args.top_p=1.0',
+               'llm.args.top_k=0', 'agent.rules=[]']
+SPLIT_DIRS = {'train': '/content/data/train', **{os.path.basename(d): d for d in glob.glob(f'{SYN24}/grpoval*_w*')
+                                                  if os.path.isdir(d)}}
+POOL24 = json.load(open(f'{R24}/pool24.json'))
+pool = [(name, sid) for name, ids in POOL24.items() for sid in ids]
+assert all(name in SPLIT_DIRS for name, _ in pool), 'a pool split is missing: run cells 14 and 16 in this session'
+ITERS24, BATCH24, G24, SEED24, EVAL24 = 12, 128, 8, 24, (4, 8, 12)
+# a small pool can dip early and recover later: by default every iteration runs and 4, 8 and 12 are all measured;
+# set True to stop after iteration 4 when it is more than 1 point below it12 on average (round 10's rule)
+EARLY_STOP24 = False
+SETS = {'dev': 'eval/splits/train_dev.txt', 'unseen': 'eval/splits/train_dev_unseen.txt'}
+
+
+def score_of(run):
+    rows = [json.loads(l) for l in open(f'{run}/scores.jsonl') if l.strip()]
+    return sum(r['score'] for r in rows) / len(rows)
+
+
+BASE24 = {key: score_of(f'{R18}/r24_{key}') for key in SETS}
+print(len(pool), 'pool requests; it12 with all rules:', {k: round(100 * v, 2) for k, v in BASE24.items()})
+DELTA24 = {}
+for it in range(1, ITERS24 + 1):
+    d = f'{R24}/it{it}'
+    os.makedirs(d, exist_ok=True)
+    prev = IT12_DIR if it == 1 else f'{R24}/it{it - 1}/trained/adapter'
+    state = None if it == 1 else f'{R24}/it{it - 1}/trained/optimizer.pt'
+    if not os.path.isfile(f'{d}/trained/train_info.json'):
+        assert it == 1 or os.path.isfile(state), f'{state} missing: the run cannot continue the optimizer state'
+        by_split = {}
+        for name, sid in iteration_prompts(pool, BATCH24, it, SEED24):
+            by_split.setdefault(name, []).append(sid)
+        for name, ids in by_split.items():
+            with open(f'{d}/ids_{name}.txt', 'w') as f:
+                f.write('\n'.join(ids) + '\n')
+        if not os.path.isfile(f'{d}/rollouts.jsonl'):
+            sh(f"python scripts/rollouts.py --data {' '.join(SPLIT_DIRS[n] for n in by_split)} "
+               f"--ids {' '.join(f'{d}/ids_{n}.txt' for n in by_split)} --config {CFG} --cache {MERGED24B} "
+               f"--k {G24} --temperature 1.0 --seed {SEED24 * 100 + it} --sampled --out {d}/rollouts.jsonl.partial "
+               f"--set {flags(adapter_flags(prev) + POLICY_ONLY)}", f'it{it} rollouts')
+            os.replace(f'{d}/rollouts.jsonl.partial', f'{d}/rollouts.jsonl')
+        more = (f' --policy-adapter {prev}' if it > 1 else '') + (f' --state {state}' if state else '')
+        sh(f'python scripts/grpo_train.py --model {LLM} --ref-adapter {IT12_DIR} --rollouts {d}/rollouts.jsonl '
+           f'--out {d}/trained --allowed-ids eval/splits/train_fit_seen.txt --lr 5e-6 --kl 0.04 --minibatches 8 '
+           f'--temperature 1.0 --seed {SEED24}{more}', f'it{it} GRPO update')
+        sync('round24')
+        if it > 1 and os.path.isfile(state):   # keep only the latest optimizer state (local and Drive)
+            os.remove(state)
+            ensure_drive()
+            old = f'{DRIVE_RUNS}/round24/it{it - 1}/trained/optimizer.pt'
+            if os.path.isfile(old):
+                os.remove(old)
+    info = json.load(open(f'{d}/trained/train_info.json'))
+    last = info['history'][-1]
+    print(f"it{it}: answers mean score {info['groups']['mean reward']:.4f}, mixed {info['groups'].get('mixed', 0)}"
+          f"/{info['groups']['groups']}, trained answers {info['answers']}, engine gap "
+          f"{info.get('engine gap', {}).get('mean', float('nan')):+.4f}, KL {last['kl']:.5f}, "
+          f"{info['seconds'] / 60:.0f} min training", flush=True)
+    if it in EVAL24:
+        DELTA24[it] = {}
+        for key in SETS:
+            out = f'{R24}/{key}_it{it}'
+            if not os.path.isfile(f'{out}/report.md'):
+                sh(f'python eval/run_eval.py --data /content/data/train --config {CFG} --ids {SETS[key]} --out {out} '
+                   f'--asr-cache {R18}/asr_base_{key}.jsonl --set {flags(adapter_flags(f"{d}/trained/adapter"))}',
+                   f'eval {key} it{it}')
+                sync('round24')
+            DELTA24[it][key] = score_of(out) - BASE24[key]
+        print(f"  it{it} with all rules: dev {100 * DELTA24[it]['dev']:+.2f}, unseen {100 * DELTA24[it]['unseen']:+.2f} "
+              f"points vs it12", flush=True)
+        if EARLY_STOP24 and it == EVAL24[0] and (DELTA24[it]['dev'] + DELTA24[it]['unseen']) / 2 < -0.01:
+            print('early stop: the first measured iteration is more than 1 point below it12 on average')
+            break
+for key in SETS:
+    runs = ' '.join(f'{R24}/{key}_it{it}' for it in DELTA24)
+    sh(f'python eval/compare_runs.py {R18}/r24_{key} {runs} --base {R18}/r24_{key} --out {R24}/cmp_{key}.md',
+       f'compare {key}')
+    print(f'## {key}: it12 (first row) vs GRPO iterations'); print(open(f'{R24}/cmp_{key}.md').read())
+kept = [it for it in DELTA24 if DELTA24[it]['dev'] > 0 and DELTA24[it]['unseen'] > 0]
+CHOICE24 = max(kept, key=lambda it: DELTA24[it]['dev'] + DELTA24[it]['unseen']) if kept else None
+json.dump({'delta': DELTA24, 'choice': CHOICE24}, open(f'{R24}/choice.json', 'w'), indent=1)
+if CHOICE24:
+    dest = f'{ADAPTERS}/grpo24_it{CHOICE24}'
+    if not os.path.isfile(f'{dest}/adapter_config.json'):
+        shutil.copytree(f'{R24}/it{CHOICE24}/trained/adapter', dest)
+    ensure_drive(); subprocess.run(['rsync', '-a', dest, f'{DRIVE_RUNS}/adapters/'], check=True)
+    print(f'kept: grpo24_it{CHOICE24} (saved to Drive adapters/)')
+else:
+    print('no iteration is above it12 on both dev and unseen: it12 stays')
+sync('round24')

@@ -62,6 +62,7 @@ def main() -> None:
     parser.add_argument("--renumber", type=float, default=0.5)
     parser.add_argument("--out", required=True)
     parser.add_argument("--prefix", default="grpoval")
+    parser.add_argument("--id-tag", default="v", help="first letter of the new ids (sets made apart need other tags)")
     parser.add_argument("--merged-cache", default=None)
     parser.add_argument("--seed", type=int, default=2424)
     args = parser.parse_args()
@@ -101,7 +102,7 @@ def main() -> None:
                 tmp = f"{source['id']}#v{c}"
                 sample["id"] = tmp
                 base.states[tmp] = state
-                new_id = f"v{w:03d}{c}_{source['id']}"
+                new_id = f"{args.id_tag}{w:03d}{c}_{source['id']}"
                 try:
                     out, out_state, info = augment(base, sample, world, rng, recipe, {}, new_id, holdout)
                 finally:
