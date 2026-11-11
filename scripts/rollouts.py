@@ -18,6 +18,8 @@ Several splits in one run (round 9, GRPO: real requests and renamed worlds share
 one value per split, in the same order. --sampled (GRPO, training/grpo.py) also records every decode call of a
 rollout (text, token ids, the engine's log-probability), so the trainer can check that it trains on exactly the
 tokens the policy sampled. A rollout that failed with an error is marked "error": true.
+
+The rule families (agent/rules.py, round 12 on) are off unless --keep-rules: rollouts sample the policy itself.
 """
 from __future__ import annotations
 
@@ -59,6 +61,9 @@ def main() -> None:
                         help="measurement only: dev/unseen ids allowed, rows carry scores and calls, no conversation")
     parser.add_argument("--sampled", action="store_true",
                         help="record every decode call (text, token ids, log-probability) in the row (GRPO)")
+    parser.add_argument("--keep-rules", action="store_true",
+                        help="keep the rule families of agent/rules.py (off by default: they rewrite the policy's "
+                             "actions, which GRPO cannot train on and which do not line up with the decode calls)")
     parser.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE")
     args = parser.parse_args()
     if len(args.data) != len(args.ids):
@@ -69,7 +74,7 @@ def main() -> None:
     config = load_config(args.config, list(args.set) + [
         "llm.args.greedy_first=false", f"llm.args.temperature={args.temperature}", "runtime.log_dir=null",
         "agent.candidates=1", "agent.adaptive=false", "verifier.enabled=false", "plan.candidates=1",
-        "plan.ask_threshold=null"])
+        "plan.ask_threshold=null"] + ([] if args.keep_rules else ["agent.rules=[]"]))
     splits = [Split.load(d) for d in args.data]
     if len({sp.name for sp in splits}) != len(splits):
         parser.error("the split folders must have different split names")

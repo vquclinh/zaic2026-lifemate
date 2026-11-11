@@ -536,3 +536,76 @@ for key in ('dev', 'unseen'):
 shutil.make_archive(pack, 'zip', pack)
 sync('round18')
 from google.colab import files; files.download(f'{pack}.zip')
+
+
+# ===================================================================================================================
+# CELL 14 · nb18_grpo_val_pool (any runtime, CPU, ~5 min; rebuilt identically in every session, nothing of it is
+#   synced): rank 3 of the research doc, step 1. Train requests (train_fit_seen only: no dev, no unseen) whose names
+#   (contacts, notes, songs, places, ...) the recogniser heard right get other names of the same kind, swapped at once
+#   in the cached 3-best transcripts, the history, the gold calls and results and the app state
+#   (lifemate/synth/value_swap.py); each copy is replayed in the organisers' runtime and dropped when a result differs.
+#   World 0 keeps the tool names, world 401 renames them. -> prints the counts per world (no need to send unless asked)
+# ===================================================================================================================
+import json
+R24, SYN24 = f'{OUT_ROOT}/round24', '/content/synth24'
+restore('round24'); os.makedirs(R24, exist_ok=True)
+assert os.path.isfile(ASR_CACHE), f'{ASR_CACHE} missing: run the config cell of notebook 12 first'
+r = subprocess.run('LIFEMATE_DATA_ROOT=/content/data python -m pytest -q -rfE -p no:cacheprovider '
+                   'tests/test_value_swap.py tests/test_synth.py', shell=True, stdout=subprocess.PIPE,
+                   stderr=subprocess.STDOUT, text=True, cwd=REPO)
+print('\n'.join(r.stdout.splitlines()[-15:]))
+assert r.returncode == 0, 'the value-swap tests failed on this runtime: send the output above'
+MERGED24 = f'{SYN24}/cache_train_and_grpoval.jsonl'
+if not os.path.isfile(MERGED24):
+    sh(f'python scripts/make_value_swap.py --base /content/data/train --ids eval/splits/train_fit_seen.txt '
+       f'--holdout eval/splits/holdout_apps.txt --cache {ASR_CACHE} --worlds 0,401 --copies 2 --out {SYN24} '
+       f'--prefix grpoval --merged-cache {MERGED24}', 'value-swapped pool')
+STATS24 = json.load(open(f'{SYN24}/grpoval_stats.json'))
+for name, s in STATS24.items():
+    print(name, s)
+SOURCES24 = sorted({json.loads(l)['source_id'] for n in STATS24 for l in open(f'{SYN24}/{n}/{n}.jsonl')})
+with open(f'{R24}/gate_source_ids.txt', 'w') as f:
+    f.write('\n'.join(SOURCES24) + '\n')
+print(len(SOURCES24), 'source requests with a swapped copy')
+
+
+# ===================================================================================================================
+# CELL 15 · nb18_grpo_val_gate (H100 ~30-40 min; NOT while another cell uses the GPU; after cell 14): gate 1 of rank 3.
+#   it12 answers each request 4 times (temperature 1, no rules: GRPO trains the policy itself) on the source requests
+#   as they are AND on their swapped copies. GRPO learns only from requests whose answers score differently ("mixed").
+#   PASS when the swapped copies have at least 150 mixed requests and a mixed share at least 1.5 times the sources'.
+#   -> runs/round24/gate/report.md  -> SEND the printed report
+# ===================================================================================================================
+import json
+R24, SYN24 = f'{OUT_ROOT}/round24', '/content/synth24'
+MERGED24 = f'{SYN24}/cache_train_and_grpoval.jsonl'
+assert os.path.isfile(MERGED24) and os.path.isfile(f'{R24}/gate_source_ids.txt'), 'run cell 14 first'
+if not os.path.isfile(f'{ADAPTERS}/grpo10_it12/adapter_config.json'):
+    ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/grpo10_it12', ADAPTERS + '/'], check=True)
+IT12_DIR = f'{ADAPTERS}/grpo10_it12'
+POLICY_ONLY = ['runtime.sample_seconds=null', 'runtime.asr_and_agent_seconds=null', 'llm.args.top_p=1.0',
+               'llm.args.top_k=0', 'agent.rules=[]']
+IDS24 = f'{R24}/gate_source_ids.txt'
+GATE24 = f'{R24}/gate_rollouts.jsonl'
+SPLITS24 = ['/content/data/train', f'{SYN24}/grpoval_w00', f'{SYN24}/grpoval_w401']
+if not os.path.isfile(GATE24):
+    sh(f"python scripts/rollouts.py --data {' '.join(SPLITS24)} --ids {' '.join([IDS24] * len(SPLITS24))} "
+       f"--config {CFG} --cache {MERGED24} --k 4 --temperature 1.0 --seed 24 --measure --out {GATE24}.partial "
+       f"--set {flags(adapter_flags(IT12_DIR) + POLICY_ONLY)}", 'gate rollouts (it12, k=4)')
+    os.replace(f'{GATE24}.partial', GATE24)
+    sync('round24')
+sh(f'python scripts/grpo_gate.py --rollouts {GATE24} --min-mixed 150 --pool mixed --out {R24}/gate', 'gate report')
+report = open(f'{R24}/gate/report.md').read()
+summary = json.load(open(f'{R24}/gate/pool.json'))['summary']
+src = summary.get('train', {})
+swp = {k: v for k, v in summary.items() if k.startswith('grpoval')}
+mixed_swp = sum(v['mixed'] for v in swp.values())
+share_src = src.get('mixed', 0) / max(1, src.get('requests', 0))
+share_swp = mixed_swp / max(1, sum(v['requests'] for v in swp.values()))
+ok = mixed_swp >= 150 and share_swp >= 1.5 * max(share_src, 1e-9)
+report += (f"\nsources: mixed {src.get('mixed', 0)}/{src.get('requests', 0)} ({share_src:.1%}); swapped copies: mixed "
+           f"{mixed_swp} ({share_swp:.1%})\nRANK-3 GATE {'PASS' if ok else 'FAIL'} (need >= 150 mixed swapped requests "
+           f"and a mixed share >= 1.5x the sources')\n")
+open(f'{R24}/gate/report.md', 'w').write(report)
+print(report)
+sync('round24')

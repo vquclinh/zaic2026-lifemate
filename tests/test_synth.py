@@ -89,7 +89,8 @@ def test_synthetic_split_replays_in_the_base_runtime(train, tmp_path):
     base = Base.load(split.split_dir, fit)
     sources = base.samples(fit)
     pool = distractor_pool(base, fit)
-    config = load_config(None, ["llm.kind=oracle", "guard.enabled=false", "plan.enabled=true", "runtime.log_dir=null"])
+    config = load_config(None, ["llm.kind=oracle", "guard.enabled=false", "plan.enabled=true", "runtime.log_dir=null",
+                          "agent.rules=[]"])
     for w in (0, 1):
         world = make_world(base.catalog, w, p=0.9)
         rng = random.Random(w)

@@ -52,7 +52,8 @@ def test_scenarios_replay_in_the_extended_runtime(train, tmp_path):
                     "--ids", str(root / "eval/splits/train_fit_seen.txt"), "--holdout", str(root / "eval/splits/holdout_apps.txt"),
                     "--set", "invented", "--n", "120", "--out", str(tmp_path)], check=True, capture_output=True)
     synth = Split.load(tmp_path / "scen_invented")
-    config = load_config(None, ["llm.kind=oracle", "guard.enabled=false", "plan.enabled=true", "runtime.log_dir=null"])
+    config = load_config(None, ["llm.kind=oracle", "guard.enabled=false", "plan.enabled=true", "runtime.log_dir=null",
+                          "agent.rules=[]"])
     agent = Agent(config, synth, None)
     scorer = Scorer(agent.zaic, agent.catalog)
     for s in synth.samples:
