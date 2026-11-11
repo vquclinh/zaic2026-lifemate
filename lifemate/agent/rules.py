@@ -151,6 +151,37 @@ Round 21 family (public-only apps or conventions with no counter-example in trai
                       (request, history, results): the ask for the vehicle      request, 2 in the history, the one
                       runs instead (replace), once                              request with none asks; public: 2
 
+Round 22 family (train-only apps; private mixes train content. Old vs new rule set replayed on gold, dev, unseen: no
+answer worse; public: 0 fires):
+
+    robot_stop_quiet  the request stops the robot and says nothing of its state gold: none of the 12 such stop
+                      (battery, progress, "nếu / hễ"): robot_vacuum.get_status  requests reads the state; unseen +1
+                      is blocked once and produce does not insert it
+    log_past          a ".log_" write whose time is later than now moves 12 h   gold: all 12 timed logs are at or
+                      back when that is not later than now; pm_hour does not    before now; dev: pm_hour had moved
+                      move such a log past now                                  "sáu giờ rưỡi" to 18:30 at 06:40
+    relist_once       the same listing read again in this turn with fewer       gold: never (repeats there change
+                      filters after the first one listed items: block, once     a query or a date)
+    door_not_camera   home_security.get_camera for a door ("cửa", "khoá")      gold: the 8 camera reads all say
+                      when nothing said names a camera: door_lock.list_locks   "camera", the 22 door requests read
+                      runs instead, once                                        the locks; dev +1
+    rule_check        "chưa có hẹn / có hẹn rồi" and create_rule while the     gold: the 3 such requests read the
+                      rules were not read: home_automation.list_rules first    rules (turn or history); dev +1
+    scene_status      an ask about a smart_home tool while this turn has not    gold: both smart-home asks read the
+                      read smart_home.get_status: the read runs first           status in the turn; dev +1
+    camera_branch     "rớt mạng thì ..." / "còn ghi hình thì ..." with no other gold: the 3 such requests act exactly
+                      branch, and the camera read shows the other state: the    when the state matches; dev: the
+                      next call of another app is not run, once                 message was sent with the camera up
+    payment_unsaid    payment on food_delivery.place_order / ride_hailing.book  gold: 58 orders / bookings with no
+                      when nothing said names a way to pay: dropped (run)       payment word set none; unseen +1
+    contact_known     contacts.search whose query names (all its words) one     gold: 144 requests have contacts in
+                      contact of the history results: block once, with its ID   the history, none searches again
+    meeting_list_ask  an ask for video_meeting.join while this turn has not     gold: 2 / 2 such asks list first
+                      listed the meetings: list_meetings first (insert)         (one with a history listing)
+    meeting_time      that ask, one clock time said and exactly one meeting     gold: "họp tám giờ" with one at 8:00
+                      this turn listed at it: join it (replace)                 joins; two at 13:00 -> ask; unseen +1
+    calc_clock        a calculator expression with "9:30" or a date: block      gold: the 9 expressions are numbers
+
 Measured and dropped in round 18: reading the wallet balance before the first write of a "ví đủ" request (gold does it
 in 36 of 37, but the model already does too: 0 fires on dev, unseen and public, 2 gold answers changed).
 
@@ -181,7 +212,9 @@ RULE_NAMES = ("produce", "no_reread", "weather_branch", "superlative_tie", "span
               "wallet_branch", "meeting_no_join", "known_email", "threshold_hint", "weather_pick",
               "failed_relist", "capacity_check", "already_done", "checkout_empty", "alert_offset",
               "stop_retry", "order_checkout", "pm_hour", "ask_after_done", "threshold_stop",
-              "symbol_first", "draft_no_send", "twelve_twin", "vehicle_ask")
+              "symbol_first", "draft_no_send", "twelve_twin", "vehicle_ask", "robot_stop_quiet",
+              "log_past", "relist_once", "door_not_camera", "rule_check", "scene_status", "camera_branch",
+              "payment_unsaid", "contact_known", "meeting_list_ask", "meeting_time", "calc_clock")
 
 
 # =====================================================================================================================
@@ -553,9 +586,59 @@ def _first_time(args: dict) -> datetime | None:
     return None
 
 
+def _contacts_in(results) -> list[dict]:
+    """Every contact ({"id": "c_...", "name": ...}) that the results show, at any depth."""
+    out: list[dict] = []
+
+    def walk(o):
+        if isinstance(o, dict):
+            if isinstance(o.get("id"), str) and o["id"].startswith("c_") and isinstance(o.get("name"), str):
+                out.append(o)
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+    walk(results)
+    return out
+
+
+def robot_stop_only(text: str) -> bool:
+    """robot_stop_quiet: the request names the robot, asks it to stop and asks nothing about its state.
+
+    >>> robot_stop_only("Dừng con robot lại, ồn quá"), robot_stop_only("Pin robot dưới năm chục thì dừng nó nhé")
+    (True, False)
+    """
+    return bool(_ROBOT_WORD.search(text or "") and _ROBOT_STOP.search(text or "") and not _ROBOT_STATE.search(text or ""))
+
+
 # draft_no_send: the request asks for a draft
 _DRAFT_WORD = re.compile(r"\bnháp\b", re.I)
 _SEND_TOO = re.compile(r"\bgửi (?:đi )?(?:luôn|ngay)\b|\b(?:khỏi|không cần|đừng|bỏ qua)(?: để| lưu| soạn)? nháp\b", re.I)
+# robot_stop_quiet: the request stops the robot, and asks nothing about its state
+_ROBOT_WORD = re.compile(r"\brobot\b|hút bụi|lau nhà|máy lau", re.I)
+_ROBOT_STOP = re.compile(r"\bdừng\b|\bngưng\b|\bngừng\b|về sạc|về dock|\bnghỉ\b|cho (?:nó|hắn|con robot) về\b", re.I)
+_ROBOT_STATE = re.compile(r"\bpin\b|phần trăm|%|xong chưa|chưa xong|xong rồi|xong thì|\bdở\b|bao nhiêu|ở đâu|"
+                          r"trạng thái|tình hình|kiểm tra|coi thử|xem thử|xem nó|coi nó|còn chạy|đang chạy (?:không|chưa|hả|à)|"
+                          r"\bnếu\b|\bhễ\b|\bkhi nào\b", re.I)
+# door_not_camera: words of a camera, and of a door
+_CAMERA_WORD = re.compile(r"camera|\bcam\b|ghi hình|quay phim|hình ảnh", re.I)
+_DOOR_WORD = re.compile(r"\bcửa\b|\bcổng\b|\bkhoá\b|\bkhóa\b", re.I)
+# rule_check: the request depends on whether a schedule rule already exists
+_HAS_RULE = re.compile(r"(?:chưa|đã|có) có h[ẹe]n\b|có hẹn (?:giờ )?(?:tự )?(?:bật|tắt)?\s*(?:rồi|chưa)\b|"
+                       r"(?:chưa|đã) (?:cài|đặt) hẹn", re.I)
+# camera_branch: a one-branch condition on the camera ("rớt mạng thì ...", "còn ghi hình thì ...")
+_CAM_DOWN = re.compile(r"(?:rớt mạng|mất kết nối|mất mạng|mất tín hiệu|chưa ghi hình|không ghi hình|ngừng ghi hình|"
+                       r"không (?:còn )?chạy|hư rồi|bị tắt)\b[^.?!,]{0,25}?\bthì\b", re.I)
+_CAM_UP = re.compile(r"\bcòn (?:đang )?(?:ghi hình|chạy|hoạt động|online|kết nối)\b[^.?!,]{0,25}?\bthì\b", re.I)
+_OTHER_BRANCH = re.compile(r"\bkhông thì\b|\bcòn không\b|\bngược lại\b|\bnếu không\b|\bchứ không thì\b", re.I)
+# payment_unsaid: words that choose how to pay
+_PAY_WORD = re.compile(r"\bví\b|tiền mặt|\bthẻ\b|chuyển khoản|momo|zalo ?pay|\bcod\b|trả bằng|thanh toán|tài khoản|"
+                       r"\bcash\b|ngân hàng|\bbank\b|\bewallet\b|trả (?:luôn|trước|sau)", re.I)
+_PAY_TOOLS = ("food_delivery.place_order", "ride_hailing.book")
+# contact_known: kinship and address words that do not name a contact
+_KIN_WORDS = {"anh", "chị", "em", "cô", "chú", "bác", "dì", "cậu", "mợ", "thím", "thằng", "con", "bà", "ông", "bạn",
+              "vợ", "chồng", "mẹ", "ba", "bố", "má", "mạ", "sếp", "thầy", "bé", "nhỏ", "lão", "mr", "ms", "mrs"}
 # capacity_check: what a listing says is left of an item, and the count a write asks for (1 when it has none)
 _CAPACITY_FIELDS = ("seats_left", "available_spots", "available", "stock", "tickets_left")
 _COUNT_ARGS = ("seats", "quantity", "passengers", "tickets", "count")
@@ -1003,6 +1086,13 @@ class Rules:
         self.draft_blocked = False  # draft_no_send: told once
         self.twin_blocked = False  # twelve_twin: told once
         self.vehicle_asked = False  # vehicle_ask: once
+        self.robot_quiet = "robot_stop_quiet" in self.enabled and robot_stop_only(self.text)
+        self.robot_blocked = False  # robot_stop_quiet: told once
+        self.relist_blocked: set[str] = set()  # relist_once
+        self.camera_swapped = False  # door_not_camera
+        self.camera_blocked = False  # camera_branch: told once
+        self.contact_blocked: set[str] = set()  # contact_known: queries told once
+        self.history_contacts = _contacts_in([t.get("tool_results") for t in history])
         self.symbol_pending: tuple[str, dict] | None = None  # symbol_first: (listing, the read the model wanted)
         self.relisted: set[str] = set()  # failed_relist: listings already run
         self.capacity_blocked: set[str] = set()
@@ -1104,6 +1194,10 @@ class Rules:
                      self._origin_location, self._produce,
                      self._superlative_tie,
                      self._symbol_first, self._draft_no_send, self._twelve_twin, self._vehicle_ask,
+                     self._robot_stop_quiet, self._log_past, self._relist_once, self._door_not_camera,
+                     self._rule_check, self._scene_status, self._camera_branch,
+                     self._payment_unsaid, self._contact_known, self._meeting_list_ask, self._meeting_time,
+                     self._calc_clock,
                      self._unique_match, self._fix_arguments):
             act = rule(call, name, args, is_ask, target)
             if act is not None:
@@ -1584,6 +1678,8 @@ class Rules:
         if not need:
             return None
         for read in producers(self.catalog, target):
+            if read == "robot_vacuum.get_status" and self.robot_quiet:
+                continue  # robot_stop_quiet: a stop request reads no state
             if read not in done:
                 return RuleAction("produce", "insert", call={"name": read, "arguments": {}},
                                   note={"before": target})
@@ -1673,6 +1769,200 @@ class Rules:
         return RuleAction("vehicle_ask", "replace", note={"vehicle": args.get("vehicle")},
                           call={"name": ASK_TOOL, "arguments": {"tool_name": name, "params": ["vehicle"]}})
 
+    # robot_stop_quiet: a request that stops the robot and asks nothing about its state (battery, progress, a condition)
+    # does not read robot_vacuum.get_status: blocked once, and produce does not insert it (gold train: none of the 12
+    # stop requests without such words reads the state, the stop-and-restart one included; the one with "pin ... thì"
+    # does).
+    def _robot_stop_quiet(self, call, name, args, is_ask, target):
+        if not self.robot_quiet or self.robot_blocked or name != "robot_vacuum.get_status" or args:
+            return None
+        self.robot_blocked = True
+        return RuleAction("robot_stop_quiet", "block", feedback=(
+            "not executed: the person only asks to stop the robot, nothing about its state, so its status is not "
+            "needed. Call robot_vacuum.stop directly (and any other step the request asks for)."))
+
+    # log_past: a log of something done (medication.log_taken, fitness.log_workout) whose time is later than now is
+    # moved 12 hours back when that is not later than now ("sáu giờ rưỡi" said in the afternoon is 06:30, not 18:30;
+    # gold train: all 12 timed logs are at or before the current time).
+    def _log_past(self, call, name, args, is_ask, target):
+        if "log_past" not in self.enabled or is_ask or ".log_" not in name or not self._is(name, "write") \
+                or self.now is None:
+            return None
+        for k, v in args.items():
+            if not isinstance(v, str) or len(v) < 16 or "T" not in v:
+                continue
+            try:
+                t = datetime.fromisoformat(v)
+            except ValueError:
+                continue
+            if t.tzinfo is None or t <= self.now:
+                continue
+            back = t - timedelta(hours=12)
+            if back > self.now:
+                return None
+            return RuleAction("log_past", "run", call={"name": name, "arguments": {**args, k: back.isoformat()}},
+                              note={k: v})
+        return None
+
+    # relist_once: a listing read (no required parameters) run again in this turn with fewer filters, after the
+    # earlier call already listed items, is not run, once (gold train: never; the repeats there change a query or a
+    # date). Empty results are left to empty_relax.
+    def _relist_once(self, call, name, args, is_ask, target):
+        if "relist_once" not in self.enabled or is_ask or not self._is(name, "read") \
+                or self.catalog.required_params(name) or name in self.relist_blocked or name == "contacts.search":
+            return None
+        if not any(c.get("name") == name and _list_entries(r) and len(args) < len(c.get("arguments") or {})
+                   and all((c.get("arguments") or {}).get(k) == v for k, v in args.items()) for c, r in self.turn_log):
+            return None  # only the same listing again with fewer filters
+        self.relist_blocked.add(name)
+        return RuleAction("relist_once", "block", feedback=(
+            f"not executed: {name} was already read in this turn and its result lists the items above. Pick from that "
+            "result instead of listing again."))
+
+    # door_not_camera: a camera read for a request about a door that never says camera checks the locks instead
+    # (gold train: the 8 camera reads all say "camera"; the 22 door requests read door_lock.list_locks).
+    def _door_not_camera(self, call, name, args, is_ask, target):
+        if "door_not_camera" not in self.enabled or is_ask or name != "home_security.get_camera" or self.camera_swapped \
+                or "door_lock.list_locks" not in self.catalog.tools:
+            return None
+        said = " ".join(self.user_history + [self.text])
+        if _CAMERA_WORD.search(said) or not _DOOR_WORD.search(self.text or ""):
+            return None
+        if "door_lock.list_locks" in self.turn_names or "door_lock.list_locks" in self.history_names:
+            return None
+        self.camera_swapped = True
+        return RuleAction("door_not_camera", "replace", call={"name": "door_lock.list_locks", "arguments": {}},
+                          note={"camera": args})
+
+    # rule_check: "chưa có hẹn ... thì cài" - a schedule rule made only if none exists yet reads the rules first
+    # (gold train: the 3 such requests read home_automation.list_rules, in the turn or the history).
+    def _rule_check(self, call, name, args, is_ask, target):
+        if "rule_check" not in self.enabled or is_ask or name != "home_automation.create_rule" \
+                or "home_automation.list_rules" not in self.catalog.tools or not _HAS_RULE.search(self.text or ""):
+            return None
+        if "home_automation.list_rules" in self.turn_names or "home_automation.list_rules" in self.history_names:
+            return None
+        return RuleAction("rule_check", "insert", call={"name": "home_automation.list_rules", "arguments": {}},
+                          note={"before": name})
+
+    # scene_status: an ask about a smart-home device or scene reads smart_home.get_status first when this turn has not
+    # (gold train: both smart-home asks read the status in the turn, one although the history had read it).
+    def _scene_status(self, call, name, args, is_ask, target):
+        if "scene_status" not in self.enabled or not is_ask or not str(target or "").startswith("smart_home.") \
+                or "smart_home.get_status" not in self.catalog.tools:
+            return None
+        if "smart_home.get_status" in self.turn_names:
+            return None  # read again in this turn even when the history read it (gold: 1 of the 2)
+        return RuleAction("scene_status", "insert", call={"name": "smart_home.get_status", "arguments": {}},
+                          note={"before": target})
+
+    # camera_branch: the request does something only when the camera is down ("rớt mạng thì nhắn ...") or only when
+    # it still works ("còn ghi hình thì ..."), with no other branch; once the camera read shows the other state, the
+    # next call of another app (the action, or the read it needs) is not run, once (gold train: the 3 such requests act
+    # exactly when the state matches; dev: "rớt mạng thì nhắn má" with the camera online sent the message).
+    def _camera_branch(self, call, name, args, is_ask, target):
+        if "camera_branch" not in self.enabled or self.camera_blocked or name.startswith("home_security."):
+            return None
+        text = self.text or ""
+        down, up = bool(_CAM_DOWN.search(text)), bool(_CAM_UP.search(text))
+        if down == up or _OTHER_BRANCH.search(text):
+            return None
+        cams = [c for done, r in self.turn_log if done.get("name") == "home_security.get_camera"
+                for c in (r.get("cameras") or [] if isinstance(r, dict) else [])]
+        if not cams or not all(isinstance(c, dict) for c in cams):
+            return None
+        record = re.search(r"ghi hình", text, re.I)
+        works = [bool(c.get("recording") if record else c.get("online")) for c in cams]
+        if len(set(works)) != 1:
+            return None
+        if works[0] == up:
+            return None  # the asked state holds: act
+        self.camera_blocked = True
+        state = "works" if works[0] else "is down"
+        return RuleAction("camera_branch", "block", note={"works": works[0]}, feedback=(
+            f"not executed: the camera result shows the camera {state}, so the condition of the request does not hold "
+            "and nothing is to be done for it. Do only what does not depend on it; otherwise stop."))
+
+    # payment_unsaid: a food order or a ride booked with a payment method that nothing said chooses is made without it
+    # (gold train: 15 orders and 43 bookings say no payment word and none sets payment; the 2 that set it say "ví").
+    def _payment_unsaid(self, call, name, args, is_ask, target):
+        if "payment_unsaid" not in self.enabled or is_ask or name not in _PAY_TOOLS or "payment" not in args:
+            return None
+        if _PAY_WORD.search(" ".join(self.user_history + [self.text])) or "payment" in self.catalog.required_params(name):
+            return None
+        fixed = {k: v for k, v in args.items() if k != "payment"}
+        return RuleAction("payment_unsaid", "run", call={"name": name, "arguments": fixed},
+                          note={"payment": args.get("payment")})
+
+    # contact_known: a contact search for someone an earlier turn's results already show (by name) is not run, once;
+    # the model is told the contact's ID (gold train: 144 requests have contacts in the history and none searches one
+    # of them again).
+    def _contact_known(self, call, name, args, is_ask, target):
+        if "contact_known" not in self.enabled or is_ask or name != "contacts.search" or not self.history_contacts:
+            return None
+        query = str(args.get("query") or "")
+        asked = set(words(query)) - set(words(" ".join(_KIN_WORDS)))  # words() drops the tone marks
+        if not asked or query in self.contact_blocked:
+            return None
+        hits = {c["id"]: c for c in self.history_contacts if asked <= set(words(c["name"]))}
+        if len(hits) != 1:
+            return None
+        self.contact_blocked.add(query)
+        c = next(iter(hits.values()))
+        return RuleAction("contact_known", "block", note={"contact": c["id"]}, feedback=(
+            f"not executed: {c['name']} is already known from an earlier result in the history above (id {c['id']}). "
+            "Use that contact instead of searching again."))
+
+    # meeting_list_ask: an ask for the meeting to join while this turn has not listed the meetings lists them first
+    # (gold train: both asks for video_meeting.join list the meetings in the turn, one although the history had).
+    def _meeting_list_ask(self, call, name, args, is_ask, target):
+        if "meeting_list_ask" not in self.enabled or not is_ask or target != "video_meeting.join" \
+                or "video_meeting.list_meetings" not in self.catalog.tools \
+                or "video_meeting.list_meetings" in self.turn_names:
+            return None
+        return RuleAction("meeting_list_ask", "insert", call={"name": "video_meeting.list_meetings", "arguments": {}},
+                          note={"before": target})
+
+    # meeting_time: an ask for the meeting to join when the request says one clock time and exactly one meeting this
+    # turn listed starts at it (same minute, morning or afternoon) joins that meeting (gold train: "cuộc họp tám giờ"
+    # with one meeting at 08:00 joins it; "lúc một giờ" with two at 13:00 asks).
+    def _meeting_time(self, call, name, args, is_ask, target):
+        if "meeting_time" not in self.enabled or not is_ask or target != "video_meeting.join" \
+                or (args.get("params") or []) != ["meeting_id"]:
+            return None
+        t = (self.text or "").lower()
+        clocks = [c for i in [0] + [m.end() for m in re.finditer(r"\s+", t)] for c in [parse_clock(t[i:])] if c]
+        if len({(h % 12, mi) for h, mi, _ in clocks}) != 1:
+            return None
+        h, mi, _ = clocks[0]
+        meetings = [m for c, r in self.turn_log if c.get("name") == "video_meeting.list_meetings"
+                    for m in _list_entries(r)]
+        hits = set()
+        for m in meetings:
+            try:
+                start = datetime.fromisoformat(str(m.get("start")))
+            except ValueError:
+                continue
+            if start.hour % 12 == h % 12 and start.minute == mi and m.get("id"):
+                hits.add(str(m["id"]))
+        if len(hits) != 1:
+            return None
+        return RuleAction("meeting_time", "replace", call={"name": "video_meeting.join",
+                                                           "arguments": {"meeting_id": hits.pop()}})
+
+    # calc_clock: a calculator expression with a clock time or a date ("9:30", "2026-11-23T09:30") is not run: the
+    # calculator reads ":" as a division or turns it down (gold train: the 9 expressions are plain numbers; a span of
+    # 3 days and 30 minutes is written 3*24+0.5).
+    def _calc_clock(self, call, name, args, is_ask, target):
+        if "calc_clock" not in self.enabled or is_ask or name != "calculator.calculate":
+            return None
+        expr = str(args.get("expression") or "")
+        if not re.search(r"\d:\d|\d{4}-\d\d-\d\d|T\d\d", expr):
+            return None
+        return RuleAction("calc_clock", "block", note={"expression": expr}, feedback=(
+            "not executed: the calculator only takes numbers and + - * / ( ) . % - it reads ':' as a division and cannot "
+            "read dates. Write times as numbers, in hours (30 minutes = 0.5, 3 days = 3*24) or minutes."))
+
     # superlative_tie: "the cheapest / earliest ..." shared by two or more items -> ask which one.
     def _superlative_tie(self, call, name, args, is_ask, target):
         if "superlative_tie" not in self.enabled or is_ask or not self._is(name, "write"):
@@ -1737,6 +2027,8 @@ class Rules:
                 if isinstance(v, str) and _DATE_VALUE.match(v) and re.match(r"\d{4}-\d\d-\d\dT\d\d:", v) \
                         and 1 <= int(v[11:13]) <= 11 and (strict or not re.search(
                             re.escape(v[:11]) + r"(?:0[1-9]|1[01]):", seen)):  # not a morning time the data shows
+                    if self._future_log(name, f"{v[:11]}{int(v[11:13]) + 12:02d}{v[13:]}"):
+                        continue  # log_past: a log of something done is not moved past now
                     new[k] = f"{v[:11]}{int(v[11:13]) + 12:02d}{v[13:]}"
                     changed[k] = [args.get(k), new[k]]
                     pm_keys.append(k)
@@ -1761,6 +2053,16 @@ class Rules:
             (["pm_hour"] if pm_keys else []) + \
             (["event_end"] if "end" in changed else []) + (["days_hours"] if "hours" in changed else [])
         return RuleAction("+".join(families), "run", call={"name": name, "arguments": new}, note={"changed": changed})
+
+    def _future_log(self, name: str, value: str) -> bool:
+        """log_past: the time would put a log of something done (".log_" write) later than now."""
+        if "log_past" not in self.enabled or ".log_" not in name or self.now is None:
+            return False
+        try:
+            t = datetime.fromisoformat(value)
+        except ValueError:
+            return False
+        return t.tzinfo is not None and t > self.now
 
     def _integer_param(self, name: str, param: str) -> bool:
         spec = ((self.catalog.tools.get(name) or {}).get("parameters") or {}).get("properties") or {}

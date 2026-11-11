@@ -299,3 +299,38 @@ for i in PUBLIC_IDS:
     print('   after: ', [(c['name'], c.get('arguments')) for c in new[i]['tool_calls']])
 sync('round18')
 from google.colab import files; files.download(part)
+
+
+# ===================================================================================================================
+# CELL 9 · nb18_errors_r22 (H100 ~20-30 min; NOT while another cell uses the GPU): cell 7 again with the round-22 rules
+#   for train-only apps (12 new rules; offline replay: dev +4 / unseen +5 answers better, none worse, public 0 changed).
+#   Replay cannot show what the model does after a blocked call, so this live run measures it.
+#   -> runs/round18/errors_r22.zip  -> SEND it and the printed scores (cell 7: dev 77.48, unseen 73.41)
+# ===================================================================================================================
+import json, shutil
+R18 = f'{OUT_ROOT}/round18'
+restore('round18'); os.makedirs(R18, exist_ok=True)
+assert 'calc_clock' in open(f'{REPO}/lifemate/config.py').read(), 'run nb17 cell 1 (pull) first: round-22 rules missing'
+if not os.path.isfile(f'{ADAPTERS}/grpo10_it12/adapter_config.json'):
+    ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/grpo10_it12', ADAPTERS + '/'], check=True)
+IT12 = adapter_flags(f'{ADAPTERS}/grpo10_it12')
+SIZE = {'dev': 232, 'unseen': 142}
+SETS = {'dev': 'eval/splits/train_dev.txt', 'unseen': 'eval/splits/train_dev_unseen.txt'}
+for key in ('dev', 'unseen'):
+    cache = f'{R18}/asr_base_{key}.jsonl'
+    assert os.path.isfile(cache) and sum(1 for _ in open(cache)) >= SIZE[key], f'{cache} missing: run cell 1 first'
+    out = f'{R18}/r22_{key}'
+    if not os.path.isfile(f'{out}/report.md'):
+        shutil.rmtree(out, ignore_errors=True)
+        sh(f'python eval/run_eval.py --data /content/data/train --config {CFG} --ids {SETS[key]} --out {out} '
+           f'--asr-cache {cache} --set {flags(IT12)}', f'errors r22 {key}')
+        sync('round18')
+    rows = [json.loads(l) for l in open(f'{out}/scores.jsonl')]
+    print(key, len(rows), 'score', round(100 * sum(r['score'] for r in rows) / len(rows), 2))
+pack = f'{R18}/errors_r22'
+shutil.rmtree(pack, ignore_errors=True); os.makedirs(pack)
+for key in ('dev', 'unseen'):
+    shutil.copytree(f'{R18}/r22_{key}', f'{pack}/r22_{key}')
+shutil.make_archive(pack, 'zip', pack)
+sync('round18')
+from google.colab import files; files.download(f'{pack}.zip')

@@ -73,7 +73,9 @@ DEFAULT_RULES = ("produce", "no_reread", "weather_branch", "superlative_tie", "s
                  "already_done", "checkout_empty", "alert_offset", "stop_retry", "order_checkout",
                  "pm_hour", "ask_after_done",
                  "threshold_stop", "symbol_first", "draft_no_send", "twelve_twin",
-                 "vehicle_ask")
+                 "vehicle_ask", "robot_stop_quiet", "log_past", "relist_once", "door_not_camera",
+                 "rule_check", "scene_status", "camera_branch", "payment_unsaid", "contact_known",
+                 "meeting_list_ask", "meeting_time", "calc_clock")
 # = all of agent/rules.py RULE_NAMES (tests/test_round13.py checks it): the seven of round 12 (public 67.70), the
 # four of round 14 (public 68.85; dev/unseen losses were run-to-run drift with no rule in the trace) and event_end of
 # round 16 (end = start + 1 h on calendar events of the "seq2" data batch) and days_hours of round 17 (a stay said in
@@ -89,7 +91,14 @@ DEFAULT_RULES = ("produce", "no_reread", "weather_branch", "superlative_tie", "s
 # those parameters) and already_done also reads the status a write result shows; round 21: symbol_first (the
 # portfolio before a made-up stock symbol), draft_no_send (no email.send when a draft was asked) and twelve_twin (no
 # second create 12 hours from the first when one time was said), vehicle_ask (ask for the vehicle of a booking when
-# nothing in the conversation names one)
+# nothing in the conversation names one); round 22 (train-only apps): robot_stop_quiet (no robot status read when the
+# request only stops the robot), log_past (a timed log is not in the future), relist_once (no second listing read
+# after one that listed items), door_not_camera (a door check reads the locks, not a camera), rule_check (read the
+# schedule rules before "chưa có hẹn thì cài"), scene_status (read the home before asking about a device or scene) and
+# camera_branch (nothing done when the camera read shows the condition does not hold), payment_unsaid (no payment
+# method nobody chose), contact_known (no new search for a contact the history shows), meeting_list_ask (list the
+# meetings before asking which to join), meeting_time (join the one listed meeting at the said clock time) and
+# calc_clock (no calculator expression with a clock time or a date)
 
 
 @dataclass
