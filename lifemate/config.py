@@ -12,7 +12,7 @@ import yaml
 
 @dataclass
 class ASRSection:
-    kind: str = "qwen3_asr"  # qwen3_asr | phowhisper | gold (train/dev only)
+    kind: str = "qwen3_asr"  # qwen3_asr | phowhisper | gipformer (round 23, second recogniser) | gold (train/dev only)
     args: dict = field(default_factory=dict)
     nbest: int = 3
     bias_terms: int = 0

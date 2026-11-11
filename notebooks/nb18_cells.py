@@ -334,3 +334,165 @@ for key in ('dev', 'unseen'):
 shutil.make_archive(pack, 'zip', pack)
 sync('round18')
 from google.colab import files; files.download(f'{pack}.zip')
+
+
+# ===================================================================================================================
+# CELL 10 · nb18_final_check (A100 / H100 ~30-45 min; NOT while another cell uses the GPU): the checks the official
+#   rules ask for, before the Docker image is built.
+#   1. Parameters (safetensors headers, nothing loaded): Qwen3.5-4B without the vision tower + the it12 LoRA, and the
+#      fine-tuned PhoWhisper. Limits: LLM < 5B, whole system < 6B.
+#   2. The whole public split as the image will run it: LIVE speech recognition (no transcript cache), it12, all rules,
+#      submission time limits. Per-sample seconds (recognition + agent), samples cut by the deadline, the slowest ones.
+#      The scoring GPU is an A30 (slower than this one): the report gives the margin to 30 s.
+#   3. Same answers as the cached-transcript file? Lines that differ show what live recognition / a re-run changes.
+#      Upload public_r22_rules13.jsonl (the last submitted file) to /content first.
+#   -> runs/round18/final_check.md and public_live.jsonl  -> SEND final_check.md
+# ===================================================================================================================
+import json, glob, shutil, statistics, yaml, torch
+R18 = f'{OUT_ROOT}/round18'
+restore('round18'); restore('submission'); os.makedirs(R18, exist_ok=True)
+if not os.path.isfile(f'{ADAPTERS}/grpo10_it12/adapter_config.json'):
+    ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/grpo10_it12', ADAPTERS + '/'], check=True)
+IT12 = adapter_flags(f'{ADAPTERS}/grpo10_it12')
+asr_model = yaml.safe_load(open(CFG))['asr']['args']['model']
+if asr_model.endswith('-ft') and not os.path.isdir(asr_model):
+    FT = '/content/models/PhoWhisper-large-ft'
+    if not os.path.isfile(f'{FT}/.download_complete'):
+        ensure_drive(); subprocess.run(['rsync', '-a', f'{MODELS}/PhoWhisper-large-ft', '/content/models/'], check=True)
+    asr_model = FT
+report = ['# Final checks (round 18, cell 10)', '', f'GPU: {torch.cuda.get_device_name(0)}', '', '## 1. Parameters', '']
+def count(folder, exclude=()):
+    out = subprocess.run(['python', 'scripts/param_count.py', folder, '--exclude', *exclude] if exclude else
+                         ['python', 'scripts/param_count.py', folder], cwd=REPO, capture_output=True, text=True)
+    report.append(f'### {folder}\n```\n{out.stdout.strip() or out.stderr.strip()}\n```')
+    first = (out.stdout.split('counted: ')[1].split(' ')[0]) if 'counted: ' in out.stdout else '0'
+    return int(first.replace(',', ''))
+n_llm = count(LLM, ('visual.', 'model.visual.', 'vision'))
+n_lora = count(f'{ADAPTERS}/grpo10_it12')
+n_asr = count(asr_model)
+report += ['', f'LLM + LoRA: {(n_llm + n_lora) / 1e9:.3f}B (limit < 5B) · ASR: {n_asr / 1e9:.3f}B · '
+               f'whole system: {(n_llm + n_lora + n_asr) / 1e9:.3f}B (limit < 6B)', '']
+live = f'{R18}/public_live.jsonl'
+logs = f'{R18}/public_live_logs'
+if not os.path.isfile(live):
+    shutil.rmtree(logs, ignore_errors=True)
+    sh(f'python -m lifemate.runtime.predict --data /content/data/public_test --config {CFG} --out {live} '
+       f'--set {flags(IT12)} runtime.log_dir={logs}', 'public live')
+    sync('round18')
+rows = []
+for f in glob.glob(f'{logs}/*.json'):
+    d = json.load(open(f))
+    asr_s = (d.get('transcripts') or {}).get('seconds', 0.0)
+    trace = d.get('trace') or {}
+    rows.append((asr_s + trace.get('seconds', 0.0), asr_s, trace.get('seconds', 0.0), trace.get('stop_reason'), d['id']))
+rows.sort(reverse=True)
+tot = [r[0] for r in rows]
+report += ['## 2. Time per sample (recognition + agent, this GPU)', '',
+           f'samples {len(rows)} · mean {statistics.mean(tot):.2f}s · median {statistics.median(tot):.2f}s · '
+           f'p99 {tot[max(0, len(tot) // 100 - 1)]:.2f}s · max {tot[0]:.2f}s',
+           f'over 10 s: {sum(t > 10 for t in tot)} · over 15 s: {sum(t > 15 for t in tot)} · over 20 s: {sum(t > 20 for t in tot)}'
+           f' · stopped by the deadline: {sum(r[3] == "deadline" for r in rows)}', '',
+           '| id | total s | asr s | agent s | stop |', '|---|---|---|---|---|']
+report += [f'| {r[4]} | {r[0]:.2f} | {r[1]:.2f} | {r[2]:.2f} | {r[3]} |' for r in rows[:15]]
+ref = [p for p in ['/content/public_r22_rules13.jsonl'] if os.path.isfile(p)]
+report += ['', '## 3. Live vs the cached-transcript file', '']
+if ref:
+    a = {r['id']: r for r in map(json.loads, open(live))}
+    b = {r['id']: r for r in map(json.loads, open(ref[-1]))}
+    diff = [i for i in a if i in b and (a[i]['tool_calls'] != b[i]['tool_calls'] or a[i]['state_hash'] != b[i]['state_hash'])]
+    report.append(f'reference {os.path.basename(ref[-1])}: {len(diff)} of {len(a)} answers differ')
+    report.append('ids: ' + ' '.join(diff[:60]))
+else:
+    report.append('/content/public_r22_rules13.jsonl not uploaded: skipped')
+open(f'{R18}/final_check.md', 'w').write('\n'.join(report) + '\n')
+print('\n'.join(report))
+sync('round18')
+from google.colab import files; files.download(f'{R18}/final_check.md')
+
+
+# ===================================================================================================================
+# CELL 11 · nb18_asr_second (any runtime, CPU is enough, ~10-20 min; after cell 1): step 0 of round 23 (research doc,
+#   rank 2): a second recogniser of another family, gipformer1.5-68M-rnnt (Zipformer transducer, MIT, 68,625,511
+#   parameters, weights uploaded 21 Aug 2026), through sherpa-onnx 1.13.8 (Apache-2.0, 10 Sep 2026; 2.0.x came out
+#   after the 26 Oct cut-off). Only the ONNX files are downloaded (no pickled .pt). Dev and unseen are transcribed
+#   (1-best), then eval/asr_second.py compares with the system's PhoWhisper 3-best of cell 1: WER, requests heard right
+#   only by gipformer, PhoWhisper error spans that gipformer gets right. Dev is the clean measurement (unseen was in
+#   PhoWhisper's fine-tuning data). The gate line says whether the agent run (cell 12) is worth it.
+#   -> runs/round23/second_dev.md, second_unseen.md  -> SEND both
+# ===================================================================================================================
+import json, shlex, time
+subprocess.run('pip install -q "sherpa-onnx==1.13.8"', shell=True, check=True)
+R18, R23 = f'{OUT_ROOT}/round18', f'{OUT_ROOT}/round23'
+restore('round18'); restore('round23'); os.makedirs(R23, exist_ok=True)
+assert os.path.isfile(f'{REPO}/eval/asr_second.py'), 'run nb17 cell 1 (pull) first: round-23 code missing'
+GIP_REPO = 'g-group-ai-lab/gipformer1.5-68M-rnnt'
+GIP = '/content/models/gipformer1.5-68M-rnnt'
+if not os.path.isfile(f'{GIP}/.download_complete'):
+    ensure_drive()
+    if os.path.isfile(f'{MODELS}/gipformer1.5-68M-rnnt/.download_complete'):
+        subprocess.run(['rsync', '-a', f'{MODELS}/gipformer1.5-68M-rnnt', '/content/models/'], check=True)
+    else:
+        from huggingface_hub import HfApi, snapshot_download
+        sha = HfApi().model_info(GIP_REPO).sha
+        snapshot_download(GIP_REPO, revision=sha, local_dir=GIP,
+                          allow_patterns=['*.onnx', 'tokens.txt', 'bpe.model', 'config.json', 'README.md', 'LICENSE*'])
+        open(f'{GIP}/REVISION', 'w').write(sha + '\n')
+        open(f'{GIP}/.download_complete', 'w').write('ok\n')
+        subprocess.run(['rsync', '-a', GIP, f'{MODELS}/'], check=True)
+print('gipformer revision', open(f'{GIP}/REVISION').read().strip() if os.path.isfile(f'{GIP}/REVISION') else '?')
+SIZE = {'dev': 232, 'unseen': 142}
+SETS = {'dev': 'eval/splits/train_dev.txt', 'unseen': 'eval/splits/train_dev_unseen.txt'}
+GIP_SET = ['asr.kind=gipformer', f'asr.args={{model_dir: {GIP}, quantize: fp32, num_threads: {os.cpu_count()}}}',
+           'asr.nbest=1', 'asr.bias_terms=0', 'asr.history_bias=false', 'asr.lm={}']
+for key in ('dev', 'unseen'):
+    base = f'{R18}/asr_base_{key}.jsonl'
+    assert os.path.isfile(base) and sum(1 for _ in open(base)) >= SIZE[key], f'{base} missing: run cell 1 first'
+    cache = f'{R23}/asr_gip_{key}.jsonl'
+    if not (os.path.isfile(cache) and sum(1 for _ in open(cache)) >= SIZE[key]):
+        t0 = time.time()
+        sh(f'python eval/cache_asr.py --data /content/data/train --config {CFG} --ids {SETS[key]} --out {cache} '
+           f'--set ' + ' '.join(shlex.quote(x) for x in GIP_SET), f'gipformer {key}')
+        print(key, 'transcribed in', round(time.time() - t0), 's')
+        sync('round23')
+    secs = [json.loads(l).get('seconds', 0.0) for l in open(cache)]
+    print(key, 'gipformer seconds per sample (all turns): mean', round(sum(secs) / len(secs), 3), 'max', round(max(secs), 3))
+    sh(f'python eval/asr_second.py --data /content/data/train --ids {SETS[key]} --base {base} --second {cache} '
+       f'--slot 3 --out {R23}/second_{key}.md --merged {R23}/asr_merged_{key}.jsonl', f'second report {key}')
+    print(open(f'{R23}/second_{key}.md').read())
+sync('round23')
+from google.colab import files
+for key in ('dev', 'unseen'):
+    files.download(f'{R23}/second_{key}.md')
+
+
+# ===================================================================================================================
+# CELL 12 · nb18_asr_second_agent (H100 ~20-30 min; NOT while another cell uses the GPU; only if cell 11's dev gate
+#   passes, or if you want the number anyway): the agent (it12, all rules, submission settings) on dev and unseen with
+#   gipformer's hypothesis in slot 3 of the 3-best (the prompt keeps its form), compared sample by sample with cell 9
+#   (same agent, PhoWhisper 3-best). -> runs/round23/second_agent.md  -> SEND it
+# ===================================================================================================================
+import json, shutil
+R18, R23 = f'{OUT_ROOT}/round18', f'{OUT_ROOT}/round23'
+restore('round18'); restore('round23')
+if not os.path.isfile(f'{ADAPTERS}/grpo10_it12/adapter_config.json'):
+    ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/grpo10_it12', ADAPTERS + '/'], check=True)
+IT12 = adapter_flags(f'{ADAPTERS}/grpo10_it12')
+SETS = {'dev': 'eval/splits/train_dev.txt', 'unseen': 'eval/splits/train_dev_unseen.txt'}
+parts = []
+for key in ('dev', 'unseen'):
+    merged = f'{R23}/asr_merged_{key}.jsonl'
+    assert os.path.isfile(merged), f'{merged} missing: run cell 11 first'
+    assert os.path.isfile(f'{R18}/r22_{key}/report.md'), f'run cell 9 first (base run r22_{key})'
+    out = f'{R23}/gip3_{key}'
+    if not os.path.isfile(f'{out}/report.md'):
+        shutil.rmtree(out, ignore_errors=True)
+        sh(f'python eval/run_eval.py --data /content/data/train --config {CFG} --ids {SETS[key]} --out {out} '
+           f'--asr-cache {merged} --set {flags(IT12)}', f'gipformer slot 3 {key}')
+        sync('round23')
+    sh(f'python eval/compare_runs.py {R18}/r22_{key} {out} --base {R18}/r22_{key} --out {R23}/cmp_{key}.md',
+       f'compare {key}')
+    parts.append(f'## {key}\n\n' + open(f'{R23}/cmp_{key}.md').read())
+open(f'{R23}/second_agent.md', 'w').write('# Agent with gipformer in slot 3 vs PhoWhisper 3-best\n\n' + '\n'.join(parts))
+print(open(f'{R23}/second_agent.md').read())
+sync('round23')
+from google.colab import files; files.download(f'{R23}/second_agent.md')

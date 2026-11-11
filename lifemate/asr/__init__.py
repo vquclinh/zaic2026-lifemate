@@ -1,4 +1,4 @@
-"""Speech recognition backends (Qwen3-ASR, PhoWhisper), bias text and error rates.
+"""Speech recognition backends (Qwen3-ASR, PhoWhisper, gipformer), bias text and error rates.
 
 Backends are imported lazily by `build_asr` so that torch is only needed when a real recogniser is used."""
 
@@ -12,6 +12,9 @@ def build_asr(kind: str, **kwargs):
     if kind == "phowhisper":
         from .phowhisper import PhoWhisper, PhoWhisperConfig
         return PhoWhisper(PhoWhisperConfig(**kwargs))
+    if kind == "gipformer":
+        from .gipformer import Gipformer, GipformerConfig
+        return Gipformer(GipformerConfig(**kwargs))
     raise ValueError(f"unknown ASR backend {kind!r}")
 
 
