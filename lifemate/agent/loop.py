@@ -197,6 +197,9 @@ def run_agent(conv: Conversation, decode: Callable[..., Decoded], env, guard: Gu
                                         "result": extra_result})
                     conv.add_action(action_text(extra["name"], extra["arguments"]))
                     conv.add_result(annotate_result(catalog, extra["name"], extra_result))
+                    if config.stop_after_ask and extra["name"] == ASK_TOOL:  # round 24, ask_later: the ask ends the turn
+                        trace.stop_reason = "ask"
+                        break
                     continue
                 if stop_act.kind == "block":
                     conv.add_action(action_text(STOP, {}, action.thought))

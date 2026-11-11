@@ -77,6 +77,11 @@ def replay(sample: dict, log: dict, catalog: Catalog, zaic, enabled) -> tuple[li
         # block: dropped
         if out and out[-1]["name"] == ASK_TOOL:
             break
+    else:  # the model stopped: an ask a rule left pending is added (ask_later); other stop rules are not replayed
+        act = rules._ask_pending()
+        if act is not None:
+            rules.fired.append(act.rule)
+            out.append(act.call)
     return out, rules.fired
 
 

@@ -75,7 +75,9 @@ DEFAULT_RULES = ("produce", "no_reread", "weather_branch", "superlative_tie", "s
                  "threshold_stop", "symbol_first", "draft_no_send", "twelve_twin",
                  "vehicle_ask", "robot_stop_quiet", "log_past", "relist_once", "door_not_camera",
                  "rule_check", "scene_status", "camera_branch", "payment_unsaid", "contact_known",
-                 "meeting_list_ask", "meeting_time", "calc_clock")
+                 "meeting_list_ask", "meeting_time", "calc_clock", "note_list_first", "note_tie_ask",
+                 "arm_mode_ask", "lottery_number_ask", "unit_dimension",
+                 "package_tie_ask")
 # = all of agent/rules.py RULE_NAMES (tests/test_round13.py checks it): the seven of round 12 (public 67.70), the
 # four of round 14 (public 68.85; dev/unseen losses were run-to-run drift with no rule in the trace) and event_end of
 # round 16 (end = start + 1 h on calendar events of the "seq2" data batch) and days_hours of round 17 (a stay said in
@@ -98,7 +100,11 @@ DEFAULT_RULES = ("produce", "no_reread", "weather_branch", "superlative_tie", "s
 # camera_branch (nothing done when the camera read shows the condition does not hold), payment_unsaid (no payment
 # method nobody chose), contact_known (no new search for a contact the history shows), meeting_list_ask (list the
 # meetings before asking which to join), meeting_time (join the one listed meeting at the said clock time) and
-# calc_clock (no calculator expression with a clock time or a date)
+# calc_clock (no calculator expression with a clock time or a date); round 24: note_list_first (list the notes before
+# an append that names one), note_tie_ask / package_tie_ask (ask which note / shipment when the words naming it fit two
+# or more), arm_mode_ask (ask the alarm mode when the request says none and what came before names two),
+# lottery_number_ask (ask the ticket number when nobody said or showed it), all four asked after the other parts of the
+# request, and unit_dimension (a unit conversion between two kinds of unit takes the unit the request names)
 
 
 @dataclass

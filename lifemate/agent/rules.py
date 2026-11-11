@@ -214,7 +214,9 @@ RULE_NAMES = ("produce", "no_reread", "weather_branch", "superlative_tie", "span
               "stop_retry", "order_checkout", "pm_hour", "ask_after_done", "threshold_stop",
               "symbol_first", "draft_no_send", "twelve_twin", "vehicle_ask", "robot_stop_quiet",
               "log_past", "relist_once", "door_not_camera", "rule_check", "scene_status", "camera_branch",
-              "payment_unsaid", "contact_known", "meeting_list_ask", "meeting_time", "calc_clock")
+              "payment_unsaid", "contact_known", "meeting_list_ask", "meeting_time", "calc_clock",
+              "note_list_first", "note_tie_ask", "arm_mode_ask", "lottery_number_ask", "unit_dimension",
+              "package_tie_ask")
 
 
 # =====================================================================================================================
@@ -606,10 +608,22 @@ def _contacts_in(results) -> list[dict]:
 def robot_stop_only(text: str) -> bool:
     """robot_stop_quiet: the request names the robot, asks it to stop and asks nothing about its state.
 
+    A condition ("nếu / hễ / khi nào ... thì") counts as asking about its state unless the condition is about something
+    else (round 24, gold train_0998: "nếu [đồ ăn] đang tới thì cho robot dừng lại" reads the order, not the robot).
+
     >>> robot_stop_only("Dừng con robot lại, ồn quá"), robot_stop_only("Pin robot dưới năm chục thì dừng nó nhé")
     (True, False)
+    >>> robot_stop_only("Nếu khách tới rồi thì cho robot dừng"), robot_stop_only("Nếu nó còn chạy thì cho robot dừng")
+    (True, False)
     """
-    return bool(_ROBOT_WORD.search(text or "") and _ROBOT_STOP.search(text or "") and not _ROBOT_STATE.search(text or ""))
+    text = text or ""
+    if not (_ROBOT_WORD.search(text) and _ROBOT_STOP.search(text)) or _ROBOT_STATE.search(text):
+        return False
+    for m in _ROBOT_IF.finditer(text):
+        clause = _ROBOT_IF_CLAUSE.match(text, m.end())
+        if clause is None or _ROBOT_WORD.search(clause.group(1)) or _ROBOT_ABOUT.search(clause.group(1)):
+            return False
+    return True
 
 
 # draft_no_send: the request asks for a draft
@@ -619,8 +633,11 @@ _SEND_TOO = re.compile(r"\bgửi (?:đi )?(?:luôn|ngay)\b|\b(?:khỏi|không c�
 _ROBOT_WORD = re.compile(r"\brobot\b|hút bụi|lau nhà|máy lau", re.I)
 _ROBOT_STOP = re.compile(r"\bdừng\b|\bngưng\b|\bngừng\b|về sạc|về dock|\bnghỉ\b|cho (?:nó|hắn|con robot) về\b", re.I)
 _ROBOT_STATE = re.compile(r"\bpin\b|phần trăm|%|xong chưa|chưa xong|xong rồi|xong thì|\bdở\b|bao nhiêu|ở đâu|"
-                          r"trạng thái|tình hình|kiểm tra|coi thử|xem thử|xem nó|coi nó|còn chạy|đang chạy (?:không|chưa|hả|à)|"
-                          r"\bnếu\b|\bhễ\b|\bkhi nào\b", re.I)
+                          r"trạng thái|tình hình|kiểm tra|coi thử|xem thử|xem nó|coi nó|còn chạy|đang chạy (?:không|chưa|hả|à)",
+                          re.I)
+_ROBOT_IF = re.compile(r"\bnếu\b|\bhễ\b|\bkhi nào\b", re.I)
+_ROBOT_IF_CLAUSE = re.compile(r"(.{0,80}?)\bthì\b", re.I | re.S)  # the condition, up to "thì"
+_ROBOT_ABOUT = re.compile(r"\bnó\b|\bhắn\b|\bmáy\b|\bchạy\b|\bsạc\b|\bdock\b|\bphòng\b", re.I)
 # door_not_camera: words of a camera, and of a door
 _CAMERA_WORD = re.compile(r"camera|\bcam\b|ghi hình|quay phim|hình ảnh", re.I)
 _DOOR_WORD = re.compile(r"\bcửa\b|\bcổng\b|\bkhoá\b|\bkhóa\b", re.I)
@@ -784,6 +801,164 @@ GENERIC = set(words("xe đạp thường điện thể thao trạm phòng đèn 
 
 def _done_ok(result) -> bool:
     return isinstance(result, dict) and result.get("ok") is True and result.get("done") is not False
+
+
+# note_list_first / note_tie_ask: the words that name a note after "ghi chú" / "note", without fillers
+_NOTE_WORD = re.compile(r"\b(?:ghi chú|note)\b", re.I)
+_NOTE_NAME = re.compile(_NOTE_WORD.pattern + r"([^,.;:!?\n]*)", re.I)
+_NOTE_FILLER = frozenset((
+    "đó", "này", "ấy", "đấy", "kia", "vừa", "nãy", "nớ", "ni", "cho", "giùm", "dùm", "giúp", "hộ", "nha", "nhé",
+    "nghe", "nghen", "hen", "nhen", "luôn", "lại", "mới", "của", "anh", "em", "chị", "tớ", "mình", "tôi", "là", "vô",
+    "vào", "với", "rồi", "thì", "cái", "nào", "nữa", "đi", "ạ", "á", "mà"))
+
+
+def note_key_words(text: str, size: int = 4) -> list[str]:
+    """The words (at most `size`, fillers dropped) after the one "ghi chú" / "note" of a request; [] when it has
+    none or several.
+
+    >>> note_key_words("Ghi vô ghi chú Cắm trại là mang thêm võng nha"), note_key_words("thêm vô cái note vừa nãy nhé")
+    (['cắm', 'trại', 'mang'], [])
+    """
+    if len(_NOTE_WORD.findall(text or "")) != 1:
+        return []
+    found = _NOTE_NAME.search(text or "")
+    return [w for w in re.findall(r"\w+", found.group(1).lower())[:size] if w not in _NOTE_FILLER]
+
+
+def note_tie(text: str, notes: list[dict]) -> list[str]:
+    """IDs of the notes the request's note words leave tied: each word narrows the titles to those holding it (a word
+    no title holds is skipped); [] unless some word matched, two or more notes remain and all their titles start with
+    the first matched word (gold ties: "Workshop làm nón lá" / "Workshop nấu ăn"; "ghi chú lịch" means "Lịch tuần
+    này", not "Du lịch Tết").
+
+    >>> ns = [{"id": "n1", "title": "Cắm trại hè"}, {"id": "n2", "title": "Cắm trại Tết"}, {"id": "n3", "title": "Sổ chi"}]
+    >>> note_tie("ghi chú cắm trại là mang võng", ns), note_tie("ghi chú cắm trại Tết là mang võng", ns)
+    (['n1', 'n2'], [])
+    >>> note_tie("ghi vô note trại là mang võng", ns)
+    []
+    """
+    cands = [n for n in notes if isinstance(n, dict) and n.get("id") and n.get("title")]
+    first = None
+    for w in note_key_words(text):
+        sub = [n for n in cands if w in re.findall(r"\w+", str(n["title"]).lower())]
+        if sub:
+            cands, first = sub, first or w
+    if first is None or len(cands) < 2 \
+            or any(re.findall(r"\w+", str(n["title"]).lower())[:1] != [first] for n in cands):
+        return []
+    return [str(n["id"]) for n in cands]
+
+
+# arm_mode_ask: alarm modes named in a text
+_ARM_MODE_WORDS = {"away": r"vắng|\baway\b", "home": r"ở nhà|\bhome\b", "off": r"\btắt\b|\bhuỷ\b|\bhủy\b|\boff\b"}
+_ARM_MODE_SAID = re.compile(r"(?:chế độ|bảo vệ)\s+(?:\w+\s+){0,2}?(đi vắng|vắng nhà|vắng|ở nhà|tắt|away|home|off)\b",
+                            re.I)
+
+
+def arm_modes(text: str, strict: bool = False) -> set[str]:
+    """Alarm modes a text names. Loose (the request): any mode word. Strict (what was said or read before): only
+    after "chế độ" / "bảo vệ".
+
+    >>> sorted(arm_modes("đi ngủ thì bật chế độ ở nhà, đi làm thì chế độ đi vắng", strict=True)), arm_modes("bật bảo vệ")
+    (['away', 'home'], set())
+    """
+    text = (text or "").lower()
+    if strict:
+        return {next(m for m, p in _ARM_MODE_WORDS.items() if re.search(p, w)) for w in _ARM_MODE_SAID.findall(text)}
+    return {m for m, p in _ARM_MODE_WORDS.items() if re.search(p, text)}
+
+
+# lottery_number_ask: digits said one by one
+_DIGIT_WORDS = {"không": 0, "một": 1, "mốt": 1, "hai": 2, "ba": 3, "bốn": 4, "tư": 4, "năm": 5, "lăm": 5, "sáu": 6,
+                "bảy": 7, "bẩy": 7, "tám": 8, "chín": 9}
+
+
+def spoken_digits(text: str) -> int:
+    """The longest run of digits said in a row (digit words or written digits).
+
+    >>> spoken_digits("dò tờ ba một năm, hai tám bảy nha"), spoken_digits("vé 2401 với một tờ"), spoken_digits("hôm qua")
+    (6, 4, 0)
+    """
+    best = run = 0
+    for w in re.findall(r"\w+", (text or "").lower()):
+        if w.isdigit():
+            run += len(w)
+        elif w in _DIGIT_WORDS:
+            run += 1
+        else:
+            run = 0
+        best = max(best, run)
+    return best
+
+
+# unit_dimension: unit words of a request (longer phrases first, each removed once matched)
+_UNIT_DIM = {"mm": "length", "cm": "length", "m": "length", "km": "length", "g": "mass", "kg": "mass", "ml": "volume",
+             "l": "volume", "c": "temperature", "f": "temperature"}
+_UNIT_SAID = ((r"cây số|ki lô mét|ki-lô-mét|kilômét|kilômet|kilomet|\bkm\b", "km"),
+              (r"mi li mét|mi-li-mét|milimét|milimet|\bmm\b", "mm"),
+              (r"xăng ti mét|xen ti mét|xăng-ti-mét|centimét|centimet|xentimét|\bphân\b|\bcm\b", "cm"),
+              (r"mi li lít|mi-li-lít|mililít|\bml\b", "ml"),
+              (r"ki lô gam|ki-lô-gam|kilôgam|kilogam|\bký\b|\bkí\b|\bcân\b|\bkg\b", "kg"),
+              (r"độ c\b|độ xê\b|độ \u00b0c|°c", "c"), (r"độ f\b|độ ép\b|°f", "f"),
+              (r"\bmét\b", "m"), (r"\bgam\b|\bgram\b", "g"), (r"\blít\b", "l"))
+
+
+def said_units(text: str) -> set[str]:
+    """Units a request names in words.
+
+    >>> sorted(said_units("Ba cây số là bao nhiêu mét")), sorted(said_units("hai ký rưỡi ra gam")), said_units("ờ")
+    (['km', 'm'], ['g', 'kg'], set())
+    """
+    text, out = (text or "").lower(), set()
+    for pattern, unit in _UNIT_SAID:
+        text, n = re.subn(pattern, " ", text)
+        if n:
+            out.add(unit)
+    return out
+
+
+def unit_fix(text: str, args: dict) -> dict | None:
+    """A unit conversion between two kinds of unit (the app refuses it): the side that does not fit is replaced by the
+    one unit of the other side's kind the request names, other than that side's own; None when that is not exactly one
+    change.
+
+    >>> unit_fix("Ba cây số thì được bao nhiêu mét", {"value": 3, "from_unit": "c", "to_unit": "m"})
+    {'from_unit': 'km'}
+    >>> unit_fix("Ba cây số thì được bao nhiêu mét", {"value": 3, "from_unit": "km", "to_unit": "m"})
+    """
+    src, dst = args.get("from_unit"), args.get("to_unit")
+    if src not in _UNIT_DIM or dst not in _UNIT_DIM or _UNIT_DIM[src] == _UNIT_DIM[dst]:
+        return None
+    said = said_units(text)
+    fixes = []
+    for side, other in (("from_unit", dst), ("to_unit", src)):
+        options = {u for u in said if _UNIT_DIM[u] == _UNIT_DIM[other] and u != other}
+        if len(options) == 1:
+            fixes.append({side: options.pop()})
+    return fixes[0] if len(fixes) == 1 else None
+
+
+# package_tie_ask: words too common to name a shipment
+_ITEM_FILLER = frozenset((
+    "cái", "con", "chiếc", "cho", "của", "và", "với", "là", "thì", "mà", "đi", "em", "anh", "chị", "cô", "tôi", "mình",
+    "giùm", "dùm", "giúp", "hộ", "nha", "nhé", "nghe", "đó", "ấy", "này", "bộ", "một", "hai", "ba"))
+
+
+def shared_name_tie(text: str, chosen: dict, items: list[dict]) -> list[dict]:
+    """Other listed items whose names hold every word of the chosen item's name that the request says ("cái nồi" with
+    "Bộ nồi inox" and "Nồi cơm điện"); [] when the request says none of its words.
+
+    >>> its = [{"id": "a", "name": "Quạt đứng Asia"}, {"id": "b", "name": "Quạt trần"}, {"id": "c", "name": "Ấm siêu tốc"}]
+    >>> [i["id"] for i in shared_name_tie("dời cái quạt qua mai", its[0], its)], shared_name_tie("quạt đứng", its[0], its)
+    (['b'], [])
+    """
+    def words_of(value) -> set[str]:
+        return set(re.findall(r"\w+", str(value or "").lower()))
+    said = words_of(text) - _ITEM_FILLER
+    match = words_of(chosen.get("name")) & said
+    if not match:
+        return []
+    return [it for it in items if it is not chosen and match <= words_of(it.get("name"))]
 
 
 def _list_entries(result) -> list[dict]:
@@ -1136,6 +1311,8 @@ class Rules:
         # weather_pick: both branches of a weather condition ask for something
         self.weather_parts = weather_branches(self.text) if "weather_pick" in self.enabled else None
         self.weather_hinted = False
+        self.note_listed = False  # note_list_first: once
+        self.ask_later: dict[str, tuple[str, str]] = {}  # tool -> (rule, param) turned down, to be asked
 
     # -- state -----------------------------------------------------------------------------------
     def _add_items(self, name: str, result) -> None:
@@ -1187,7 +1364,7 @@ class Rules:
         name, args = call.get("name", ""), call.get("arguments") or {}
         is_ask = name == ASK_TOOL
         target = args.get("tool_name") if is_ask else name
-        for rule in (self._ask_after_done, self._no_repeat, self._no_reread, self._weather_branch, self._weather_pick, self._wallet_branch,
+        for rule in (self._ask_seen, self._ask_after_done, self._no_repeat, self._no_reread, self._weather_branch, self._weather_pick, self._wallet_branch,
                      self._meeting_no_join,
                      self._known_email, self._threshold_hint, self._capacity_check,
                      self._already_done, self._checkout_empty, self._alert_offset,
@@ -1197,7 +1374,8 @@ class Rules:
                      self._robot_stop_quiet, self._log_past, self._relist_once, self._door_not_camera,
                      self._rule_check, self._scene_status, self._camera_branch,
                      self._payment_unsaid, self._contact_known, self._meeting_list_ask, self._meeting_time,
-                     self._calc_clock,
+                     self._calc_clock, self._note_list_first, self._note_tie_ask, self._arm_mode_ask,
+                     self._lottery_number_ask, self._unit_dimension, self._package_tie_ask,
                      self._unique_match, self._fix_arguments):
             act = rule(call, name, args, is_ask, target)
             if act is not None:
@@ -1399,7 +1577,7 @@ class Rules:
     def at_stop(self) -> RuleAction | None:
         """Asked when the model answers stop: a call to run before the model decides again (stop_retry), a
         reminder (order_checkout, block), or None. Each family fires at most once in a turn."""
-        for rule in (self._stop_retry, self._order_checkout, self._threshold_stop):
+        for rule in (self._stop_retry, self._order_checkout, self._threshold_stop, self._ask_pending):
             act = rule()
             if act is not None:
                 self.stop_fired.add(act.rule)
@@ -1962,6 +2140,127 @@ class Rules:
         return RuleAction("calc_clock", "block", note={"expression": expr}, feedback=(
             "not executed: the calculator only takes numbers and + - * / ( ) . % - it reads ':' as a division and cannot "
             "read dates. Write times as numbers, in hours (30 minutes = 0.5, 3 days = 3*24) or minutes."))
+
+    # note_list_first: a note append (or an ask for it) that names the note by words ("ghi vô ghi chú workshop") when
+    # no notes listing was read, in the history or this turn, first lists the notes (gold train: the 5 appends that
+    # name a note without a listing all list first, even when the history created a note with that word; the 3 that
+    # do not list have a listing in the history or say "cái note vừa nãy").
+    def _note_list_first(self, call, name, args, is_ask, target):
+        if "note_list_first" not in self.enabled or self.note_listed or target != "notes.append" \
+                or "notes.list" not in self.catalog.tools or "notes.list" in self.history_names \
+                or {"notes.list", "notes.create"} & set(self.turn_names):
+            return None
+        if not note_key_words(self.text):
+            return None
+        self.note_listed = True
+        return RuleAction("note_list_first", "insert", call={"name": "notes.list", "arguments": {}},
+                          note={"before": name})
+
+    # unit_dimension: a unit conversion between two kinds of unit ("c" for "cây số" to "m"), which the app turns down,
+    # takes the unit the request names instead (gold train: all 11 conversions are within one kind).
+    def _unit_dimension(self, call, name, args, is_ask, target):
+        if "unit_dimension" not in self.enabled or is_ask or name != "calculator.convert_unit":
+            return None
+        fix = unit_fix(self.text, args)
+        if fix is None:
+            return None
+        return RuleAction("unit_dimension", "run", call={"name": name, "arguments": {**args, **fix}},
+                          note={"changed": {k: [args.get(k), v] for k, v in fix.items()}})
+
+    # package_tie_ask: a delivery moved to another time whose shipment the request names by words another listed
+    # shipment's name holds too ("cái nồi" with "Bộ nồi inox" and "Nồi cơm điện"; "tai nghe" with two) asks which
+    # one (gold train: both such requests ask; the 5 that name one shipment, "ốp lưng điện thoại" beside "ốp lưng máy
+    # tính bảng" included, move it). Other apps' listings are not as consistent in gold and are left alone.
+    def _package_tie_ask(self, call, name, args, is_ask, target):
+        if "package_tie_ask" not in self.enabled or is_ask or name != "package_tracking.reschedule_delivery":
+            return None
+        value = str(args.get("tracking_id") or "")
+        items = list((self.items.get("package_tracking") or {}).values())
+        chosen = next((it for it in items if value and value in (str(it.get("tracking_id")), str(it.get("id")))), None)
+        if chosen is None:
+            return None
+        tied = shared_name_tie(self.text, chosen, items)
+        if not tied:
+            return None
+        names = ", ".join(f"{it.get('name')} ({it.get('tracking_id')})" for it in [chosen, *tied])
+        return self._ask_later("package_tie_ask", name, "tracking_id",
+                               {"tied": [str(it.get("tracking_id")) for it in [chosen, *tied]]},
+                               f"the words naming the shipment fit {len(tied) + 1} shipments ({names})")
+
+    # ask_later: note_tie_ask, arm_mode_ask, lottery_number_ask and package_tie_ask find a value the request leaves open. Gold asks
+    # for it as the last step, after the other parts of the request (train_1476: the alerts are read and marked seen,
+    # then the mode is asked). So the call is first turned down with that advice; when the model proposes it again,
+    # it becomes the ask, and when it stops without asking, at_stop adds the ask (_ask_pending).
+    def _ask_later(self, rule: str, name: str, param: str, note: dict, reason: str) -> RuleAction:
+        if name in self.ask_later:
+            return RuleAction(rule, "replace", note=note,
+                              call={"name": ASK_TOOL, "arguments": {"tool_name": name, "params": [param]}})
+        self.ask_later[name] = (rule, param)
+        return RuleAction(rule, "block", note=note, feedback=(
+            f"not executed: {reason}, so it has to be asked. First make the calls for the other parts of the "
+            f"request, if any; then call {ASK_TOOL} with tool_name {name} and params [\"{param}\"]."))
+
+    def _ask_seen(self, call, name, args, is_ask, target):
+        if is_ask:  # the model asked: nothing is left to add at stop
+            self.ask_later.pop(target, None)
+
+    def _ask_pending(self):
+        if not self.ask_later:
+            return None
+        name, (rule, param) = next(iter(self.ask_later.items()))
+        self.ask_later.clear()
+        return RuleAction(rule, "insert", note={"at_stop": True},
+                          call={"name": ASK_TOOL, "arguments": {"tool_name": name, "params": [param]}})
+
+    # note_tie_ask: a note append whose request names the note by words that two or more listed notes share
+    # ("ghi chú workshop" with "Workshop làm nón lá" and "Workshop nấu ăn") asks which note (gold train: all 3 such
+    # requests ask; the 2 whose words narrow the listing to one note append to it).
+    def _note_tie_ask(self, call, name, args, is_ask, target):
+        if "note_tie_ask" not in self.enabled or is_ask or name != "notes.append" or not args.get("note_id"):
+            return None
+        notes = dict(self.latest.get("notes") or {})
+        notes.update(self.items.get("notes") or {})
+        tied = note_tie(self.text, list(notes.values()))
+        if not tied:
+            return None
+        titles = ", ".join(f"{(notes.get(i) or {}).get('title')} ({i})" for i in tied)
+        return self._ask_later("note_tie_ask", name, "note_id", {"tied": tied},
+                               f"the words naming the note fit {len(tied)} notes ({titles})")
+
+    # arm_mode_ask: arming the alarm when the request says no mode (đi vắng / ở nhà / tắt) and what was said or read
+    # before names two different modes ("nếu ... thì chế độ đi vắng, còn ... thì chế độ ở nhà") asks the mode (gold
+    # train: the 3 arms with a mode word in the request use it; the one that leaves it to such a message asks).
+    def _arm_mode_ask(self, call, name, args, is_ask, target):
+        if "arm_mode_ask" not in self.enabled or is_ask or name != "home_security.arm":
+            return None
+        if arm_modes(self.text) or "home_security.arm" in self.history_names:
+            return None
+        before = " ".join(self.user_history) + " " + json.dumps(
+            [t.get("tool_results") for t in self.history], ensure_ascii=False) + self.turn_seen
+        modes = arm_modes(before, strict=True)
+        if len(modes) < 2:
+            return None
+        return self._ask_later("arm_mode_ask", name, "mode", {"mode": args.get("mode"), "modes": sorted(modes)},
+                               "the request says no mode and what came before names " + " and ".join(sorted(modes)))
+
+    # lottery_number_ask: a ticket check whose number the person never said (no digits in the request or the
+    # history) and no result shows asks for the number (gold train: the 10 checks with a number take it from the
+    # request, the history or a note / email read; the one with no number anywhere asks).
+    def _lottery_number_ask(self, call, name, args, is_ask, target):
+        if "lottery_number_ask" not in self.enabled or is_ask or name != "lottery.check_ticket":
+            return None
+        number = re.sub(r"\D", "", str(args.get("number") or ""))
+        if len(number) < 4:
+            return None
+        said = " ".join(self.user_history + [self.text])
+        if spoken_digits(said) >= 4:
+            return None
+        seen = re.sub(r"\D", "", json.dumps([t.get("tool_results") for t in self.history], ensure_ascii=False)
+                      + self.turn_seen)
+        if number in seen:
+            return None
+        return self._ask_later("lottery_number_ask", name, "number", {"number": number},
+                               f"the ticket number {number} was not said and no result shows it")
 
     # superlative_tie: "the cheapest / earliest ..." shared by two or more items -> ask which one.
     def _superlative_tie(self, call, name, args, is_ask, target):

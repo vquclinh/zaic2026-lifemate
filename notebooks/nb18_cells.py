@@ -467,7 +467,7 @@ for key in ('dev', 'unseen'):
 
 # ===================================================================================================================
 # CELL 12 · nb18_asr_second_agent (H100 ~20-30 min; NOT while another cell uses the GPU; only if cell 11's dev gate
-#   passes, or if you want the number anyway): the agent (it12, all rules, submission settings) on dev and unseen with
+#   passes, or if you want the number anyway; 11 Nov 2026: the gate FAILED on dev and unseen, so this cell is skipped): the agent (it12, all rules, submission settings) on dev and unseen with
 #   gipformer's hypothesis in slot 3 of the 3-best (the prompt keeps its form), compared sample by sample with cell 9
 #   (same agent, PhoWhisper 3-best). -> runs/round23/second_agent.md  -> SEND it
 # ===================================================================================================================
@@ -496,3 +496,43 @@ open(f'{R23}/second_agent.md', 'w').write('# Agent with gipformer in slot 3 vs P
 print(open(f'{R23}/second_agent.md').read())
 sync('round23')
 from google.colab import files; files.download(f'{R23}/second_agent.md')
+
+
+# ===================================================================================================================
+# CELL 13 · nb18_errors_r24 (H100 ~20-30 min; NOT while another cell uses the GPU): cell 9 again with the round-24
+#   rules (note_list_first, note_tie_ask, arm_mode_ask, lottery_number_ask, package_tie_ask asked last; unit_dimension;
+#   robot_stop_quiet on a condition about something else). Offline replay: gold train 0 changed, dev +1.78 (7 better),
+#   unseen +1.41 (2 better), none worse, public 0 fired. Replay cannot show what the model does after a turned-down
+#   call (the ask comes last), so this live run measures it, compared sample by sample with cell 9.
+#   -> runs/round18/errors_r24.zip  -> SEND it and the printed scores (cell 9: dev 78.81, unseen 75.29)
+# ===================================================================================================================
+import json, shutil
+R18 = f'{OUT_ROOT}/round18'
+restore('round18'); os.makedirs(R18, exist_ok=True)
+assert 'package_tie_ask' in open(f'{REPO}/lifemate/config.py').read(), 'run nb17 cell 1 (pull) first: round-24 rules missing'
+if not os.path.isfile(f'{ADAPTERS}/grpo10_it12/adapter_config.json'):
+    ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/grpo10_it12', ADAPTERS + '/'], check=True)
+IT12 = adapter_flags(f'{ADAPTERS}/grpo10_it12')
+SIZE = {'dev': 232, 'unseen': 142}
+SETS = {'dev': 'eval/splits/train_dev.txt', 'unseen': 'eval/splits/train_dev_unseen.txt'}
+pack = f'{R18}/errors_r24'
+shutil.rmtree(pack, ignore_errors=True); os.makedirs(pack)
+for key in ('dev', 'unseen'):
+    cache = f'{R18}/asr_base_{key}.jsonl'
+    assert os.path.isfile(cache) and sum(1 for _ in open(cache)) >= SIZE[key], f'{cache} missing: run cell 1 first'
+    out = f'{R18}/r24_{key}'
+    if not os.path.isfile(f'{out}/report.md'):
+        shutil.rmtree(out, ignore_errors=True)
+        sh(f'python eval/run_eval.py --data /content/data/train --config {CFG} --ids {SETS[key]} --out {out} '
+           f'--asr-cache {cache} --set {flags(IT12)}', f'errors r24 {key}')
+        sync('round18')
+    rows = [json.loads(l) for l in open(f'{out}/scores.jsonl')]
+    print(key, len(rows), 'score', round(100 * sum(r['score'] for r in rows) / len(rows), 2))
+    if os.path.isfile(f'{R18}/r22_{key}/report.md'):
+        sh(f'python eval/compare_runs.py {R18}/r22_{key} {out} --base {R18}/r22_{key} --out {pack}/cmp_{key}.md',
+           f'compare {key} with cell 9')
+        print(open(f'{pack}/cmp_{key}.md').read()[:3000])
+    shutil.copytree(out, f'{pack}/r24_{key}')
+shutil.make_archive(pack, 'zip', pack)
+sync('round18')
+from google.colab import files; files.download(f'{pack}.zip')
