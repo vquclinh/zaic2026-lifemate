@@ -64,7 +64,7 @@ def main() -> None:
     parser.add_argument("--ids", required=True, help="carrier ids (train_fit or train_fit_seen)")
     parser.add_argument("--holdout", default=None)
     parser.add_argument("--public-tools", default=None, help="copy of the public test tool definitions and code (--set public/all)")
-    parser.add_argument("--set", default="public", choices=["public", "invented", "all", "hard", "v4", "v4eval"],
+    parser.add_argument("--set", default="public", choices=["public", "invented", "all", "hard", "v4", "v4eval", "real"],
                         help="template set")
     parser.add_argument("--apps", nargs="*", default=None, help="only the templates of these apps")
     parser.add_argument("--exclude-apps", nargs="*", default=(), help="leave these apps out (kept for an evaluation set)")
@@ -86,6 +86,7 @@ def main() -> None:
 
     from lifemate.synth.scenarios import hard_v3, invented_apps, invented_family, invented_services, invented_utilities, public_apps  # noqa: F401  (registers the templates)
     from lifemate.synth.scenarios import v4_heldout  # noqa: F401  (round 4; its templates only serve the v4 apps)
+    from lifemate.synth.scenarios import public_real  # (round 25: real-shaped requests of the public apps, --set real)
     if args.set == "v4eval" and not args.eval:
         parser.error("--set v4eval is an evaluation set: add --eval")
     ids = read_ids(args.ids)
@@ -97,7 +98,7 @@ def main() -> None:
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     modules, catalogs, entries, apps = [], [], [], []
-    if args.set in ("public", "all"):
+    if args.set in ("public", "all", "real"):
         if not args.public_tools:
             parser.error("--public-tools is needed for the public apps")
         m, cat, e = public_extra(Path(args.public_tools))
@@ -146,8 +147,10 @@ def main() -> None:
     if args.set == "hard":  # train apps only: the runtime and catalog stay those of train
         templates = [t for t in REGISTRY if t.name.startswith(hard_v3.HARD) and t.app in chosen([t.app for t in REGISTRY])]
         apps = sorted({t.app for t in templates})
+    elif args.set == "real":  # round 25: only the real-shaped templates of the public apps
+        templates = [t for t in REGISTRY if t.app in apps and t.name.startswith(public_real.REAL)]
     else:
-        templates = [t for t in REGISTRY if t.app in apps and not t.name.startswith(hard_v3.HARD)]
+        templates = [t for t in REGISTRY if t.app in apps and not t.name.startswith((hard_v3.HARD, public_real.REAL))]
     unknown = set(args.skip_templates) - {t.name for t in REGISTRY}
     assert not unknown, f"unknown templates: {sorted(unknown)}"
     templates = [t for t in templates if t.name not in set(args.skip_templates)]

@@ -131,10 +131,13 @@ def coverage(real: list[dict], new: list[dict], sample: int = 800) -> list[str]:
     part = B[:sample]
     own = (part @ B.T).toarray()
     own[np.arange(part.shape[0]), np.arange(part.shape[0])] = 0
+    among = (A @ A.T).toarray()  # the yardstick: how close real requests are to each other
+    np.fill_diagonal(among, 0)
     row = lambda name, v: (f"| {name} | {' / '.join(f'{x:.2f}' for x in np.percentile(v, [10, 50, 90]))} | "
                            f"{np.mean(v >= 0.65):.1%} | {np.mean(v < 0.5):.1%} |")
     return ["| nearest-request similarity | p10 / p50 / p90 | share >= 0.65 | share < 0.5 |", "|---|---|---|---|",
             row("a real request to its nearest added one", near),
+            row("a real request to its nearest other real one (the yardstick)", among.max(axis=1)),
             row(f"an added request to its nearest other added one (first {part.shape[0]})", own.max(axis=1))]
 
 

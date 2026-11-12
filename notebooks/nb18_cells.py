@@ -1134,3 +1134,211 @@ if best:
 else:
     print('public_r22_rules13.jsonl not found in runs/submission or /content: upload it to see what changed')
 from google.colab import files; files.download(OUT24)
+
+
+# ###################################################################################################################
+# Round 25, proposal A1: training data for the 11 public-test apps in the shape of the real requests.
+# The text EDA of round 25 (scripts/text_eda.py) compared the public-app data it12 was trained on (scen_public2) with
+# the 291 public requests that use these apps: 13 words against 23, 8% on two apps against 50%, 1.6 calls against 2.5.
+# lifemate/synth/scenarios/public_real.py (make_scenarios.py --set real) writes requests of the real shape: a main part
+# on a public app and, for half of them, one or two follow-ups on the apps the real requests go on to. States follow
+# the simulator code only; no public state, label or request text is used to write a sample (the public transcripts
+# and the system's own answers are read once, by text_eda.py, to print the comparison table below).
+# dev and unseen have none of these apps, so they can only show "no harm"; the gain can only be seen on public.
+# Cells 19-21 run in notebook 12 (setup cells through config cell 7, then nb17 cell 1 to pull this commit).
+# ###################################################################################################################
+
+
+# ===================================================================================================================
+# CELL 19 · nb18_real25_set (any runtime, CPU, ~10-20 min): the training set real25 (N_REAL25 requests, seed 25) and a
+#   measuring set meas_real25 (300 requests, another seed, never trained on), their synthetic N-best (the error model
+#   of the real train transcripts, scripts/noisy_cache.py), the label lint, the comparison with the real public
+#   requests, and the gold calls replayed on the N-best (scripts/build_sft.py: a replay that does not reach the gold
+#   state is dropped). -> runs/round25/real25_vs_public.md, runs/round25/sft/real25.jsonl  -> SEND the printed lines
+# ===================================================================================================================
+import json, shutil
+R25, SYN25 = f'{OUT_ROOT}/round25', '/content/synth25'
+restore('round25'); os.makedirs(f'{R25}/sft', exist_ok=True); os.makedirs(SYN25, exist_ok=True)
+LOG = f'{R25}/run.log'
+assert os.path.isfile(f'{REPO}/lifemate/synth/scenarios/public_real.py'), 'run nb17 cell 1 (pull) first'
+PUBLIC_TOOLS = next((p for p in (f'{DRIVE}/public_tools', '/content/data/public_test') if os.path.isdir(f'{p}/zaic_tools')), None)
+assert PUBLIC_TOOLS, 'the public tool definitions were not found (Drive public_tools or /content/data/public_test)'
+N_REAL25 = 3000
+MAKE25 = (f'python scripts/make_scenarios.py --base /content/data/train --ids eval/splits/train_fit_clean.txt '
+          f'--holdout eval/splits/holdout_apps.txt --public-tools {PUBLIC_TOOLS} --set real --disfluent 0.1 --withdraw 0.006 '
+          f'--out {SYN25}')
+SETS25 = {'real25': (N_REAL25, 25), 'meas_real25': (300, 2526)}
+for name, (n, seed) in SETS25.items():
+    if not os.path.isfile(f'{SYN25}/{name}/{name}.jsonl'):   # the same seed gives the same set in every session
+        sh(f'{MAKE25} --n {n} --seed {seed} --name {name}', f'make {name}')
+    if not os.path.isfile(f'{R25}/{name}_noisy_cache.jsonl'):
+        sh(f'python scripts/noisy_cache.py --cache {ASR_CACHE} --base /content/data/train --ids eval/splits/train_fit_seen.txt '
+           f'--split {SYN25}/{name} --out {R25}/{name}_noisy_cache.jsonl', f'synthetic N-best {name}')
+    print(name, open(f'{SYN25}/{name}_stats.json').read()[:300].replace('\n', ' '))
+train_text = {json.loads(l)['audio_text'] for l in open(f'{SYN25}/real25/real25.jsonl')}
+again = sum(json.loads(l)['audio_text'] in train_text for l in open(f'{SYN25}/meas_real25/meas_real25.jsonl'))
+print(f'measuring requests also written in the training set: {again} of 300')
+sh(f'python scripts/lint_labels.py --split {SYN25}/real25 {SYN25}/meas_real25 --out {R25}/lint.json --strict', 'label lint')
+# the comparison with the real requests of these apps: the public transcripts of the submission and the answers of the
+# best submitted file (only to know which requests use a public app and how many calls they take)
+SUB = f'{OUT_ROOT}/submission'
+restore('submission')
+best = next((p for p in (f'{SUB}/public_r22_rules13.jsonl', '/content/public_r22_rules13.jsonl') if os.path.isfile(p)), None)
+if best and os.path.isfile(f'{SUB}/public_asr_cache.jsonl'):
+    apps11 = 'stocks translator grocery recipes public_transit parking train_bus_tickets ecommerce event_tickets habit_tracker pantry'
+    sh(f'python scripts/text_eda.py --real {SUB}/public_asr_cache.jsonl --real-calls {best} --only-apps {apps11} '
+       f'--catalog /content/data/public_test/public_test_tools_catalog.json /content/data/train/train_tools_catalog.json '
+       f'--new {SYN25}/real25/real25.jsonl --out {R25}/real25_vs_public.md', 'real25 vs the real public requests')
+    print(open(f'{R25}/real25_vs_public.md').read())
+else:
+    print('public_asr_cache.jsonl or public_r22_rules13.jsonl not found: the comparison table is skipped '
+          '(upload public_r22_rules13.jsonl to /content to get it)')
+if not os.path.isfile(f'{R25}/sft/real25.jsonl'):
+    sh(f'python scripts/build_sft.py --data {SYN25}/real25 --config {CFG} --cache {R25}/real25_noisy_cache.jsonl '
+       f'--tokenizer {LLM} --out {R25}/sft/real25.jsonl.partial --set {flags()}', 'sft rows real25')
+    os.replace(f'{R25}/sft/real25.jsonl.partial', f'{R25}/sft/real25.jsonl')
+print('real25 trajectories:', sum(1 for _ in open(f'{R25}/sft/real25.jsonl')), 'of', N_REAL25)
+shutil.make_archive(f'{R25}/synth25', 'gztar', SYN25)   # the sets go to Drive with the round (a later session needs them)
+sync('round25')
+
+
+# ===================================================================================================================
+# CELL 20 · nb18_real25_train (H100, ~2-4 h training + ~1.5 h measuring, resumable; NOT while another cell uses the
+#   GPU; after cell 19): sftA = grpo10_it12 trained one more pass on real25 + a replay of the mixture it12 comes from
+#   (same files and relative weights as nb17 cell 11). real25 is NEW_SHARE25 of the pass (a quarter: the pass of round
+#   17 that was two thirds new data lost 4.5 points on real speech). lr LR25. Two soups with it12 (scripts/soup_adapters.py).
+#   Then it12, sftA and the soups answer meas_real25 (did the training take?), dev and unseen (no harm? the it12
+#   baseline is cell 13: dev 80.59, unseen 76.69, same transcripts and rules).
+#   -> runs/round25/eval.md  -> SEND the printed table
+# ===================================================================================================================
+import json, shutil
+R18, R25, SYN25 = f'{OUT_ROOT}/round18', f'{OUT_ROOT}/round25', '/content/synth25'
+restore('round25'); LOG = f'{R25}/run.log'
+assert os.path.isfile(f'{R25}/sft/real25.jsonl'), 'run cell 19 first'
+if not os.path.isdir(f'{SYN25}/meas_real25'):   # a new session: the sets are in the round's archive
+    os.makedirs(SYN25, exist_ok=True); subprocess.run(['tar', 'xzf', f'{R25}/synth25.tar.gz', '-C', SYN25], check=True)
+NEW_SHARE25, LR25 = 0.25, 5e-5
+S2, S3 = f'{OUT_ROOT}/sft', f'{OUT_ROOT}/round3/sft'
+restore('sft')
+ensure_drive(); os.makedirs(f'{OUT_ROOT}/round3', exist_ok=True)
+subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/round3/sft', f'{OUT_ROOT}/round3/'], check=True)
+MIX_IT12 = ([(f'{S2}/gold_asr_seen.jsonl', 2), (f'{S2}/gold_ref_seen.jsonl', 1)]
+            + [(f'{S2}/synth_w{w:02d}.jsonl', 0.25) for w in range(16)]
+            + [(f'{S2}/{n}.jsonl', 0.2) for n in ('scen_public2', 'scen_invented2')]
+            + [(f'{S2}/{p}_w{w:02d}.jsonl', 0.04) for p in ('scenpub2', 'sceninv2') for w in range(1, 5)]
+            + [(f'{S3}/hard_train.jsonl', 0.5)] + [(f'{S3}/hardw_w{w:02d}.jsonl', 0.2) for w in (1, 2)])
+missing = [p for p, _ in MIX_IT12 if not os.path.isfile(p)]
+assert not missing, f'not found: {missing}'
+rows_of = lambda p: sum(1 for _ in open(p))
+n_new = rows_of(f'{R25}/sft/real25.jsonl')
+n_mix = sum(rows_of(p) * w for p, w in MIX_IT12)
+scale = (1 - NEW_SHARE25) / NEW_SHARE25 * n_new / n_mix
+DATA25 = [f'{R25}/sft/real25.jsonl'] + [f'{p}:{w * scale:.4f}' for p, w in MIX_IT12]
+print(f'new {n_new} + replay {n_mix * scale:.0f} trajectories (new {NEW_SHARE25:.0%}; scale {scale:.3f} of the it12 mixture)')
+IT12_DIR = f'{ADAPTERS}/grpo10_it12'
+MODELS25 = {'it12': IT12_DIR, 'sftA': f'{ADAPTERS}/sftA', 'soupA70': f'{ADAPTERS}/soupA70', 'soupA50': f'{ADAPTERS}/soupA50'}
+for name in MODELS25:   # trained in another session or on another account: take it from Drive
+    if not os.path.isfile(f'{MODELS25[name]}/adapter_config.json') and os.path.isfile(f'{DRIVE_RUNS}/adapters/{os.path.basename(MODELS25[name])}/adapter_config.json'):
+        ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/{os.path.basename(MODELS25[name])}', ADAPTERS + '/'], check=True)
+assert os.path.isfile(f'{IT12_DIR}/adapter_config.json'), 'adapters/grpo10_it12 not found on Drive'
+if not os.path.isfile(f'{ADAPTERS}/sftA/train_info.json'):
+    sh('python -m pytest -q -p no:cacheprovider tests/test_init_adapter.py', 'init-adapter check')
+    # a stopped run continues from runs/resume/sftA (checkpoint every 100 steps), on this account or another one
+    sh(f'python scripts/train_lora.py --model {LLM} --data {" ".join(DATA25)} --epochs 1 --lr {LR25} '
+       f'--init-adapter {IT12_DIR} --out {ADAPTERS}/sftA --resume-dir {DRIVE_RUNS}/resume/sftA', 'train sftA')
+    sync('adapters')
+print(open(f'{ADAPTERS}/sftA/train_info.json').read()[:600])
+for a in (0.7, 0.5):
+    name = f'soupA{int(a * 100)}'
+    if not os.path.isfile(f'{ADAPTERS}/{name}/soup_info.json'):
+        sh(f'python scripts/soup_adapters.py --adapters {IT12_DIR} {ADAPTERS}/sftA --weights {a} {1 - a:.1f} '
+           f'--out {ADAPTERS}/{name}', f'soup {name}')
+        sync('adapters')
+for x in ('r24_dev', 'r24_unseen', 'asr_base_dev.jsonl', 'asr_base_unseen.jsonl'):   # cell 13: the it12 baseline
+    if not os.path.exists(f'{R18}/{x}'):
+        ensure_drive(); os.makedirs(R18, exist_ok=True)
+        subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/round18/{x}', f'{R18}/'], check=True)
+SETS = {'dev': 'eval/splits/train_dev.txt', 'unseen': 'eval/splits/train_dev_unseen.txt'}
+EVAL25 = {'meas_real25': (f'{SYN25}/meas_real25', '', f'{R25}/meas_real25_noisy_cache.jsonl'),
+          'dev': ('/content/data/train', f'--ids {SETS["dev"]}', f'{R18}/asr_base_dev.jsonl'),
+          'unseen': ('/content/data/train', f'--ids {SETS["unseen"]}', f'{R18}/asr_base_unseen.jsonl')}
+KNOWN25 = {('dev', 'it12'): f'{R18}/r24_dev', ('unseen', 'it12'): f'{R18}/r24_unseen'}
+score25 = {}
+for key, (data, ids, cache) in EVAL25.items():
+    runs = []
+    for name, path in MODELS25.items():
+        out = KNOWN25.get((key, name), f'{R25}/{key}_{name}')
+        if not os.path.isfile(f'{out}/report.md'):
+            sh(f'python eval/run_eval.py --data {data} --config {CFG} {ids} --out {out} --asr-cache {cache} '
+               f'--set {flags(adapter_flags(path))}', f'eval {key} {name}')
+            sync('round25')
+        runs.append(out)
+        rows = [json.loads(l) for l in open(f'{out}/scores.jsonl') if l.strip()]
+        score25[(key, name)] = 100 * sum(r['score'] for r in rows) / len(rows)
+    subprocess.run(f'python eval/compare_runs.py {" ".join(runs)} --base {runs[0]} --out {R25}/cmp25_{key}.md > /dev/null',
+                   shell=True, check=True, cwd=REPO)
+lines = ['# Round 25, A1: it12 vs sftA (real-shaped public-app data) and its soups', '',
+         '| model | meas_real25 | dev | unseen | dev vs it12 | unseen vs it12 |', '|---|---|---|---|---|---|']
+for m in MODELS25:
+    lines.append(f'| {m} | ' + ' | '.join(f"{score25[(k, m)]:.2f}" for k in EVAL25) +
+                 f" | {score25[('dev', m)] - score25[('dev', 'it12')]:+.2f} | {score25[('unseen', m)] - score25[('unseen', 'it12')]:+.2f} |")
+lines += ['', 'dev (232) and unseen (142) have none of the 11 public-only apps: they show harm, not the gain. One request is',
+          '0.43 points on dev and 0.70 on unseen; the interval of either set is about +-2.6 points.']
+for key in EVAL25:
+    lines += ['', f'## {key} (first row is it12)', open(f'{R25}/cmp25_{key}.md').read()]
+open(f'{R25}/eval.md', 'w').write('\n'.join(lines) + '\n')
+# a public file for every model that stays within one point of it12 on dev and on unseen (cell 21)
+NO_HARM25 = [m for m in MODELS25 if m != 'it12' and all(score25[(k, m)] >= score25[(k, 'it12')] - 1.0 for k in ('dev', 'unseen'))]
+json.dump({'score': {f'{k}/{m}': v for (k, m), v in score25.items()}, 'no_harm': NO_HARM25}, open(f'{R25}/choice.json', 'w'), indent=1)
+sync('round25')
+print('\n'.join(lines[:8])); print('within one point of it12 on dev and unseen:', NO_HARM25 or 'none')
+from google.colab import files; files.download(f'{R25}/eval.md')
+
+
+# ===================================================================================================================
+# CELL 21 · nb18_real25_public (H100 ~15-20 min per model; NOT while another cell uses the GPU; after cell 20): the
+#   public file of each model in PUBLIC25 with the submission settings (all rules, the cached public transcripts).
+#   By default the models cell 20 found within one point of it12 on dev and unseen; set PUBLIC25 by hand to choose.
+#   For each file: how many answers differ from the best submitted file (public_r22_rules13.jsonl = 71.38), split
+#   into the requests that use one of the 11 public-only apps (where A1 should act) and the others (where it should not).
+#   -> runs/submission/public_r25_<model>.jsonl (downloaded)  -> SEND the printed lines, then submit the files
+# ===================================================================================================================
+import json
+R25, SUB = f'{OUT_ROOT}/round25', f'{OUT_ROOT}/submission'
+restore('round25'); restore('submission'); LOG = f'{R25}/run.log'
+PUBLIC25 = None   # None = cell 20's list; or e.g. ['soupA70', 'sftA']
+if PUBLIC25 is None:
+    PUBLIC25 = json.load(open(f'{R25}/choice.json'))['no_harm']
+assert PUBLIC25, 'cell 20 found no model within one point of it12: set PUBLIC25 by hand to make a file anyway'
+assert os.path.isfile(f'{SUB}/public_asr_cache.jsonl'), 'submission/public_asr_cache.jsonl not found on Drive'
+APPS11 = {'stocks', 'translator', 'grocery', 'recipes', 'public_transit', 'parking', 'train_bus_tickets', 'ecommerce',
+          'event_tickets', 'habit_tracker', 'pantry'}
+best = next((p for p in (f'{SUB}/public_r22_rules13.jsonl', '/content/public_r22_rules13.jsonl') if os.path.isfile(p)), None)
+old = {r['id']: r for r in map(json.loads, open(best))} if best else {}
+uses11 = lambda r: any(c['name'].split('.')[0] in APPS11 for c in r['tool_calls'])
+for name in PUBLIC25:
+    path = f'{ADAPTERS}/{name}'
+    if not os.path.isfile(f'{path}/adapter_config.json'):
+        ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/{name}', ADAPTERS + '/'], check=True)
+    out = f'{SUB}/public_r25_{name}.jsonl'
+    if not os.path.isfile(out):
+        sh(f'python -m lifemate.runtime.predict --data /content/data/public_test --config {CFG} '
+           f'--asr-cache {SUB}/public_asr_cache.jsonl --out {out}.partial --set {flags(adapter_flags(path))}', f'public {name}')
+        os.replace(f'{out}.partial', out)
+        sync('submission')
+    new = {r['id']: r for r in map(json.loads, open(out))}
+    print(name, len(new), 'lines in', out)
+    if old:
+        diff = [i for i in new if i in old and (new[i]['tool_calls'] != old[i]['tool_calls'] or new[i]['state_hash'] != old[i]['state_hash'])]
+        on11 = [i for i in diff if uses11(old[i]) or uses11(new[i])]
+        n11 = sum(uses11(old[i]) or uses11(new[i]) for i in new if i in old)
+        calls = lambda rows, ids: sum(len(rows[i]['tool_calls']) for i in ids) / max(1, len(ids))
+        ids11 = [i for i in new if i in old and (uses11(old[i]) or uses11(new[i]))]
+        print(f'  {len(diff)} of {len(new)} answers differ from {os.path.basename(best)}: {len(on11)} of the {n11} public-app requests, '
+              f'{len(diff) - len(on11)} of the {len(new) - n11} others; mean calls on public-app requests '
+              f'{calls(old, ids11):.2f} -> {calls(new, ids11):.2f}')
+    else:
+        print('  public_r22_rules13.jsonl not found in runs/submission or /content: upload it to see what changed')
+from google.colab import files
+for name in PUBLIC25:
+    files.download(f'{SUB}/public_r25_{name}.jsonl')
