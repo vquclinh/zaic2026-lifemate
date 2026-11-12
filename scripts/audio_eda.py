@@ -13,7 +13,7 @@ recognition errors.
 Features per file (frames of 20 ms): dur (s), span (first to last voiced frame, s), snr (p90 - p10 frame energy, dB),
 floor and level (p10 and p90 frame energy, dB), peak, clip (share of samples above 0.99), lead and tail silence (s),
 max_pause (longest silent run inside the span, s), hf (share of voiced energy above 4 kHz), centroid (Hz), f0
-(median pitch of voiced frames, Hz). `compare` prints p10/p50/p90 of both sets and the Kolmogorov-Smirnov distance
+(median pitch of voiced frames, Hz), cutoff (band edge: 99.9% of the voiced energy lies below it, Hz). `compare` prints p10/p50/p90 of both sets and the Kolmogorov-Smirnov distance
 (0 = same distribution, 1 = disjoint); a feature above --flag (default 0.2) is marked.
 """
 from __future__ import annotations
@@ -31,9 +31,11 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from lifemate.asr.audio import load_audio
+from lifemate.asr.match import cutoff_hz
 
 SR, FRAME = 16000, 320
-FEATURES = ("dur", "span", "snr", "floor", "level", "peak", "clip", "lead", "tail", "max_pause", "hf", "centroid", "f0")
+FEATURES = ("dur", "span", "snr", "floor", "level", "peak", "clip", "lead", "tail", "max_pause", "hf", "centroid", "f0",
+            "cutoff")
 
 
 def pitch(audio: np.ndarray, frames: list[int]) -> float:
@@ -80,7 +82,7 @@ def features(audio: np.ndarray) -> dict | None:
             "clip": float((np.abs(audio) > 0.99).mean()), "lead": idx[0] * FRAME / SR,
             "tail": (n - 1 - idx[-1]) * FRAME / SR, "max_pause": max(runs) if runs else 0.0,
             "hf": float(spec[:, freqs >= 4000].sum() / total), "centroid": float((spec.sum(0) * freqs).sum() / total),
-            "f0": pitch(audio, list(idx))}
+            "f0": pitch(audio, list(idx)), "cutoff": cutoff_hz(audio, voiced)}
 
 
 def _one(path: str) -> dict:
@@ -139,8 +141,7 @@ def main() -> None:
         if args.max and len(paths) > args.max:
             paths = [paths[int(i * len(paths) / args.max)] for i in range(args.max)]
         with ProcessPoolExecutor(args.workers) as pool, open(args.out, "w", encoding="utf-8") as out:
-            for row in pool.map(_one, paths, chunksize=16):
-                out.write(json.dumps(row) + "\n")
+            out.writelines(json.dumps(row) + "\n" for row in pool.map(_one, paths, chunksize=16))
         print(json.dumps({"files": len(paths), "out": args.out}))
     else:
         text = compare(read_rows(args.ref), read_rows(args.new), args.flag)

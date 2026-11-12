@@ -1,0 +1,67 @@
+"""Synthetic speech made to look like the organisers' recordings before a recogniser is trained on it (round 27, S1).
+
+Round 24's audio EDA found the TTS clips of round 15 far from the real train audio on what training-time augmentation
+does not touch: speech level (p50 -15.4 vs -21.2 dB), silence before the speech (0.08 vs 0.46 s), spectrum (centroid
+425 vs 994 Hz; about 80% of the real files are band-limited somewhere between 4.5 and 7 kHz) and noise floor (SNR p10
+34.6 vs 16.2 dB). `match_real` gives one clip the measurements of one real recording (a *donor*, a row of
+scripts/audio_eda.py features): the clip is cut to its speech, low-passed at the donor's band edge, scaled to the
+donor's speech level, padded with the donor's lead and tail silence, and the organisers' own noise (non-speech parts
+of train files) is added at the donor's noise floor. Pitch is not changed (the voices are what they are).
+"""
+from __future__ import annotations
+
+import random
+
+import numpy as np
+
+from .audio import FRAME, frame_db, voiced_frames
+
+SR = 16000
+CUT_SHARE = 0.999   # the band edge: the frequency below which this share of the voiced energy lies
+DONOR_KEYS = ("level", "floor", "lead", "tail", "cutoff")
+
+
+def cutoff_hz(audio: np.ndarray, voiced: np.ndarray | None = None) -> float:
+    """The frequency below which CUT_SHARE of the energy of the voiced 20 ms frames lies (nan without voiced frames)."""
+    n = len(audio) // FRAME
+    if n == 0:
+        return float("nan")
+    voiced = voiced_frames(audio) if voiced is None else voiced
+    frames = audio[: n * FRAME].reshape(n, FRAME)[voiced[:n]]
+    if not len(frames):
+        return float("nan")
+    power = (np.abs(np.fft.rfft(frames * np.hanning(FRAME), axis=1)) ** 2).sum(0)
+    cum = np.cumsum(power) / (power.sum() + 1e-20)
+    return float(np.fft.rfftfreq(FRAME, 1 / SR)[min(int(np.searchsorted(cum, CUT_SHARE)), len(cum) - 1)])
+
+
+def usable(row: dict) -> bool:
+    return all(isinstance(row.get(k), (int, float)) and np.isfinite(row[k]) for k in DONOR_KEYS)
+
+
+def _tile(segment: np.ndarray, length: int, rng: random.Random) -> np.ndarray:
+    long = np.tile(segment, length // max(1, len(segment)) + 2)
+    start = rng.randrange(0, len(long) - length)
+    return long[start:start + length]
+
+
+def match_real(audio: np.ndarray, donor: dict, bank: list[np.ndarray], rng: random.Random) -> np.ndarray:
+    """One clip with the donor recording's band edge, speech level, lead / tail silence and noise floor."""
+    from scipy.signal import butter, sosfilt
+    voiced = voiced_frames(audio)
+    idx = np.where(voiced)[0]
+    if not len(idx):
+        return audio.astype(np.float32)
+    a = audio[idx[0] * FRAME: (idx[-1] + 1) * FRAME].astype(np.float64)
+    if donor["cutoff"] < 0.95 * SR / 2:   # a band-limited donor: the clip gets the same edge
+        a = sosfilt(butter(8, donor["cutoff"], "low", fs=SR, output="sos"), a)
+    level = np.percentile(frame_db(a), 90) if len(a) >= FRAME else -100.0
+    a *= 10 ** ((donor["level"] - level) / 20)
+    lead, tail = int(max(0.0, donor["lead"]) * SR), int(max(0.0, donor["tail"]) * SR)
+    a = np.concatenate([np.zeros(lead), a, np.zeros(tail)])
+    if bank:
+        noise = _tile(rng.choice(bank).astype(np.float64), len(a), rng)
+        rms = float(np.sqrt((noise ** 2).mean() + 1e-20))
+        a += noise * (10 ** (donor["floor"] / 20) / rms)
+    peak = float(np.abs(a).max())
+    return (a / peak * 0.99 if peak > 0.99 else a).astype(np.float32)

@@ -77,6 +77,19 @@ def test_gate_picks_the_filter_that_keeps_most_and_reaches_the_precision():
     assert strict["train_apps"] == {"share": 1.0, "no_ask": True}   # only leaving the asks out reaches 99%
 
 
+def test_one_filter_is_chosen_on_all_rows_and_holds_for_both_groups():
+    row = lambda i, votes, group, score: {"id": f"{group}{i}", "votes": votes, "k": 8, "greedy_agrees": True,
+                                          "group": group, "ask": False, "score": score}
+    dev = [row(i, 8, "train_apps", 1.0) for i in range(30)] + [row(i, 6, "train_apps", 1.0 if i % 5 else 0.0) for i in range(30)]
+    unseen = [row(i, 8, "train_apps", 1.0) for i in range(25)]
+    lines, choice = P.gate_table({"dev": dev, "unseen": unseen}, precision=0.9, min_kept=20, one_filter=True)
+    # 6 of 8: dev 54/60 = 90% passes; no public-app row was needed for the public-app group to get the filter
+    assert choice["train_apps"] == choice["public_apps"] == {"share": 0.75, "no_ask": True}
+    assert any("| dev | all | 60 | 0.750 |" in line for line in lines)
+    _, apart = P.gate_table({"dev": dev, "unseen": unseen}, precision=0.9, min_kept=20)
+    assert apart["public_apps"] is None                                  # without it the group has no labelled rows
+
+
 def test_wilson_low_is_below_the_rate():
     assert 0.0 < P.wilson_low(95, 100) < 0.95
     assert P.wilson_low(0, 0) == 0.0

@@ -1418,19 +1418,21 @@ from google.colab import files; files.download(f'{R25}/newapps{TAG25}.md')
 # public test is allowed). scripts/pseudo_labels.py: the greedy answer and K22 sampled answers of one model per request;
 # a request is kept when the greedy answer agrees with the answer most samples agree with (agreement = the competition
 # metric between two answers) and that answer has enough votes. The vote threshold is set where the kept answers are
-# right at least 95% of the time: on dev and unseen for requests on the train apps, on meas_real25 (cell 19, never
-# trained on) for requests on the 11 public-only apps. A group that never reaches 95% gets no pseudo label.
-# Run after cells 19-21 (cell 20's greedy runs of meas_real25 and dev/unseen are reused).
+# right at least 95% of the time on dev and unseen (round 27: one threshold for both groups; meas_real25 no longer
+# vouches for the public-only apps). No threshold reaching 95% means no pseudo label.
+# Needs only the greedy runs of MODEL22 on dev and unseen (it12: cell 13's).
 # ###################################################################################################################
 
 
 # ===================================================================================================================
-# CELL 22 · nb18_pseudo_label (H100 ~1.5-2 h; NOT while another cell uses the GPU; after cell 20): MODEL22's sampled
-#   answers on dev, unseen and meas_real25 (measurement rows: scores only, no conversation, never training data), the
-#   gate table, then the public greedy file of MODEL22 and its sampled answers on the 634 public requests, and the
-#   pseudo-labelled trajectories. Sampling uses the submission settings (all rules on, same transcripts) at T22.
-#   GROUPS22: the groups that get pseudo labels (both by default: the private test has train apps, the 11 public-only
-#   apps and brand-new apps, the user; set ('train_apps',) to label only the requests on train apps).
+# CELL 22 · nb18_pseudo_label (H100 ~1.5-2 h; NOT while another cell uses the GPU): MODEL22's sampled answers on dev
+#   and unseen (measurement rows: scores only, no conversation, never training data), the gate table, then the public
+#   greedy file of MODEL22 and its sampled answers on the 634 public requests, and the pseudo-labelled trajectories.
+#   Sampling uses the submission settings (all rules on, same transcripts) at T22.
+#   Round 27: ONE filter, chosen on dev and unseen (real speech), holds for both groups (pseudo_labels.py --one-filter).
+#   meas_real25 is no longer a gate set: it comes from the templates of A1's training data, and A1 scored +6 to +15
+#   on it while losing about 2 points on public.
+#   GROUPS22: the groups that get pseudo labels (both by default; set ('train_apps',) to label only train-app requests).
 #   -> runs/round25/pseudo/gate.md, runs/round25/pseudo/pseudo_public.jsonl  -> SEND gate.md and the printed lines
 # ===================================================================================================================
 import json
@@ -1449,25 +1451,20 @@ if not os.path.isfile(f'{path22}/adapter_config.json'):
     src = f'{DRIVE_RUNS}/round24/grpo_c/it12/trained/adapter' if MODEL22 == 'grpo24' else f'{DRIVE_RUNS}/adapters/{os.path.basename(path22)}'
     ensure_drive(); os.makedirs(os.path.dirname(path22), exist_ok=True)
     subprocess.run(['rsync', '-a', src, os.path.dirname(path22) + '/'], check=True)
-if not os.path.isdir(f'{SYN25}/meas_real25'):
-    os.makedirs(SYN25, exist_ok=True); subprocess.run(['tar', 'xzf', f'{R25}/synth25.tar.gz', '-C', SYN25], check=True)
 for x in ('r24_dev', 'r24_unseen', 'asr_base_dev.jsonl', 'asr_base_unseen.jsonl'):
     if not os.path.exists(f'{R18}/{x}'):
         ensure_drive(); os.makedirs(R18, exist_ok=True)
         subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/round18/{x}', f'{R18}/'], check=True)
-with open(f'{P22}/meas_real25_ids.txt', 'w') as f:
-    f.write('\n'.join(json.loads(l)['id'] for l in open(f'{SYN25}/meas_real25/meas_real25.jsonl')) + '\n')
 R24 = f'{OUT_ROOT}/round24'
 greedy_run = lambda key: (f'{R18}/r24_{key}' if MODEL22 == 'it12' and key in ('dev', 'unseen') else
                           f'{R24}/grpo_c/{key}_it12' if MODEL22 == 'grpo24' and key in ('dev', 'unseen') else
                           f'{R25}/{key}_{MODEL22}')
 GATE22 = {'dev': ('/content/data/train', 'eval/splits/train_dev.txt', f'{R18}/asr_base_dev.jsonl'),
-          'unseen': ('/content/data/train', 'eval/splits/train_dev_unseen.txt', f'{R18}/asr_base_unseen.jsonl'),
-          'meas_real25': (f'{SYN25}/meas_real25', f'{P22}/meas_real25_ids.txt', f'{R25}/meas_real25_noisy_cache.jsonl')}
+          'unseen': ('/content/data/train', 'eval/splits/train_dev_unseen.txt', f'{R18}/asr_base_unseen.jsonl')}
 SAMPLE22 = f'--k {K22} --temperature {T22} --seed 25 --keep-rules'
 specs = []
 for key, (data, ids, cache) in GATE22.items():
-    assert os.path.isfile(f'{greedy_run(key)}/submission.jsonl'), f'{greedy_run(key)} missing: run cell 20 first'
+    assert os.path.isfile(f'{greedy_run(key)}/submission.jsonl'), f'{greedy_run(key)} missing: the greedy run of {MODEL22} on {key}'
     out = f'{P22}/measure_{key}.jsonl'
     if not os.path.isfile(out):
         sh(f'python scripts/rollouts.py --data {data} --ids {ids} --config {CFG} --cache {cache} {SAMPLE22} --measure '
@@ -1475,7 +1472,7 @@ for key, (data, ids, cache) in GATE22.items():
         os.replace(f'{out}.partial', out)
         sync('round25')
     specs.append(f'{key}={data}:{out}:{greedy_run(key)}/submission.jsonl')
-sh(f'python scripts/pseudo_labels.py gate --set {" ".join(specs)} --out {P22}/gate.md --choice {P22}/choice.json',
+sh(f'python scripts/pseudo_labels.py gate --set {" ".join(specs)} --one-filter --out {P22}/gate.md --choice {P22}/choice.json',
    'pseudo-label gate')
 print(open(f'{P22}/gate.md').read())
 used22 = json.load(open(f'{P22}/choice.json'))
@@ -1485,7 +1482,8 @@ choice22 = used22['share']
 if not any(choice22.values()):
     print(f'no group of {GROUPS22} reaches the gate: A2 stops here (no pseudo label is precise enough)')
 else:
-    GREEDY22 = f'{SUB}/public_r24_grpo24_it12.jsonl' if MODEL22 == 'grpo24' else f'{SUB}/public_r25_{MODEL22}.jsonl'
+    GREEDY22 = {'grpo24': f'{SUB}/public_r24_grpo24_it12.jsonl',   # it12: the submitted file (71.38), same settings
+                'it12': f'{SUB}/public_r22_rules13.jsonl'}.get(MODEL22, f'{SUB}/public_r25_{MODEL22}.jsonl')
     if not os.path.isfile(GREEDY22):
         sh(f'python -m lifemate.runtime.predict --data /content/data/public_test --config {CFG} '
            f'--asr-cache {SUB}/public_asr_cache.jsonl --out {GREEDY22}.partial --set {flags(adapter_flags(path22))}',
@@ -1514,10 +1512,9 @@ from google.colab import files; files.download(f'{P22}/gate.md')
 #   while another cell uses the GPU; after cell 22 kept pseudo labels): sftP = MODEL22 trained one more pass on the
 #   pseudo-labelled trajectories + the replay of the mixture MODEL22 comes from (the it12 mixture; for an A1 model also
 #   real25 at its cell-20 share), the pseudo labels being NEW_SHARE23 of the pass, lr LR23; two soups with MODEL22.
-#   They answer dev, unseen, v4_gate and meas_real25; the private estimate decides (gains over MODEL22; the user: the
-#   private test has the public test's proportions, 54% on train apps and 46% on other apps, these being the 11
-#   public-only apps and brand-new ones in a share no one knows, here half and half): 0.54 x dev + 0.23 x meas_real25
-#   + 0.23 x mean(unseen, v4_gate). Each model above MODEL22 on it gets a public file.
+#   They answer dev, unseen and v4_gate. Round 27 (meas_real25 dropped): the gain over MODEL22 on dev and unseen pooled
+#   by request decides, given for the hard tier (ids from 500 on) as well (eval/real_gain.py); v4_gate (generated, 8
+#   invented apps) is a check only. Each model with a pooled gain above zero gets a public file, which judges.
 #   -> runs/round25/pseudo_<MODEL22>/eval.md, runs/submission/public_r25_<model>.jsonl
 #   -> SEND the printed lines, then submit the files
 # ===================================================================================================================
@@ -1571,8 +1568,7 @@ for a in (0.7, 0.5):
            f'--out {ADAPTERS}/{name}', f'soup {name}')
         sync('adapters')
 SETS = {'dev': 'eval/splits/train_dev.txt', 'unseen': 'eval/splits/train_dev_unseen.txt'}
-EVAL23 = {'meas_real25': (f'{SYN25}/meas_real25', '', f'{R25}/meas_real25_noisy_cache.jsonl'),
-          'dev': ('/content/data/train', f'--ids {SETS["dev"]}', f'{R18}/asr_base_dev.jsonl'),
+EVAL23 = {'dev': ('/content/data/train', f'--ids {SETS["dev"]}', f'{R18}/asr_base_dev.jsonl'),
           'unseen': ('/content/data/train', f'--ids {SETS["unseen"]}', f'{R18}/asr_base_unseen.jsonl'),
           'v4_gate': (f'{SYN}/v4_gate', '', f'{OUT_ROOT}/round4/v4_gate_noisy_cache.jsonl')}
 ensure_drive(); os.makedirs(f'{OUT_ROOT}/round4', exist_ok=True)   # v4_gate, as in cell 21B
@@ -1583,6 +1579,7 @@ if not os.path.isdir(f'{SYN}/v4_gate'):
 known = lambda key, name: (f'{R18}/r24_{key}' if name == 'it12' and key in ('dev', 'unseen') else
                            f'{OUT_ROOT}/round24/grpo_c/{key}_it12' if name == 'grpo24' and key in ('dev', 'unseen') else
                            f'{R25}/{key}_{name}' if name == MODEL22 else f'{P22}/{key}_{name}')
+runs23 = {}
 score23 = {}
 for key, (data, ids, cache) in EVAL23.items():
     runs = []
@@ -1593,33 +1590,33 @@ for key, (data, ids, cache) in EVAL23.items():
                f'--set {flags(adapter_flags(path))}', f'eval {key} {name}')
             sync('round25')
         runs.append(out)
+        runs23[(key, name)] = out
         rows = [json.loads(l) for l in open(f'{out}/scores.jsonl') if l.strip()]
         score23[(key, name)] = 100 * sum(r['score'] for r in rows) / len(rows)
     subprocess.run(f'python eval/compare_runs.py {" ".join(runs)} --base {runs[0]} --out {P22}/cmp_{key}.md > /dev/null',
                    shell=True, check=True, cwd=REPO)
-gain23 = lambda m, k: score23[(k, m)] - score23[(k, MODEL22)]
-W_DEV, W_PUB, W_NEW = 0.54, 0.23, 0.23   # train apps, the 11 public-only apps, brand-new apps (the last split is a guess)
-private23 = lambda m: (W_DEV * gain23(m, 'dev') + W_PUB * gain23(m, 'meas_real25')
-                       + W_NEW * (gain23(m, 'unseen') + gain23(m, 'v4_gate')) / 2)
-lines = [f'# Round 25, A2: {MODEL22} vs {NAME23} (pseudo labels on public) and its soups', '',
-         '| model | ' + ' | '.join(EVAL23) + ' | dev vs base | unseen vs base | v4_gate vs base | private estimate |',
-         '|---|' + '---|' * (len(EVAL23) + 4)]
-for m in MODELS23:
-    lines.append(f'| {m} | ' + ' | '.join(f"{score23[(k, m)]:.2f}" for k in EVAL23) +
-                 f" | {gain23(m, 'dev'):+.2f} | {gain23(m, 'unseen'):+.2f} | {gain23(m, 'v4_gate'):+.2f} | {private23(m):+.2f} |")
-lines += ['', f'private estimate = {W_DEV} x dev + {W_PUB} x meas_real25 + {W_NEW} x mean(unseen, v4_gate), gains over the base '
-          '(meas_real25 is synthetic, from the generator of the training set: its gain runs high); within about +-1 point is a tie.']
+import sys; sys.path.insert(0, f'{REPO}/eval'); import real_gain
+real23 = {m: real_gain.gain(real_gain.pooled([runs23[('dev', MODEL22)], runs23[('unseen', MODEL22)]]),
+                            real_gain.pooled([runs23[('dev', m)], runs23[('unseen', m)]])) for m in MODELS23}
+lines = [f'# Round 27, A2: {MODEL22} vs {NAME23} (pseudo labels on public) and its soups', '',
+         f'dev + unseen pooled by request ({real23[MODEL22]["all"]["n"]}), gains over {MODEL22}:', ''] + real_gain.HEADER
+lines += [real_gain.line(m, real23[m]) for m in MODELS23]
+lines += ['', '| model | v4_gate (check only) | vs base |', '|---|---|---|']
+lines += [f"| {m} | {score23[('v4_gate', m)]:.2f} | {score23[('v4_gate', m)] - score23[('v4_gate', MODEL22)]:+.2f} |" for m in MODELS23]
+lines += ['', 'Hard tier = organiser ids from 500 on (the kinds the public and private tests are made of). A pooled gain '
+          'whose interval spans zero is a tie; the public score judges.']
 for key in EVAL23:
     lines += ['', f'## {key} (first row is {MODEL22})', open(f'{P22}/cmp_{key}.md').read()]
 open(f'{P22}/eval.md', 'w').write('\n'.join(lines) + '\n')
-print('\n'.join(lines[:10]))
-NO_HARM23 = [m for m in MODELS23 if m != MODEL22 and private23(m) > 0]
-print(f'above {MODEL22} on the private estimate:', NO_HARM23 or 'none')
+print('\n'.join(lines[:14 + 2 * len(MODELS23)]))
+NO_HARM23 = [m for m in MODELS23 if m != MODEL22 and real23[m]['all']['gain'] > 0]
+print(f'above {MODEL22} on dev + unseen pooled:', NO_HARM23 or 'none')
 APPS11 = {'stocks', 'translator', 'grocery', 'recipes', 'public_transit', 'parking', 'train_bus_tickets', 'ecommerce',
           'event_tickets', 'habit_tracker', 'pantry'}
 uses11 = lambda r: any(c['name'].split('.')[0] in APPS11 for c in r['tool_calls'])
-base_pub = {r['id']: r for r in map(json.loads, open(f'{SUB}/public_r24_grpo24_it12.jsonl' if MODEL22 == 'grpo24'
-                                                     else f'{SUB}/public_r25_{MODEL22}.jsonl'))}
+base_pub = {r['id']: r for r in map(json.loads, open({'grpo24': f'{SUB}/public_r24_grpo24_it12.jsonl',
+                                                      'it12': f'{SUB}/public_r22_rules13.jsonl'}.get(
+                                                          MODEL22, f'{SUB}/public_r25_{MODEL22}.jsonl')))}
 from google.colab import files
 for name in NO_HARM23:
     out = f'{SUB}/public_r25_{name}.jsonl'
@@ -1647,8 +1644,7 @@ files.download(f'{P22}/eval.md')
 # private test (the proportions of the public test; its apps the train requests never use are brand-new apps there):
 # 54% on train apps at the group shares of the real train requests and of the public answers on train apps, 46% on
 # other apps at the group shares of the public answers on them, with caps per family, per source request and on asks.
-# START26 is the winner after A1 and A2 by the private estimate (0.54 x dev + 0.23 x meas_real25 + 0.23 x mean(unseen,
-# v4_gate): train apps, the 11 public-only apps, brand-new apps; the split of the last two is a guess).
+# START26 is the best model after the earlier steps by the gain on dev and unseen pooled (round 27, eval/real_gain.py).
 # ###################################################################################################################
 
 
@@ -1758,12 +1754,11 @@ sync('round26')
 #   cell uses the GPU; after cell 24, same session or a new one that ran cell 24 again): GRPO from START26 on pool26
 #   with round 24's trainer and settings (lr 5e-6, KL 0.04 to START26, 8 optimizer steps per iteration, 8 answers per
 #   request, 128 requests per iteration, no rules while sampling). After iterations 4, 8 and 12 the adapter answers
-#   dev, unseen, v4_gate (8 invented apps no one trained on) and meas_real25 with all rules (the submission settings).
-#   The kept iteration is the one with the best estimate of the private score (the user: private has the proportions
-#   of the public test, 54% on train apps and 46% on other apps, these being the 11 public-only apps and brand-new
-#   ones in an unknown share, here half and half): 0.54 x dev + 0.23 x meas_real25 + 0.23 x the mean of unseen and
-#   v4_gate, all as gains over START26. The kept iteration gets a public file (the user's rule: every GRPO result
-#   gets a public run).
+#   dev, unseen and v4_gate (8 invented apps no one trained on) with all rules (the submission settings).
+#   Round 27: the kept iteration is the one with the best gain over START26 on dev and unseen pooled by request
+#   (eval/real_gain.py, with the hard tier, ids from 500 on, shown beside it); v4_gate is a check only and
+#   meas_real25 is not measured (generated by the templates of A1's training data). The kept iteration gets a public
+#   file (the user's rule: every GRPO result gets a public run).
 #   -> runs/round26/grpo/eval.md, runs/submission/public_r26_grpo_it<N>.jsonl  -> SEND the printed lines and tables
 # ===================================================================================================================
 import glob, json, shutil
@@ -1786,16 +1781,13 @@ pool = [(name, sid) for name, ids in POOL26.items() for sid in ids]
 assert all(name in SPLIT_DIRS for name, _ in pool), 'a pool split is missing: run cell 24 in this session'
 ITERS26, BATCH26, G26, SEED26, EVAL26 = 12, 128, 8, 26, (4, 8, 12)
 SETS = {'dev': 'eval/splits/train_dev.txt', 'unseen': 'eval/splits/train_dev_unseen.txt'}
-if not os.path.isdir(f'{SYN25}/meas_real25'):
-    os.makedirs(SYN25, exist_ok=True); subprocess.run(['tar', 'xzf', f'{R25}/synth25.tar.gz', '-C', SYN25], check=True)
 for x in ('r24_dev', 'r24_unseen', 'asr_base_dev.jsonl', 'asr_base_unseen.jsonl'):   # cell 13's runs and transcripts
     if not os.path.exists(f'{R18}/{x}'):
         ensure_drive(); os.makedirs(R18, exist_ok=True)
         subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/round18/{x}', f'{R18}/'], check=True)
 EVAL26 = {'dev': ('/content/data/train', f'--ids {SETS["dev"]}', f'{R18}/asr_base_dev.jsonl'),
           'unseen': ('/content/data/train', f'--ids {SETS["unseen"]}', f'{R18}/asr_base_unseen.jsonl'),
-          'v4_gate': (f'{SYN}/v4_gate', '', f'{OUT_ROOT}/round4/v4_gate_noisy_cache.jsonl'),
-          'meas_real25': (f'{SYN25}/meas_real25', '', f'{R25}/meas_real25_noisy_cache.jsonl')}
+          'v4_gate': (f'{SYN}/v4_gate', '', f'{OUT_ROOT}/round4/v4_gate_noisy_cache.jsonl')}
 ensure_drive(); os.makedirs(f'{OUT_ROOT}/round4', exist_ok=True)   # v4_gate, as in cell 21B
 for f in ('v4_gate_set.tgz', 'v4_gate_noisy_cache.jsonl'):
     subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/round4/{f}', f'{OUT_ROOT}/round4/'], check=True)
@@ -1803,13 +1795,8 @@ if not os.path.isdir(f'{SYN}/v4_gate'):
     os.makedirs(SYN, exist_ok=True); subprocess.run(['tar', 'xzf', f'{OUT_ROOT}/round4/v4_gate_set.tgz', '-C', SYN], check=True)
 
 
-W_DEV, W_PUB, W_NEW = 0.54, 0.23, 0.23   # train apps, the 11 public-only apps, brand-new apps (the last split is a guess)
-
-
-def private_estimate(gain):
-    """Gain on the private test as the user frames it: train apps (dev), the 11 public-only apps (meas_real25),
-    brand-new apps (unseen, v4_gate)."""
-    return W_DEV * gain['dev'] + W_PUB * gain['meas_real25'] + W_NEW * (gain['unseen'] + gain['v4_gate']) / 2
+import sys; sys.path.insert(0, f'{REPO}/eval'); import real_gain
+REAL26 = {}   # iteration -> real_gain.gain over START26 on dev + unseen pooled
 
 
 def score_of(run):
@@ -1841,6 +1828,7 @@ def start_run(key):
 
 BASE26 = {key: start_run(key) for key in EVAL26}
 BASE_SCORE26 = {key: score_of(run) for key, run in BASE26.items()}
+BASE_REAL26 = real_gain.pooled([BASE26['dev'], BASE26['unseen']])
 print(len(pool), f'pool requests; {START26} with all rules:', {k: round(v, 2) for k, v in BASE_SCORE26.items()})
 DELTA26 = {}
 for it in range(1, ITERS26 + 1):
@@ -1881,23 +1869,23 @@ for it in range(1, ITERS26 + 1):
           f"{info['seconds'] / 60:.0f} min training", flush=True)
     if it in EVAL26:
         DELTA26[it] = {key: measure26(key, f'{d}/trained/adapter', f'{RG26}/{key}_it{it}') - BASE_SCORE26[key] for key in EVAL26}
+        REAL26[it] = real_gain.gain(BASE_REAL26, real_gain.pooled([f'{RG26}/dev_it{it}', f'{RG26}/unseen_it{it}']))
         print(f'  it{it} with all rules vs {START26}: ' + ', '.join(f'{k} {v:+.2f}' for k, v in DELTA26[it].items())
-              + f'; private estimate {private_estimate(DELTA26[it]):+.2f}', flush=True)
+              + f"; dev + unseen pooled {REAL26[it]['all']['gain']:+.2f}, hard tier {REAL26[it]['hard']['gain']:+.2f}", flush=True)
 lines = [f'# Round 26, A3: GRPO from {START26} on the pool at real proportions (gains over {START26})', '',
          f"{START26}: " + ', '.join(f'{k} {v:.2f}' for k, v in BASE_SCORE26.items()), '',
-         '| iteration | dev | meas_real25 | unseen | v4_gate | private estimate |', '|---|---|---|---|---|---|']
-for it, dl in DELTA26.items():
-    lines.append(f"| {it} | {dl['dev']:+.2f} | {dl['meas_real25']:+.2f} | {dl['unseen']:+.2f} | {dl['v4_gate']:+.2f} | "
-                 f"{private_estimate(dl):+.2f} |")
-lines += ['', f'private estimate = {W_DEV} x dev + {W_PUB} x meas_real25 + {W_NEW} x mean(unseen, v4_gate). One request is '
-          '0.43 points on dev, 0.33 on meas_real25, 0.70 on unseen and 0.31 on v4_gate: within about +-1 point is a tie.']
+         'dev + unseen pooled by request (decides):', ''] + real_gain.HEADER
+lines += [real_gain.line(f'it{it}', g) for it, g in REAL26.items()]
+lines += ['', '| iteration | dev | unseen | v4_gate (check only) |', '|---|---|---|---|']
+lines += [f"| {it} | {dl['dev']:+.2f} | {dl['unseen']:+.2f} | {dl['v4_gate']:+.2f} |" for it, dl in DELTA26.items()]
+lines += ['', 'Hard tier = organiser ids from 500 on. A pooled gain whose interval spans zero is a tie; the public score judges.']
 for key in EVAL26:
     runs = ' '.join(f'{RG26}/{key}_it{it}' for it in DELTA26)
     sh(f'python eval/compare_runs.py {BASE26[key]} {runs} --base {BASE26[key]} --out {RG26}/cmp_{key}.md', f'compare {key}')
     lines += ['', f'## {key} ({START26} first)', open(f'{RG26}/cmp_{key}.md').read()]
-CHOICE26 = max(DELTA26, key=lambda it: private_estimate(DELTA26[it]))
-best26 = private_estimate(DELTA26[CHOICE26])
-lines += ['', f'kept: iteration {CHOICE26} (private estimate {best26:+.2f} over {START26}' +
+CHOICE26 = max(REAL26, key=lambda it: REAL26[it]['all']['gain'])
+best26 = REAL26[CHOICE26]['all']['gain']
+lines += ['', f'kept: iteration {CHOICE26} (dev + unseen pooled {best26:+.2f} over {START26}' +
           ('' if best26 > 0 else f'; NOT above {START26}: it stays the main model, this file is only the public run') + ')']
 dest = f'{ADAPTERS}/grpo26_it{CHOICE26}'
 if not os.path.isfile(f'{dest}/adapter_config.json'):
@@ -2057,3 +2045,146 @@ open(f'{R27}/eval.md', 'w').write('\n'.join(lines) + '\n')
 sync('round27')
 print('\n'.join(lines))
 from google.colab import files; files.download(out27)
+
+
+# ###################################################################################################################
+# Round 27, S1: the recogniser trained again with TTS audio that looks like the organisers' recordings. Round 15 mixed
+# the TTS clips in as they came out of VieNeu (public 68.85 -> 68.34, dropped); round 24's audio EDA then found them
+# far from the real audio on what augmentation does not touch: speech level, silence before the speech, band edge,
+# noise floor (lifemate/asr/match.py). Here each clip takes one real recording's measurements first
+# (scripts/train_asr.py --extra-match), the round-15 recipe otherwise (lr 5e-6 from the shipped recogniser, 3 epochs,
+# TTS 2x the real turns). Only dev can judge a recogniser (unseen's audio is in its training ids), and the LLM (it12)
+# is not retrained: it was trained on the old recogniser's errors, which is why round 15 lost on public even with a
+# lower WER. A new recogniser is kept only when it12 scores higher with it on dev and then on public.
+# ###################################################################################################################
+
+
+# ===================================================================================================================
+# CELL 27 · nb18_s1_match (CPU or GPU runtime, ~20-40 min; can run while another cell uses the GPU): the check BEFORE
+#   any training. Features of 3,000 real recordings (train ids only, never dev), of 2,000 TTS clips as recorded and of
+#   2,000 after matching (scripts/tts_match.py), and both compared with the real ones (KS distance; > 0.2 = DIFFERENT).
+#   The cell stops when level, lead, floor, snr or cutoff still differ after matching.
+#   -> runs/round27/s1/match_vs_real.md, raw_vs_real.md  -> SEND both tables
+# ===================================================================================================================
+import glob, json, random, tarfile
+R27, S1 = f'{OUT_ROOT}/round27', f'{OUT_ROOT}/round27/s1'
+restore('round27'); os.makedirs(S1, exist_ok=True); LOG = f'{R27}/run.log'
+TTS15 = '/content/tts15'
+SHARDS27 = sorted(glob.glob(f'{DRIVE_RUNS}/round15/tts/shard_*.tar'))
+assert SHARDS27, 'no TTS shards on Drive (runs/round15/tts/shard_*.tar)'
+for shard in SHARDS27:   # each shard into its own folder (its manifest names its clips relative to itself)
+    dest = f'{TTS15}/{os.path.basename(shard)[:-4]}'
+    if not os.path.isdir(dest):
+        os.makedirs(dest, exist_ok=True)
+        with tarfile.open(shard) as t:
+            t.extractall(dest)
+MANIFESTS27 = sorted(glob.glob(f'{TTS15}/**/manifest.jsonl', recursive=True))
+assert MANIFESTS27, f'no manifest.jsonl inside the shards: look at {TTS15} and send what is there'
+print(len(MANIFESTS27), 'manifests,', sum(sum(1 for _ in open(m)) for m in MANIFESTS27), 'clips')
+open(f'{S1}/manifests.txt', 'w').write('\n'.join(MANIFESTS27) + '\n')
+fit27 = [x.strip() for x in open(f'{REPO}/eval/splits/train_fit.txt') if x.strip()]
+dev27 = {x.strip() for x in open(f'{REPO}/eval/splits/train_dev.txt') if x.strip()}
+assert not dev27 & set(fit27)
+REAL_FEAT27 = f'{S1}/audio_real.jsonl'
+if not os.path.isfile(REAL_FEAT27):
+    pats = ' '.join(f'"/content/data/train/audio/{i}/*.wav"' for i in sorted(fit27))
+    sh(f'python scripts/audio_eda.py features --audio {pats} --max 3000 --workers 8 --out {REAL_FEAT27}', 'features real')
+RAW_FEAT27 = f'{S1}/audio_tts_raw.jsonl'
+if not os.path.isfile(RAW_FEAT27):
+    clips = sorted(glob.glob(f'{TTS15}/**/*.wav', recursive=True))
+    random.Random(27).shuffle(clips)
+    open(f'{S1}/raw_list.txt', 'w').write('\n'.join(clips[:2000]) + '\n')
+    sh(f'python scripts/audio_eda.py features --audio $(cat {S1}/raw_list.txt) --workers 8 --out {RAW_FEAT27}', 'features tts raw')
+MATCHED27 = '/content/tts_matched27'
+MATCH_FEAT27 = f'{S1}/audio_tts_matched.jsonl'
+if not os.path.isfile(MATCH_FEAT27):
+    sh(f'python scripts/tts_match.py --extra {" ".join(MANIFESTS27)} --donors {REAL_FEAT27} --noise-from /content/data/train '
+       f'--n 2000 --out {MATCHED27}', 'tts matched sample')
+    sh(f'python scripts/audio_eda.py features --audio "{MATCHED27}/*.wav" --workers 8 --out {MATCH_FEAT27}', 'features tts matched')
+for name, feat in (('raw', RAW_FEAT27), ('match', MATCH_FEAT27)):
+    sh(f'python scripts/audio_eda.py compare --ref {REAL_FEAT27} --new {feat} --out {S1}/{name}_vs_real.md', f'compare {name}')
+sync('round27')
+print(open(f'{S1}/raw_vs_real.md').read()); print(open(f'{S1}/match_vs_real.md').read())
+bad27 = [l.split('|')[1].strip() for l in open(f'{S1}/match_vs_real.md') if 'DIFFERENT' in l]
+must27 = [k for k in ('level', 'lead', 'floor', 'snr', 'cutoff') if k in bad27]
+print('still different after matching:', bad27 or 'none')
+assert not must27, f'{must27} still differ from the real recordings: S1 stops here, send both tables'
+from google.colab import files; files.download(f'{S1}/match_vs_real.md'); files.download(f'{S1}/raw_vs_real.md')
+
+
+# ===================================================================================================================
+# CELL 28 · nb18_s1_train (H100 ~3-5 h training + ~1 h measuring, resumable per step; NOT while another cell uses the
+#   GPU; after cell 27 passed): asr_s1 = the shipped recogniser trained 3 more epochs on the train_fit turns + 2x as many
+#   matched TTS clips (lr 5e-6, round 15's recipe). Then dev transcribed with it (WER, exact-argument errors: eval/
+#   asr_cache_table.py against the shipped recogniser's dev cache), it12 with all rules on dev with the new transcripts
+#   (eval/real_gain.py against cell 13's run), and, only when that is not below it12, the public transcripts and file.
+#   -> runs/round27/s1/eval.md (+ runs/submission/public_r27_s1.jsonl)  -> SEND eval.md, then submit the file if made
+# ===================================================================================================================
+import json, shutil, yaml
+R18, R27, S1, SUB = f'{OUT_ROOT}/round18', f'{OUT_ROOT}/round27', f'{OUT_ROOT}/round27/s1', f'{OUT_ROOT}/submission'
+restore('round27'); restore('submission'); LOG = f'{R27}/run.log'
+assert os.path.isfile(f'{S1}/match_vs_real.md') and os.path.isfile(f'{S1}/manifests.txt'), 'run cell 27 first'
+MANIFESTS27 = [m for m in open(f'{S1}/manifests.txt').read().split() if m]
+assert all(os.path.isfile(m) for m in MANIFESTS27), 'the TTS shards are not unpacked in this session: run cell 27 again'
+ASR_BASE27 = yaml.safe_load(open(CFG))['asr']['args']['model']   # the shipped recogniser
+assert os.path.isdir(ASR_BASE27), f'{ASR_BASE27} (asr.args.model of {CFG}) not found'
+ASR_S1 = '/content/models/PhoWhisper-large-ft-s1'
+if not os.path.isfile(f'{ASR_S1}/config.json') and os.path.isfile(f'{DRIVE_RUNS}/round27/asr_s1/config.json'):
+    ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/round27/asr_s1/', ASR_S1 + '/'], check=True)
+if not os.path.isfile(f'{ASR_S1}/config.json'):
+    sh(f'python scripts/train_asr.py --data /content/data/train --model {ASR_BASE27} --out {ASR_S1} '
+       f'--ids eval/splits/train_fit.txt --epochs 3 --lr 5e-6 --extra {" ".join(MANIFESTS27)} --extra-ratio 2.0 '
+       f'--extra-match {S1}/audio_real.jsonl --aug-reverb 0.3', 'train asr_s1')
+    ensure_drive(); subprocess.run(['rsync', '-a', ASR_S1 + '/', f'{DRIVE_RUNS}/round27/asr_s1/'], check=True)
+# dev: transcripts of the new recogniser, then the table against the shipped one
+for x in ('r24_dev', 'asr_base_dev.jsonl'):
+    if not os.path.exists(f'{R18}/{x}'):
+        ensure_drive(); os.makedirs(R18, exist_ok=True)
+        subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/round18/{x}', f'{R18}/'], check=True)
+CACHE_S1 = f'{S1}/asr_s1_dev.jsonl'
+if not os.path.isfile(CACHE_S1):
+    sh(f'python eval/cache_asr.py --data /content/data/train --config {CFG} --ids eval/splits/train_dev.txt '
+       f'--out {CACHE_S1} --set asr.args.model={ASR_S1}', 'transcribe dev asr_s1')
+    sync('round27')
+os.makedirs(f'{S1}/tables', exist_ok=True)
+for path in (f'{R18}/asr_base_dev.jsonl', CACHE_S1):
+    shutil.copy(path, f'{S1}/tables/')
+sh(f'python eval/asr_cache_table.py --data /content/data/train --ids eval/splits/train_dev.txt --root {S1}/tables '
+   f'--pattern "*.jsonl" --depth 0 --out {S1}/asr_table.md', 'asr table dev')
+RUN_S1 = f'{S1}/dev_it12_asr_s1'
+if not os.path.isfile(f'{RUN_S1}/report.md'):
+    sh(f'python eval/run_eval.py --data /content/data/train --config {CFG} --ids eval/splits/train_dev.txt --out {RUN_S1} '
+       f'--asr-cache {CACHE_S1} --set {flags(adapter_flags(f"{ADAPTERS}/grpo10_it12"))}', 'eval dev it12 + asr_s1')
+    sync('round27')
+import sys; sys.path.insert(0, f'{REPO}/eval'); import real_gain
+g27 = real_gain.gain(real_gain.pooled([f'{R18}/r24_dev']), real_gain.pooled([RUN_S1]))
+lines = ['# Round 27, S1: the recogniser trained with matched TTS audio (it12 unchanged)', '',
+         '## Recognition on dev (asr_base = the shipped recogniser)', '', open(f'{S1}/asr_table.md').read(), '',
+         '## it12 with all rules on dev, transcripts of asr_s1 vs the shipped ones', ''] + real_gain.HEADER
+lines += [real_gain.line('it12 + asr_s1', g27), '', 'dev only: unseen audio is in the recogniser training ids.']
+if g27['all']['gain'] >= 0:   # the public file needs the public transcripts of the new recogniser
+    PUB_CACHE_S1 = f'{S1}/public_asr_s1.jsonl'
+    if not os.path.isfile(PUB_CACHE_S1):
+        sh(f'python eval/cache_asr.py --data /content/data/public_test --config {CFG} --out {PUB_CACHE_S1} '
+           f'--set asr.args.model={ASR_S1}', 'transcribe public asr_s1')
+        sync('round27')
+    out = f'{SUB}/public_r27_s1.jsonl'
+    if not os.path.isfile(out):
+        sh(f'python -m lifemate.runtime.predict --data /content/data/public_test --config {CFG} --asr-cache {PUB_CACHE_S1} '
+           f'--out {out}.partial --set {flags(adapter_flags(f"{ADAPTERS}/grpo10_it12"))}', 'public it12 + asr_s1')
+        os.replace(f'{out}.partial', out)
+        sync('submission')
+    old = {r['id']: r for r in map(json.loads, open(f'{SUB}/public_r22_rules13.jsonl'))} if os.path.isfile(f'{SUB}/public_r22_rules13.jsonl') else {}
+    new = {r['id']: r for r in map(json.loads, open(out))}
+    if old:
+        diff = sum(new[i]['tool_calls'] != old[i]['tool_calls'] or new[i]['state_hash'] != old[i]['state_hash'] for i in new if i in old)
+        lines += ['', f'public: {diff} of {len(new)} answers differ from public_r22_rules13.jsonl (71.38)']
+else:
+    lines += ['', 'it12 scores lower on dev with the new transcripts: no public file (S1 stops here).']
+open(f'{S1}/eval.md', 'w').write('\n'.join(lines) + '\n')
+sync('round27')
+print('\n'.join(lines))
+from google.colab import files
+files.download(f'{S1}/eval.md')
+if os.path.isfile(f'{SUB}/public_r27_s1.jsonl') and g27['all']['gain'] >= 0:
+    files.download(f'{SUB}/public_r27_s1.jsonl')
