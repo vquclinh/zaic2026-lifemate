@@ -59,3 +59,10 @@ def test_texts_and_rate_from_a_split_and_a_manifest(tmp_path):
     row = with_rate({"path": str(split / "audio/a1/t1.wav"), "span": 2.5}, {t["path"]: t["text"] for t in texts})
     assert row["words"] == 5 and abs(row["rate"] - 2.0) < 1e-9
     assert "rate" not in with_rate({"path": str(tmp_path / "other.wav"), "span": 2.0}, {})
+
+
+def test_eq_table_reads_the_curve():
+    from audio_eda import eq_table
+    eq = {"freqs": [0.0, 4000.0, 8000.0], "db": [-10.0, 10.0, 10.0], "ref": 3, "new": 2}
+    table = eq_table(eq)
+    assert "| 2000 Hz | +0.0 dB |" in table and "| 6000 Hz | +10.0 dB |" in table and "(2)" in table

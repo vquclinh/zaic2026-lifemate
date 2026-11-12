@@ -61,3 +61,25 @@ def test_a_clip_is_sped_up_to_the_donor_rate():
     fast = match_real(a, {**donor, "rate": 3.0}, bank, random.Random(3), words=4)   # ~2 words/s -> 3 words/s
     assert abs(len(fast) - 4 / 3.0 * SR) < 0.01 * SR and len(fast) < 0.75 * len(same)   # 4 words at 3 words/s
     assert len(match_real(a, {**donor, "rate": 3.0}, bank, random.Random(3))) == len(same)   # no word count: no change
+
+
+def _centroid(audio):
+    spec = np.abs(np.fft.rfft(audio)) ** 2
+    return float((spec * np.fft.rfftfreq(len(audio), 1 / SR)).sum() / spec.sum())
+
+
+def test_the_equaliser_moves_a_dark_clip_towards_a_bright_one():
+    from scipy.signal import butter, sosfilt
+
+    from lifemate.asr.match import EQ_MAX_DB, apply_eq, fit_eq, spectrum_db
+    dark = [sosfilt(butter(1, 1500, "low", fs=SR, output="sos"), clip(seed=i)) for i in range(4)]
+    bright = [sosfilt(butter(1, 300, "high", fs=SR, output="sos"), clip(seed=i)) for i in range(4)]
+    eq = fit_eq([spectrum_db(b) for b in bright], [spectrum_db(d) for d in dark])
+    assert eq["ref"] == 4 and max(abs(g) for g in eq["db"]) <= EQ_MAX_DB
+    assert np.interp(2500, eq["freqs"], eq["db"]) > np.interp(180, eq["freqs"], eq["db"]) + 6   # treble up, bass down
+    out = apply_eq(dark[0], eq)
+    assert len(out) == len(dark[0])
+    # the invented clip's top tones (5.2, 7.4 kHz) lie above EQ_TOP, where the gain is only held: a third of the way
+    assert _centroid(out) - _centroid(dark[0]) > 0.35 * (_centroid(bright[0]) - _centroid(dark[0]))
+    donor = {"level": -21.0, "floor": -60.0, "lead": 0.1, "tail": 0.1, "cutoff": 8000.0}
+    assert _centroid(match_real(dark[0], donor, [], random.Random(0), eq=eq)) > _centroid(match_real(dark[0], donor, [], random.Random(0)))

@@ -32,7 +32,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from lifemate.asr.audio import load_audio
-from lifemate.asr.match import cutoff_hz, words_of
+from lifemate.asr.match import cutoff_hz, fit_eq, spectrum_db, words_of
 from lifemate.io.dataset import Split, user_turns
 
 SR, FRAME = 16000, 320
@@ -85,6 +85,20 @@ def features(audio: np.ndarray) -> dict | None:
             "tail": (n - 1 - idx[-1]) * FRAME / SR, "max_pause": max(runs) if runs else 0.0,
             "hf": float(spec[:, freqs >= 4000].sum() / total), "centroid": float((spec.sum(0) * freqs).sum() / total),
             "f0": pitch(audio, list(idx)), "cutoff": cutoff_hz(audio, voiced)}
+
+
+def _spectrum(path: str):
+    try:
+        return spectrum_db(load_audio(path))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def eq_table(eq: dict) -> str:
+    at = (100, 200, 300, 500, 800, 1000, 1500, 2000, 3000, 4000, 6000)
+    rows = [f"| {f} Hz | {np.interp(f, eq['freqs'], eq['db']):+.1f} dB |" for f in at]
+    return "\n".join([f"# Equaliser: TTS clips ({eq['new']}) towards the real recordings ({eq['ref']})", "",
+                      "| frequency | gain |", "|---|---|", *rows]) + "\n"
 
 
 def _one(path: str) -> dict:
@@ -162,6 +176,11 @@ def main() -> None:
     f.add_argument("--workers", type=int, default=4)
     f.add_argument("--texts", default=None, help="a `texts` file: words and speaking rate are added")
     f.add_argument("--out", required=True)
+    e = sub.add_parser("eq", help="the equaliser from the TTS clips' mean spectrum to the real recordings' one")
+    e.add_argument("--ref", required=True, help="features file of the real recordings (its paths are read)")
+    e.add_argument("--new", required=True, help="features file of the TTS clips as recorded")
+    e.add_argument("--workers", type=int, default=4)
+    e.add_argument("--out", required=True, help="eq.json (and eq.md next to it)")
     t = sub.add_parser("texts", help="the transcript of each audio file: from a labelled split or from TTS manifests")
     t.add_argument("--split", default=None)
     t.add_argument("--ids", default=None)
@@ -174,7 +193,17 @@ def main() -> None:
     c.add_argument("--out", required=True)
     args = parser.parse_args()
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-    if args.cmd == "texts":
+    if args.cmd == "eq":
+        spectra = []
+        for path in (args.ref, args.new):
+            paths = [r["path"] for r in read_rows(path) if "error" not in r]
+            with ProcessPoolExecutor(args.workers) as pool:
+                spectra.append([s for s in pool.map(_spectrum, paths, chunksize=16) if s is not None])
+        eq = fit_eq(*spectra)
+        Path(args.out).write_text(json.dumps(eq), encoding="utf-8")
+        Path(args.out).with_suffix(".md").write_text(eq_table(eq), encoding="utf-8")
+        print(eq_table(eq))
+    elif args.cmd == "texts":
         rows = (split_texts(args.split, args.ids) if args.split else []) + manifest_texts(args.manifest)
         Path(args.out).write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
         print(json.dumps({"files": len(rows), "out": args.out}))

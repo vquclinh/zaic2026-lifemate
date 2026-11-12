@@ -41,6 +41,7 @@ def main() -> None:
     parser.add_argument("--donors", required=True, help="scripts/audio_eda.py features of real recordings")
     parser.add_argument("--noise-from", required=True, help="the train split: noise from its non-speech parts")
     parser.add_argument("--ids", default=str(Path(__file__).resolve().parents[1] / "eval" / "splits" / "train_fit.txt"))
+    parser.add_argument("--eq", default=None, help="scripts/audio_eda.py eq: the equaliser towards the real spectrum")
     parser.add_argument("--n", type=int, default=2000)
     parser.add_argument("--seed", type=int, default=2027)
     parser.add_argument("--out", required=True)
@@ -56,12 +57,13 @@ def main() -> None:
     picked = rng.sample(items, min(args.n, len(items)))
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
+    eq = json.loads(Path(args.eq).read_text()) if args.eq else None
     rows = []
     for k, (path, label, _) in enumerate(picked):
-        write_wav(out / f"m{k:05d}.wav", match_real(load_audio(path), rng.choice(donors), bank, rng, words_of(label)))
+        write_wav(out / f"m{k:05d}.wav", match_real(load_audio(path), rng.choice(donors), bank, rng, words_of(label), eq))
         rows.append({"audio": f"m{k:05d}.wav", "label": label})
     (out / "manifest.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
-    print(json.dumps({"clips": len(picked), "donors": len(donors), "donors with a speaking rate": sum("rate" in d for d in donors),
+    print(json.dumps({"clips": len(picked), "donors": len(donors), "donors with a speaking rate": sum("rate" in d for d in donors), "equaliser": bool(eq),
                       "noise segments": len(bank), "out": str(out)}))
 
 

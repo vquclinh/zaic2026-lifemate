@@ -23,8 +23,8 @@ before all are used) and mixes them with ALL the real turns (synthetic speech al
 al., Interspeech 2025; mixed with real it helps). They get
 the same augmentation as the real audio (the organiser's noise, speed, pauses) plus, with --aug-reverb, a room echo.
 With --extra-match (round 27, S1) each synthetic clip is first given the measurements of a random real recording
-(lifemate/asr/match.py: speaking rate when the donor has one, band edge, speech level, lead / tail silence, the
-organisers' noise at its noise floor), and
+(lifemate/asr/match.py: speaking rate when the donor has one, the real spectral balance with --extra-eq, band edge,
+speech level, lead / tail silence, the organisers' noise at its noise floor), and
 then only speed and pauses are added (gain and noise would undo the match).
 
     python scripts/train_asr.py --data /content/data/train --model /content/models/PhoWhisper-large \
@@ -163,7 +163,7 @@ def augment(a: np.ndarray, rng: random.Random, bank: list[np.ndarray], p: dict) 
 class TurnData:
     def __init__(self, split: Split, ids: list[str], processor, bias_terms: int, prompt_prob: float,
                  aug: dict, bank: list[np.ndarray], seed: int, extra: list | None = None, extra_ratio: float = 0.0,
-                 donors: list[dict] | None = None):
+                 donors: list[dict] | None = None, eq: dict | None = None):
         self.real = []
         for s in split.subset(ids):
             context = bias_text(s, bias_terms)
@@ -180,6 +180,7 @@ class TurnData:
         self.prompt_prob = prompt_prob
         self.aug, self.bank, self.seed = aug, bank, seed
         self.donors = donors or []
+        self.eq = eq
         self.set_epoch(0)
 
     def set_epoch(self, epoch: int) -> None:
@@ -202,7 +203,7 @@ class TurnData:
         rng = random.Random(self.seed * 1_000_003 + self.epoch * 10_007 + i)
         audio = load_audio(path)
         if self.donors and i >= len(self.real):   # a synthetic clip made to look like a real recording first
-            audio = match_real(audio, rng.choice(self.donors), self.bank, rng, words_of(text))
+            audio = match_real(audio, rng.choice(self.donors), self.bank, rng, words_of(text), self.eq)
             audio = augment(audio, rng, self.bank, {**self.aug, "gain": 0.0, "noise": 0.0, "reverb": 0.0})
         else:
             audio = augment(audio, rng, self.bank, self.aug)
@@ -257,6 +258,8 @@ def main() -> None:
                         help="synthetic turns per epoch, as a multiple of the real turns (e.g. 1.0 = as many)")
     parser.add_argument("--extra-match", default=None, metavar="FEATURES_JSONL",
                         help="scripts/audio_eda.py features of real recordings: each synthetic clip takes one's measurements")
+    parser.add_argument("--extra-eq", default=None, metavar="EQ_JSON",
+                        help="scripts/audio_eda.py eq: matched synthetic clips also get the real spectral balance")
     parser.add_argument("--freeze-encoder", action="store_true")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--seed", type=int, default=2026)
@@ -285,8 +288,10 @@ def main() -> None:
         donors = [r for r in map(json.loads, Path(args.extra_match).read_text(encoding="utf-8").splitlines()) if usable(r)]
         assert donors, f"{args.extra_match}: no row with level, floor, lead, tail and cutoff"
         print(f"synthetic clips matched to {len(donors)} real recordings", flush=True)
+    eq = json.loads(Path(args.extra_eq).read_text()) if args.extra_eq else None
+    assert not eq or donors, "--extra-eq needs --extra-match"
     data = TurnData(split, ids, processor, args.bias_terms, args.prompt_prob, aug, bank, args.seed, extra, args.extra_ratio,
-                    donors)
+                    donors, eq)
     print(f"{len(ids)} samples, {len(data.real)} real turns + {data.n_extra} of {len(extra)} synthetic per epoch, "
           f"noise bank {len(bank)} segments", flush=True)
 

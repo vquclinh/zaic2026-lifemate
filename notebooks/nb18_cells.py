@@ -2064,8 +2064,9 @@ from google.colab import files; files.download(out27)
 #   any training. Features of 3,000 real recordings (train ids only, never dev), of 2,000 TTS clips as recorded and of
 #   2,000 after matching (scripts/tts_match.py), and both compared with the real ones (KS distance; > 0.2 = DIFFERENT).
 #   Speaking rate (words per second of speech) is measured from the transcripts / TTS labels and matched too.
-#   The cell stops when level, lead, floor, snr, cutoff or rate still differ after matching. Files made by an earlier
-#   version of this cell (no rate) are made again.
+#   The spectral balance is matched with an equaliser fitted on these two samples (audio_eda.py eq -> s1/eq.md).
+#   The cell stops when level, lead, floor, snr, cutoff, rate, centroid or hf still differ after matching. Files made
+#   by an earlier version of this cell (no rate, no equaliser) are made again.
 #   -> runs/round27/s1/match_vs_real.md, raw_vs_real.md  -> SEND both tables
 # ===================================================================================================================
 import glob, json, random, shutil, tarfile
@@ -2106,13 +2107,17 @@ if not rated27(RAW_FEAT27):
     open(f'{S1}/raw_list.txt', 'w').write('\n'.join(clips[:2000]) + '\n')
     sh(f'python scripts/audio_eda.py features --audio $(cat {S1}/raw_list.txt) --workers 8 --texts {TEXTS_RAW27} '
        f'--out {RAW_FEAT27}', 'features tts raw')
-MATCHED27 = '/content/tts_matched27'
-MATCH_FEAT27 = f'{S1}/audio_tts_matched.jsonl'
+EQ27 = f'{S1}/eq.json'   # the equaliser: from the raw clips' mean spectrum to the real one
+if not os.path.isfile(EQ27):
+    sh(f'python scripts/audio_eda.py eq --ref {REAL_FEAT27} --new {RAW_FEAT27} --workers 8 --out {EQ27}', 'equaliser')
+print(open(f'{S1}/eq.md').read())
+MATCHED27 = '/content/tts_matched27_eq'
+MATCH_FEAT27 = f'{S1}/audio_tts_matched_eq.jsonl'
 if not rated27(MATCH_FEAT27):
     if os.path.isdir(MATCHED27) and not os.path.isfile(f'{MATCHED27}/manifest.jsonl'):
         shutil.rmtree(MATCHED27)   # an earlier sample made without the speaking rate
     if not os.path.isfile(f'{MATCHED27}/manifest.jsonl'):
-        sh(f'python scripts/tts_match.py --extra {" ".join(MANIFESTS27)} --donors {REAL_FEAT27} '
+        sh(f'python scripts/tts_match.py --extra {" ".join(MANIFESTS27)} --donors {REAL_FEAT27} --eq {EQ27} '
            f'--noise-from /content/data/train --n 2000 --out {MATCHED27}', 'tts matched sample')
     sh(f'python scripts/audio_eda.py texts --manifest {MATCHED27}/manifest.jsonl --out {S1}/texts_tts_matched.jsonl', 'texts matched')
     sh(f'python scripts/audio_eda.py features --audio "{MATCHED27}/*.wav" --workers 8 --texts {S1}/texts_tts_matched.jsonl '
@@ -2124,10 +2129,12 @@ for name, feat in (('raw', RAW_FEAT27), ('match', MATCH_FEAT27)):
 sync('round27')
 print(open(f'{S1}/raw_vs_real.md').read()); print(open(f'{S1}/match_vs_real.md').read())
 bad27 = [l.split('|')[1].strip() for l in open(f'{S1}/match_vs_real.md') if 'DIFFERENT' in l]
-must27 = [k for k in ('level', 'lead', 'floor', 'snr', 'cutoff', 'rate') if k in bad27]
+must27 = [k for k in ('level', 'lead', 'floor', 'snr', 'cutoff', 'rate', 'centroid', 'hf') if k in bad27]
 print('still different after matching:', bad27 or 'none')
 assert not must27, f'{must27} still differ from the real recordings: S1 stops here, send both tables'
-from google.colab import files; files.download(f'{S1}/match_vs_real.md'); files.download(f'{S1}/raw_vs_real.md')
+from google.colab import files
+for x in ('match_vs_real.md', 'raw_vs_real.md', 'eq.md'):
+    files.download(f'{S1}/{x}')
 
 
 # ===================================================================================================================
@@ -2144,6 +2151,9 @@ restore('round27'); restore('submission'); LOG = f'{R27}/run.log'
 assert os.path.isfile(f'{S1}/match_vs_real.md') and os.path.isfile(f'{S1}/manifests.txt'), 'run cell 27 first'
 assert any('rate' in json.loads(l) for l in open(f'{S1}/audio_real.jsonl') if l.strip()), \
     'audio_real.jsonl has no speaking rate (an earlier cell 27): run cell 27 again'
+assert os.path.isfile(f'{S1}/eq.json') and not any('DIFFERENT' in l and l.split('|')[1].strip() in ('cutoff', 'centroid', 'hf')
+                                                   for l in open(f'{S1}/match_vs_real.md')), \
+    'cell 27 (with the equaliser) has not passed yet: run it again'
 MANIFESTS27 = [m for m in open(f'{S1}/manifests.txt').read().split() if m]
 assert all(os.path.isfile(m) for m in MANIFESTS27), 'the TTS shards are not unpacked in this session: run cell 27 again'
 ASR_BASE27 = yaml.safe_load(open(CFG))['asr']['args']['model']   # the shipped recogniser
@@ -2154,7 +2164,7 @@ if not os.path.isfile(f'{ASR_S1}/config.json') and os.path.isfile(f'{DRIVE_RUNS}
 if not os.path.isfile(f'{ASR_S1}/config.json'):
     sh(f'python scripts/train_asr.py --data /content/data/train --model {ASR_BASE27} --out {ASR_S1} '
        f'--ids eval/splits/train_fit.txt --epochs 3 --lr 5e-6 --extra {" ".join(MANIFESTS27)} --extra-ratio 2.0 '
-       f'--extra-match {S1}/audio_real.jsonl --aug-reverb 0.3', 'train asr_s1')
+       f'--extra-match {S1}/audio_real.jsonl --extra-eq {S1}/eq.json --aug-reverb 0.3', 'train asr_s1')
     ensure_drive(); subprocess.run(['rsync', '-a', ASR_S1 + '/', f'{DRIVE_RUNS}/round27/asr_s1/'], check=True)
 # dev: transcripts of the new recogniser, then the table against the shipped one
 for x in ('r24_dev', 'asr_base_dev.jsonl'):

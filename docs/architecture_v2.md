@@ -150,5 +150,8 @@ any training (notebook nb18, cells 27 and 28). Speaking rate is matched first: `
 transcript of each real turn (train ids only) and the label of each TTS clip, `features --texts` adds words per second
 of speech, and a clip whose word count is known is resampled to its donor's rate (at most 1.6x faster or 0.75x slower).
 This resampling also moves the pitch by the same factor; pitch is not matched otherwise. Mumbled speech is not
-simulated. A new recogniser is judged by it12 on dev (unseen's
+simulated. Cell 27's first run left the clips' spectrum darker than the recordings' (centroid p50 418 vs 998 Hz, so
+the measured band edge stayed low too): `audio_eda.py eq` fits an equaliser from the raw clips' median voiced spectrum
+to the real one (up to 4 kHz, held above, +-15 dB), and `match_real` applies it before the donor's band edge
+(`tts_match.py --eq`, `train_asr.py --extra-eq`). A new recogniser is judged by it12 on dev (unseen's
 audio is in the recogniser's training ids) and then on public; the LLM is not retrained.

@@ -13,6 +13,14 @@ when the clip's word count is known and the donor has a rate (words per second o
 --texts), the clip is first resampled so its rate becomes the donor's (factor kept within MIN_RATE..MAX_RATE). The
 resampling also raises the pitch of a sped-up clip (the TTS voices are lower than the speakers: f0 p50 166 vs 229 Hz).
 Swallowed words cannot be made by signal processing; only real recordings carry them.
+
+Spectral balance (cell 27's first run: after the steps above the clips still had their energy much lower in frequency
+than the recordings, centroid p50 418 vs 998 Hz, so their 99.9% band edge stayed lower too): `fit_eq` compares the
+mean voiced spectrum of real recordings with that of the TTS clips (each file normalised to unit power, in dB, the
+median over files per frequency)
+and keeps the difference up to EQ_TOP, smoothed and within +-EQ_MAX_DB, as an equaliser; `match_real` applies it
+before the donor's band edge. Above EQ_TOP the gain is held (many real files are band-limited there; the donor's
+low-pass takes care of the edge).
 """
 from __future__ import annotations
 
@@ -26,6 +34,7 @@ SR = 16000
 CUT_SHARE = 0.999   # the band edge: the frequency below which this share of the voiced energy lies
 DONOR_KEYS = ("level", "floor", "lead", "tail", "cutoff")
 MIN_RATE, MAX_RATE = 0.75, 1.6   # the most a clip is slowed down / sped up to reach the donor's speaking rate
+EQ_TOP, EQ_MAX_DB, EQ_SMOOTH = 4000.0, 15.0, 5   # equaliser: fitted up to 4 kHz, gains within +-15 dB, 5-bin average
 
 
 def words_of(text: str | None) -> int:
@@ -54,6 +63,40 @@ def cutoff_hz(audio: np.ndarray, voiced: np.ndarray | None = None) -> float:
     return float(np.fft.rfftfreq(FRAME, 1 / SR)[min(int(np.searchsorted(cum, CUT_SHARE)), len(cum) - 1)])
 
 
+def spectrum_db(audio: np.ndarray) -> np.ndarray | None:
+    """Mean power spectrum of the voiced 20 ms frames, normalised to unit total power, in dB (FRAME // 2 + 1 bins of
+    50 Hz); None without voiced frames."""
+    n = len(audio) // FRAME
+    if n == 0:
+        return None
+    frames = audio[: n * FRAME].reshape(n, FRAME)[voiced_frames(audio)[:n]]
+    if not len(frames):
+        return None
+    power = (np.abs(np.fft.rfft(frames * np.hanning(FRAME), axis=1)) ** 2).mean(0)
+    return 10 * np.log10(power / (power.sum() + 1e-20) + 1e-12)
+
+
+def fit_eq(ref: list[np.ndarray], new: list[np.ndarray]) -> dict:
+    """The equaliser that moves the median spectrum of `new` (spectrum_db of each file) to that of `ref`: the dB
+    difference, smoothed, held above EQ_TOP, centred on its median below EQ_TOP and kept within +-EQ_MAX_DB."""
+    freqs = np.fft.rfftfreq(FRAME, 1 / SR)
+    diff = np.median(ref, axis=0) - np.median(new, axis=0)   # median: band-limited files do not drag the top bins
+    half = EQ_SMOOTH // 2
+    diff = np.convolve(np.pad(diff, half, mode="edge"), np.ones(EQ_SMOOTH) / EQ_SMOOTH, "valid")
+    below = freqs <= EQ_TOP
+    diff = np.where(below, diff, diff[below][-1])
+    diff = np.clip(diff - np.median(diff[below]), -EQ_MAX_DB, EQ_MAX_DB)
+    return {"freqs": [float(f) for f in freqs], "db": [round(float(d), 2) for d in diff], "ref": len(ref), "new": len(new)}
+
+
+def apply_eq(audio: np.ndarray, eq: dict) -> np.ndarray:
+    """The clip through the equaliser (gains interpolated over the whole spectrum of the clip, zero-padded)."""
+    n = len(audio) + 2 * FRAME
+    spec = np.fft.rfft(audio, n)
+    gain = 10 ** (np.interp(np.fft.rfftfreq(n, 1 / SR), eq["freqs"], eq["db"]) / 20)
+    return np.fft.irfft(spec * gain, n)[: len(audio)]
+
+
 def usable(row: dict) -> bool:
     return all(isinstance(row.get(k), (int, float)) and np.isfinite(row[k]) for k in DONOR_KEYS)
 
@@ -65,9 +108,9 @@ def _tile(segment: np.ndarray, length: int, rng: random.Random) -> np.ndarray:
 
 
 def match_real(audio: np.ndarray, donor: dict, bank: list[np.ndarray], rng: random.Random,
-               words: int | None = None) -> np.ndarray:
-    """One clip with the donor recording's speaking rate (when `words` is given), band edge, speech level, lead / tail
-    silence and noise floor."""
+               words: int | None = None, eq: dict | None = None) -> np.ndarray:
+    """One clip with the donor recording's speaking rate (when `words` is given), the real spectral balance (when `eq`
+    is given), the donor's band edge, speech level, lead / tail silence and noise floor."""
     from scipy.signal import butter, resample_poly, sosfilt
     voiced = voiced_frames(audio)
     idx = np.where(voiced)[0]
@@ -77,6 +120,8 @@ def match_real(audio: np.ndarray, donor: dict, bank: list[np.ndarray], rng: rand
     factor = rate_factor(words or 0, len(a) / SR, donor.get("rate"))
     if abs(factor - 1.0) > 0.01:   # played faster (factor > 1) or slower at the same sampling rate
         a = resample_poly(a, 100, round(100 * factor))
+    if eq:
+        a = apply_eq(a, eq)
     if donor["cutoff"] < 0.95 * SR / 2:   # a band-limited donor: the clip gets the same edge
         a = sosfilt(butter(8, donor["cutoff"], "low", fs=SR, output="sos"), a)
     level = np.percentile(frame_db(a), 90) if len(a) >= FRAME else -100.0
