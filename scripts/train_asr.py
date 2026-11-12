@@ -290,6 +290,10 @@ def main() -> None:
         print(f"synthetic clips matched to {len(donors)} real recordings", flush=True)
     eq = json.loads(Path(args.extra_eq).read_text()) if args.extra_eq else None
     assert not eq or donors, "--extra-eq needs --extra-match"
+    if eq:
+        own = sum(d.get("path") in eq.get("donors", {}) for d in donors)
+        assert not eq.get("donors") or own, "no donor has a curve of its own: --extra-eq was fitted on another file"
+        print(f"equaliser: {own} of {len(donors)} donors with a curve of their own", flush=True)
     data = TurnData(split, ids, processor, args.bias_terms, args.prompt_prob, aug, bank, args.seed, extra, args.extra_ratio,
                     donors, eq)
     print(f"{len(ids)} samples, {len(data.real)} real turns + {data.n_extra} of {len(extra)} synthetic per epoch, "

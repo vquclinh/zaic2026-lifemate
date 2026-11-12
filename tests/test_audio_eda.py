@@ -66,3 +66,10 @@ def test_eq_table_reads_the_curve():
     eq = {"freqs": [0.0, 4000.0, 8000.0], "db": [-10.0, 10.0, 10.0], "ref": 3, "new": 2}
     table = eq_table(eq)
     assert "| 2000 Hz | +0.0 dB |" in table and "| 6000 Hz | +10.0 dB |" in table and "(2)" in table
+
+
+def test_eq_table_shows_the_spread_of_the_own_curves():
+    from audio_eda import eq_table
+    eq = {"freqs": [0.0, 8000.0], "db": [0.0, 0.0], "ref": 2, "new": 2, "donors": {"a": [-4.0, -4.0], "b": [6.0, 6.0]}}
+    table = eq_table(eq)
+    assert "2 curves of their own" in table and "| 1000 Hz | +0.0 dB | -3.0 / +1.0 / +5.0 |" in table

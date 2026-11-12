@@ -153,5 +153,7 @@ This resampling also moves the pitch by the same factor; pitch is not matched ot
 simulated. Cell 27's first run left the clips' spectrum darker than the recordings' (centroid p50 418 vs 998 Hz, so
 the measured band edge stayed low too): `audio_eda.py eq` fits an equaliser from the raw clips' median voiced spectrum
 to the real one (up to 4 kHz, held above, +-15 dB), and `match_real` applies it before the donor's band edge
-(`tts_match.py --eq`, `train_asr.py --extra-eq`). A new recogniser is judged by it12 on dev (unseen's
+(`tts_match.py --eq`, `train_asr.py --extra-eq`). One shared curve matched the median centroid but not its spread
+(real recordings differ by phone and speaker), so the equaliser also keeps one curve per real recording (smoothed over
+450 Hz) and each clip takes the curve of the recording it is matched to. A new recogniser is judged by it12 on dev (unseen's
 audio is in the recogniser's training ids) and then on public; the LLM is not retrained.

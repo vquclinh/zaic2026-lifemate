@@ -83,3 +83,21 @@ def test_the_equaliser_moves_a_dark_clip_towards_a_bright_one():
     assert _centroid(out) - _centroid(dark[0]) > 0.35 * (_centroid(bright[0]) - _centroid(dark[0]))
     donor = {"level": -21.0, "floor": -60.0, "lead": 0.1, "tail": 0.1, "cutoff": 8000.0}
     assert _centroid(match_real(dark[0], donor, [], random.Random(0), eq=eq)) > _centroid(match_real(dark[0], donor, [], random.Random(0)))
+
+
+def test_each_donor_has_its_own_curve():
+    from scipy.signal import butter, sosfilt
+
+    from lifemate.asr.match import donor_eq, fit_eq, spectrum_db
+    dark = [sosfilt(butter(1, 1500, "low", fs=SR, output="sos"), clip(seed=i)) for i in range(3)]
+    reals = [sosfilt(butter(1, 300, "high", fs=SR, output="sos"), clip(seed=0)),
+             sosfilt(butter(1, 1000, "low", fs=SR, output="sos"), clip(seed=1))]
+    eq = fit_eq([spectrum_db(r) for r in reals], [spectrum_db(d) for d in dark], ["/a/bright.wav", "/a/dark.wav"])
+    bright_eq, dark_eq = donor_eq(eq, {"path": "/a/bright.wav"}), donor_eq(eq, {"path": "/a/dark.wav"})
+    at = lambda e, f: np.interp(f, e["freqs"], e["db"])
+    assert at(bright_eq, 3000) - at(bright_eq, 300) > at(dark_eq, 3000) - at(dark_eq, 300) + 3
+    assert donor_eq(eq, {"path": "/a/other.wav"}) is eq and donor_eq(eq, {}) is eq
+    donor = {"level": -21.0, "floor": -60.0, "lead": 0.1, "tail": 0.1, "cutoff": 8000.0}
+    out_b = match_real(dark[0], {**donor, "path": "/a/bright.wav"}, [], random.Random(0), eq=eq)
+    out_d = match_real(dark[0], {**donor, "path": "/a/dark.wav"}, [], random.Random(0), eq=eq)
+    assert _centroid(out_b) > _centroid(out_d)

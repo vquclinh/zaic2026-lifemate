@@ -96,9 +96,13 @@ def _spectrum(path: str):
 
 def eq_table(eq: dict) -> str:
     at = (100, 200, 300, 500, 800, 1000, 1500, 2000, 3000, 4000, 6000)
-    rows = [f"| {f} Hz | {np.interp(f, eq['freqs'], eq['db']):+.1f} dB |" for f in at]
-    return "\n".join([f"# Equaliser: TTS clips ({eq['new']}) towards the real recordings ({eq['ref']})", "",
-                      "| frequency | gain |", "|---|---|", *rows]) + "\n"
+    own = list((eq.get("donors") or {}).values())
+    pct = lambda f: " / ".join(f"{x:+.1f}" for x in np.percentile([np.interp(f, eq["freqs"], d) for d in own], [10, 50, 90]))
+    rows = [f"| {f} Hz | {np.interp(f, eq['freqs'], eq['db']):+.1f} dB |" + (f" {pct(f)} |" if own else "") for f in at]
+    head = ["| frequency | shared gain | one curve per recording: p10 / p50 / p90 |", "|---|---|---|"] if own else \
+        ["| frequency | gain |", "|---|---|"]
+    title = f"# Equaliser: TTS clips ({eq['new']}) towards the real recordings ({eq['ref']}; {len(own)} curves of their own)"
+    return "\n".join([title, "", *head, *rows]) + "\n"
 
 
 def _one(path: str) -> dict:
@@ -194,12 +198,14 @@ def main() -> None:
     args = parser.parse_args()
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     if args.cmd == "eq":
-        spectra = []
+        spectra, kept = [], []
         for path in (args.ref, args.new):
             paths = [r["path"] for r in read_rows(path) if "error" not in r]
             with ProcessPoolExecutor(args.workers) as pool:
-                spectra.append([s for s in pool.map(_spectrum, paths, chunksize=16) if s is not None])
-        eq = fit_eq(*spectra)
+                pairs = [(p, s) for p, s in zip(paths, pool.map(_spectrum, paths, chunksize=16)) if s is not None]
+            kept.append([p for p, _ in pairs])
+            spectra.append([s for _, s in pairs])
+        eq = fit_eq(spectra[0], spectra[1], kept[0])
         Path(args.out).write_text(json.dumps(eq), encoding="utf-8")
         Path(args.out).with_suffix(".md").write_text(eq_table(eq), encoding="utf-8")
         print(eq_table(eq))

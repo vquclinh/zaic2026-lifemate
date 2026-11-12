@@ -58,12 +58,14 @@ def main() -> None:
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     eq = json.loads(Path(args.eq).read_text()) if args.eq else None
+    own = sum(d.get("path") in (eq or {}).get("donors", {}) for d in donors)
+    assert not (eq or {}).get("donors") or own, "no donor has a curve of its own: --eq was fitted on another --donors file"
     rows = []
     for k, (path, label, _) in enumerate(picked):
         write_wav(out / f"m{k:05d}.wav", match_real(load_audio(path), rng.choice(donors), bank, rng, words_of(label), eq))
         rows.append({"audio": f"m{k:05d}.wav", "label": label})
     (out / "manifest.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
-    print(json.dumps({"clips": len(picked), "donors": len(donors), "donors with a speaking rate": sum("rate" in d for d in donors), "equaliser": bool(eq),
+    print(json.dumps({"clips": len(picked), "donors": len(donors), "donors with a speaking rate": sum("rate" in d for d in donors), "equaliser": bool(eq), "donors with their own curve": own,
                       "noise segments": len(bank), "out": str(out)}))
 
 

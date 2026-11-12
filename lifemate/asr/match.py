@@ -20,7 +20,10 @@ mean voiced spectrum of real recordings with that of the TTS clips (each file no
 median over files per frequency)
 and keeps the difference up to EQ_TOP, smoothed and within +-EQ_MAX_DB, as an equaliser; `match_real` applies it
 before the donor's band edge. Above EQ_TOP the gain is held (many real files are band-limited there; the donor's
-low-pass takes care of the edge).
+low-pass takes care of the edge). Cell 27's second run: with one curve for all clips the median centroid matched (996
+vs 998 Hz) but the spread did not (p10-p90 675-1410 vs 328-1830 Hz: every phone and speaker sounds different), so
+`fit_eq` also keeps one curve per real recording (its own spectrum against the TTS median, smoothed over
+EQ_DONOR_SMOOTH bins so that only the colour of the channel and voice is kept), and a clip takes its donor's curve.
 """
 from __future__ import annotations
 
@@ -35,6 +38,7 @@ CUT_SHARE = 0.999   # the band edge: the frequency below which this share of the
 DONOR_KEYS = ("level", "floor", "lead", "tail", "cutoff")
 MIN_RATE, MAX_RATE = 0.75, 1.6   # the most a clip is slowed down / sped up to reach the donor's speaking rate
 EQ_TOP, EQ_MAX_DB, EQ_SMOOTH = 4000.0, 15.0, 5   # equaliser: fitted up to 4 kHz, gains within +-15 dB, 5-bin average
+EQ_DONOR_SMOOTH = 9   # one recording's curve: 9 bins (450 Hz), so its formants are not copied, only its colour
 
 
 def words_of(text: str | None) -> int:
@@ -76,17 +80,35 @@ def spectrum_db(audio: np.ndarray) -> np.ndarray | None:
     return 10 * np.log10(power / (power.sum() + 1e-20) + 1e-12)
 
 
-def fit_eq(ref: list[np.ndarray], new: list[np.ndarray]) -> dict:
-    """The equaliser that moves the median spectrum of `new` (spectrum_db of each file) to that of `ref`: the dB
-    difference, smoothed, held above EQ_TOP, centred on its median below EQ_TOP and kept within +-EQ_MAX_DB."""
+def eq_curve(diff: np.ndarray, smooth: int = EQ_SMOOTH) -> np.ndarray:
+    """A dB difference made an equaliser: smoothed, held above EQ_TOP, centred on its median below EQ_TOP, kept within
+    +-EQ_MAX_DB."""
     freqs = np.fft.rfftfreq(FRAME, 1 / SR)
-    diff = np.median(ref, axis=0) - np.median(new, axis=0)   # median: band-limited files do not drag the top bins
-    half = EQ_SMOOTH // 2
-    diff = np.convolve(np.pad(diff, half, mode="edge"), np.ones(EQ_SMOOTH) / EQ_SMOOTH, "valid")
+    half = smooth // 2
+    diff = np.convolve(np.pad(diff, half, mode="edge"), np.ones(smooth) / smooth, "valid")
     below = freqs <= EQ_TOP
     diff = np.where(below, diff, diff[below][-1])
-    diff = np.clip(diff - np.median(diff[below]), -EQ_MAX_DB, EQ_MAX_DB)
-    return {"freqs": [float(f) for f in freqs], "db": [round(float(d), 2) for d in diff], "ref": len(ref), "new": len(new)}
+    return np.clip(diff - np.median(diff[below]), -EQ_MAX_DB, EQ_MAX_DB)
+
+
+def fit_eq(ref: list[np.ndarray], new: list[np.ndarray], ref_paths: list[str] | None = None) -> dict:
+    """The equaliser that moves the median spectrum of `new` (spectrum_db of each file) to that of `ref` ("db"), and,
+    with ref_paths (the file of each ref spectrum), one per real recording that moves it to that recording's spectrum
+    ("donors": path -> dB per bin)."""
+    freqs = np.fft.rfftfreq(FRAME, 1 / SR)
+    target = np.median(new, axis=0)
+    eq = {"freqs": [float(f) for f in freqs], "db": [round(float(d), 2) for d in eq_curve(np.median(ref, axis=0) - target)],
+          "ref": len(ref), "new": len(new)}   # median: band-limited files do not drag the top bins
+    if ref_paths is not None:
+        assert len(ref_paths) == len(ref)
+        eq["donors"] = {p: [round(float(d), 1) for d in eq_curve(r - target, EQ_DONOR_SMOOTH)] for p, r in zip(ref_paths, ref)}
+    return eq
+
+
+def donor_eq(eq: dict, donor: dict) -> dict:
+    """The donor recording's own curve when the equaliser has one, else the shared one."""
+    own = (eq.get("donors") or {}).get(donor.get("path"))
+    return {"freqs": eq["freqs"], "db": own} if own is not None else eq
 
 
 def apply_eq(audio: np.ndarray, eq: dict) -> np.ndarray:
@@ -121,7 +143,7 @@ def match_real(audio: np.ndarray, donor: dict, bank: list[np.ndarray], rng: rand
     if abs(factor - 1.0) > 0.01:   # played faster (factor > 1) or slower at the same sampling rate
         a = resample_poly(a, 100, round(100 * factor))
     if eq:
-        a = apply_eq(a, eq)
+        a = apply_eq(a, donor_eq(eq, donor))
     if donor["cutoff"] < 0.95 * SR / 2:   # a band-limited donor: the clip gets the same edge
         a = sosfilt(butter(8, donor["cutoff"], "low", fs=SR, output="sos"), a)
     level = np.percentile(frame_db(a), 90) if len(a) >= FRAME else -100.0
