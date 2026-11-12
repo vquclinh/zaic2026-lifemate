@@ -2082,8 +2082,12 @@ for shard in SHARDS27:   # each shard into its own folder (its manifest names it
         os.makedirs(dest, exist_ok=True)
         with tarfile.open(shard) as t:
             t.extractall(dest)
-MANIFESTS27 = sorted(glob.glob(f'{TTS15}/**/manifest.jsonl', recursive=True))
+# only the folders of the Drive shards: anything else under /content/tts15 (an older unpack) is not read
+MANIFESTS27 = sorted(m for shard in SHARDS27
+                     for m in glob.glob(f'{TTS15}/{os.path.basename(shard)[:-4]}/**/manifest.jsonl', recursive=True))
 assert MANIFESTS27, f'no manifest.jsonl inside the shards: look at {TTS15} and send what is there'
+for m in MANIFESTS27:
+    print(f'  {m}: {sum(1 for _ in open(m))} clips')
 print(len(MANIFESTS27), 'manifests,', sum(sum(1 for _ in open(m)) for m in MANIFESTS27), 'clips')
 open(f'{S1}/manifests.txt', 'w').write('\n'.join(MANIFESTS27) + '\n')
 fit27 = [x.strip() for x in open(f'{REPO}/eval/splits/train_fit.txt') if x.strip()]
@@ -2158,6 +2162,9 @@ assert os.path.isfile(f'{S1}/eq_donors.json') and not any('DIFFERENT' in l and l
 MANIFESTS27 = [m for m in open(f'{S1}/manifests.txt').read().split() if m]
 assert all(os.path.isfile(m) for m in MANIFESTS27), 'the TTS shards are not unpacked in this session: run cell 27 again'
 ASR_BASE27 = yaml.safe_load(open(CFG))['asr']['args']['model']   # the shipped recogniser
+if not os.path.isfile(f'{ASR_BASE27}/config.json'):   # not copied by notebook 12's setup: from Drive models/
+    ensure_drive(); os.makedirs(os.path.dirname(ASR_BASE27), exist_ok=True)
+    subprocess.run(['rsync', '-a', f'{MODELS}/{os.path.basename(ASR_BASE27)}', os.path.dirname(ASR_BASE27) + '/'], check=True)
 assert os.path.isdir(ASR_BASE27), f'{ASR_BASE27} (asr.args.model of {CFG}) not found'
 ASR_S1 = '/content/models/PhoWhisper-large-ft-s1'
 if not os.path.isfile(f'{ASR_S1}/config.json') and os.path.isfile(f'{DRIVE_RUNS}/round27/asr_s1/config.json'):
