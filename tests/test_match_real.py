@@ -43,3 +43,21 @@ def test_an_unbanded_donor_keeps_the_band_and_bad_rows_are_skipped():
     out = match_real(clip(), donor, [], random.Random(0))
     assert cutoff_hz(out) > 7000
     assert usable(donor) and not usable({**donor, "cutoff": float("nan")}) and not usable({"level": -20})
+
+
+def test_rate_factor_reaches_the_donor_rate_within_bounds():
+    from lifemate.asr.match import MAX_RATE, MIN_RATE, rate_factor, words_of
+    assert words_of("bật đèn , phòng khách nhé !") == 5
+    assert abs(rate_factor(4, 2.0, 3.0) - 1.5) < 1e-9          # 2 words/s played 1.5x faster speaks at 3 words/s
+    assert rate_factor(4, 2.0, 9.0) == MAX_RATE and rate_factor(4, 2.0, 0.5) == MIN_RATE
+    assert rate_factor(0, 2.0, 3.0) == 1.0 and rate_factor(4, 2.0, None) == 1.0 and rate_factor(4, 2.0, float("nan")) == 1.0
+
+
+def test_a_clip_is_sped_up_to_the_donor_rate():
+    donor = {"level": -21.0, "floor": -60.0, "lead": 0.0, "tail": 0.0, "cutoff": 8000.0}
+    bank = [np.random.default_rng(1).normal(0, 0.001, SR).astype(np.float32)]
+    a = clip(seconds=2.0, lead=0.0)
+    same = match_real(a, donor, bank, random.Random(3))
+    fast = match_real(a, {**donor, "rate": 3.0}, bank, random.Random(3), words=4)   # ~2 words/s -> 3 words/s
+    assert abs(len(fast) - 4 / 3.0 * SR) < 0.01 * SR and len(fast) < 0.75 * len(same)   # 4 words at 3 words/s
+    assert len(match_real(a, {**donor, "rate": 3.0}, bank, random.Random(3))) == len(same)   # no word count: no change

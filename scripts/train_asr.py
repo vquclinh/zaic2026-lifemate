@@ -23,7 +23,8 @@ before all are used) and mixes them with ALL the real turns (synthetic speech al
 al., Interspeech 2025; mixed with real it helps). They get
 the same augmentation as the real audio (the organiser's noise, speed, pauses) plus, with --aug-reverb, a room echo.
 With --extra-match (round 27, S1) each synthetic clip is first given the measurements of a random real recording
-(lifemate/asr/match.py: band edge, speech level, lead / tail silence, the organisers' noise at its noise floor), and
+(lifemate/asr/match.py: speaking rate when the donor has one, band edge, speech level, lead / tail silence, the
+organisers' noise at its noise floor), and
 then only speed and pauses are added (gain and noise would undo the match).
 
     python scripts/train_asr.py --data /content/data/train --model /content/models/PhoWhisper-large \
@@ -50,7 +51,7 @@ from lifemate.asr.audio import (  # noqa: E402
     voiced_frames,
 )
 from lifemate.asr.biasing import bias_text  # noqa: E402
-from lifemate.asr.match import match_real, usable  # noqa: E402
+from lifemate.asr.match import match_real, usable, words_of  # noqa: E402
 from lifemate.io.dataset import Split, user_turns  # noqa: E402
 
 SR = 16000
@@ -201,7 +202,7 @@ class TurnData:
         rng = random.Random(self.seed * 1_000_003 + self.epoch * 10_007 + i)
         audio = load_audio(path)
         if self.donors and i >= len(self.real):   # a synthetic clip made to look like a real recording first
-            audio = match_real(audio, rng.choice(self.donors), self.bank, rng)
+            audio = match_real(audio, rng.choice(self.donors), self.bank, rng, words_of(text))
             audio = augment(audio, rng, self.bank, {**self.aug, "gain": 0.0, "noise": 0.0, "reverb": 0.0})
         else:
             audio = augment(audio, rng, self.bank, self.aug)

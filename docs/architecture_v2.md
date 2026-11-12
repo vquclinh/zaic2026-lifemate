@@ -146,5 +146,9 @@ measurements (a donor row of `scripts/audio_eda.py`, which now also reports the 
 speech, low-passed at the donor's band edge, scaled to its speech level, padded with its silences, and the organisers'
 noise added at its noise floor. `scripts/train_asr.py --extra-match` does this at training time (then only speed and
 pauses are added); `scripts/tts_match.py` writes a sample so the match is checked with `audio_eda.py compare` before
-any training (notebook nb18, cells 27 and 28). Pitch is not changed. A new recogniser is judged by it12 on dev (unseen's
+any training (notebook nb18, cells 27 and 28). Speaking rate is matched first: `audio_eda.py texts` reads the
+transcript of each real turn (train ids only) and the label of each TTS clip, `features --texts` adds words per second
+of speech, and a clip whose word count is known is resampled to its donor's rate (at most 1.6x faster or 0.75x slower).
+This resampling also moves the pitch by the same factor; pitch is not matched otherwise. Mumbled speech is not
+simulated. A new recogniser is judged by it12 on dev (unseen's
 audio is in the recogniser's training ids) and then on public; the LLM is not retrained.

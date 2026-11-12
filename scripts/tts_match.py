@@ -1,5 +1,6 @@
 """Writes N synthetic clips after lifemate/asr/match.py (as scripts/train_asr.py --extra-match does at training time),
-so scripts/audio_eda.py can compare them with the real recordings before any training (round 27, S1).
+so scripts/audio_eda.py can compare them with the real recordings before any training (round 27, S1). The clips'
+labels go to <out>/manifest.jsonl, so their speaking rate can be measured too (audio_eda.py texts --manifest).
 
     python scripts/tts_match.py --extra runs/round15/tts/manifest.jsonl --donors runs/round27/audio_real.jsonl \
         --noise-from /content/data/train --n 2000 --out /content/tts_matched
@@ -21,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from train_asr import noise_bank, read_extra, select_ids
 
 from lifemate.asr.audio import load_audio
-from lifemate.asr.match import match_real, usable
+from lifemate.asr.match import match_real, usable, words_of
 from lifemate.io.dataset import Split, user_turns
 
 
@@ -55,9 +56,13 @@ def main() -> None:
     picked = rng.sample(items, min(args.n, len(items)))
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    for k, (path, _, _) in enumerate(picked):
-        write_wav(out / f"m{k:05d}.wav", match_real(load_audio(path), rng.choice(donors), bank, rng))
-    print(json.dumps({"clips": len(picked), "donors": len(donors), "noise segments": len(bank), "out": str(out)}))
+    rows = []
+    for k, (path, label, _) in enumerate(picked):
+        write_wav(out / f"m{k:05d}.wav", match_real(load_audio(path), rng.choice(donors), bank, rng, words_of(label)))
+        rows.append({"audio": f"m{k:05d}.wav", "label": label})
+    (out / "manifest.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+    print(json.dumps({"clips": len(picked), "donors": len(donors), "donors with a speaking rate": sum("rate" in d for d in donors),
+                      "noise segments": len(bank), "out": str(out)}))
 
 
 if __name__ == "__main__":

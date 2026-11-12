@@ -6,7 +6,13 @@ does not touch: speech level (p50 -15.4 vs -21.2 dB), silence before the speech 
 34.6 vs 16.2 dB). `match_real` gives one clip the measurements of one real recording (a *donor*, a row of
 scripts/audio_eda.py features): the clip is cut to its speech, low-passed at the donor's band edge, scaled to the
 donor's speech level, padded with the donor's lead and tail silence, and the organisers' own noise (non-speech parts
-of train files) is added at the donor's noise floor. Pitch is not changed (the voices are what they are).
+of train files) is added at the donor's noise floor.
+
+Speaking rate (the user, who listened to the recordings: the speakers talk fast and swallow their words on purpose):
+when the clip's word count is known and the donor has a rate (words per second of speech, scripts/audio_eda.py
+--texts), the clip is first resampled so its rate becomes the donor's (factor kept within MIN_RATE..MAX_RATE). The
+resampling also raises the pitch of a sped-up clip (the TTS voices are lower than the speakers: f0 p50 166 vs 229 Hz).
+Swallowed words cannot be made by signal processing; only real recordings carry them.
 """
 from __future__ import annotations
 
@@ -19,6 +25,19 @@ from .audio import FRAME, frame_db, voiced_frames
 SR = 16000
 CUT_SHARE = 0.999   # the band edge: the frequency below which this share of the voiced energy lies
 DONOR_KEYS = ("level", "floor", "lead", "tail", "cutoff")
+MIN_RATE, MAX_RATE = 0.75, 1.6   # the most a clip is slowed down / sped up to reach the donor's speaking rate
+
+
+def words_of(text: str | None) -> int:
+    """Spoken words of a transcript: whitespace tokens with a letter or a digit."""
+    return sum(any(ch.isalnum() for ch in tok) for tok in (text or "").split())
+
+
+def rate_factor(words: int, seconds: float, donor_rate: float | None) -> float:
+    """How much faster the clip must be played to speak at the donor's rate (1.0 when either is unknown)."""
+    if not words or seconds <= 0 or not donor_rate or not np.isfinite(donor_rate) or donor_rate <= 0:
+        return 1.0
+    return float(min(MAX_RATE, max(MIN_RATE, donor_rate / (words / seconds))))
 
 
 def cutoff_hz(audio: np.ndarray, voiced: np.ndarray | None = None) -> float:
@@ -45,14 +64,19 @@ def _tile(segment: np.ndarray, length: int, rng: random.Random) -> np.ndarray:
     return long[start:start + length]
 
 
-def match_real(audio: np.ndarray, donor: dict, bank: list[np.ndarray], rng: random.Random) -> np.ndarray:
-    """One clip with the donor recording's band edge, speech level, lead / tail silence and noise floor."""
-    from scipy.signal import butter, sosfilt
+def match_real(audio: np.ndarray, donor: dict, bank: list[np.ndarray], rng: random.Random,
+               words: int | None = None) -> np.ndarray:
+    """One clip with the donor recording's speaking rate (when `words` is given), band edge, speech level, lead / tail
+    silence and noise floor."""
+    from scipy.signal import butter, resample_poly, sosfilt
     voiced = voiced_frames(audio)
     idx = np.where(voiced)[0]
     if not len(idx):
         return audio.astype(np.float32)
     a = audio[idx[0] * FRAME: (idx[-1] + 1) * FRAME].astype(np.float64)
+    factor = rate_factor(words or 0, len(a) / SR, donor.get("rate"))
+    if abs(factor - 1.0) > 0.01:   # played faster (factor > 1) or slower at the same sampling rate
+        a = resample_poly(a, 100, round(100 * factor))
     if donor["cutoff"] < 0.95 * SR / 2:   # a band-limited donor: the clip gets the same edge
         a = sosfilt(butter(8, donor["cutoff"], "low", fs=SR, output="sos"), a)
     level = np.percentile(frame_db(a), 90) if len(a) >= FRAME else -100.0
