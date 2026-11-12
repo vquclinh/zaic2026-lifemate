@@ -1092,3 +1092,45 @@ if CHOICE24:
 else:
     print('no iteration is above it12 on both dev and unseen: it12 stays')
 sync('round24')
+
+
+# ===================================================================================================================
+# CELL 18 · nb18_grpo24_public (H100 ~15-20 min; NOT while another cell uses the GPU; after cell 17): cell 17 kept it12
+#   (iteration 12: dev +0.24, unseen -0.12), but every GRPO result also gets a public file (the user's rule), so the
+#   iteration-12 adapter answers the whole public split with the submission settings (all rules, the cached public
+#   transcripts). The count of answers that differ from the best submitted file (public_r22_rules13.jsonl = 71.38,
+#   looked for in runs/submission and /content) says how much the public score can move; that file was merged from
+#   partial reruns, so a few differences are run-to-run drift of it12 itself.
+#   -> runs/submission/public_r24_grpo24_it12.jsonl (downloaded)  -> SEND the printed lines
+# ===================================================================================================================
+import json
+SUB, AD24 = f'{OUT_ROOT}/submission', f'{OUT_ROOT}/round24/grpo_c/it12/trained/adapter'
+restore('submission')
+if not os.path.isfile(f'{AD24}/adapter_config.json'):   # a new session: the run is only on Drive
+    ensure_drive(); os.makedirs(os.path.dirname(AD24), exist_ok=True)
+    subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/round24/grpo_c/it12/trained/adapter', os.path.dirname(AD24) + '/'],
+                   check=True)
+assert os.path.isfile(f'{AD24}/adapter_config.json'), f'{AD24} not found: cell 17 has not finished iteration 12'
+assert os.path.isfile(f'{SUB}/public_asr_cache.jsonl'), 'submission/public_asr_cache.jsonl not found on Drive'
+OUT24 = f'{SUB}/public_r24_grpo24_it12.jsonl'
+if not os.path.isfile(OUT24):
+    sh(f'python -m lifemate.runtime.predict --data /content/data/public_test --config {CFG} '
+       f'--asr-cache {SUB}/public_asr_cache.jsonl --out {OUT24}.partial --set {flags(adapter_flags(AD24))}',
+       'public grpo24 it12')
+    os.replace(f'{OUT24}.partial', OUT24)
+    sync('submission')
+new = {r['id']: r for r in map(json.loads, open(OUT24))}
+print(len(new), 'lines in', OUT24)
+best = next((p for p in (f'{SUB}/public_r22_rules13.jsonl', '/content/public_r22_rules13.jsonl') if os.path.isfile(p)), None)
+if best:
+    old = {r['id']: r for r in map(json.loads, open(best))}
+    diff = sorted(i for i in new if i in old and (new[i]['tool_calls'] != old[i]['tool_calls']
+                                                   or new[i]['state_hash'] != old[i]['state_hash']))
+    asks = lambda rows: sum(any(c['name'] == 'sys.ask_missing_info' for c in r['tool_calls']) for r in rows.values())
+    print(f'{len(diff)} of {len(new)} answers differ from {os.path.basename(best)}; asks {asks(old)} -> {asks(new)}; '
+          f'mean calls {sum(len(r["tool_calls"]) for r in old.values()) / len(old):.2f} -> '
+          f'{sum(len(r["tool_calls"]) for r in new.values()) / len(new):.2f}')
+    print('ids:', ' '.join(diff[:80]))
+else:
+    print('public_r22_rules13.jsonl not found in runs/submission or /content: upload it to see what changed')
+from google.colab import files; files.download(OUT24)
