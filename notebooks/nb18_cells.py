@@ -1209,7 +1209,9 @@ sync('round25')
 #   17 that was two thirds new data lost 4.5 points on real speech). lr LR25. Two soups with it12 (scripts/soup_adapters.py).
 #   Then it12, sftA and the soups answer meas_real25 (did the training take?), dev and unseen (no harm? the it12
 #   baseline is cell 13: dev 80.59, unseen 76.69, same transcripts and rules).
-#   -> runs/round25/eval.md  -> SEND the printed table
+#   Run it twice (the user's plan): BASE25 = 'it12' first, then BASE25 = 'grpo24' (round 24's iteration 12, public
+#   71.67; its dev/unseen baseline is cell 17's run): models sftA_g24, soupA70_g24, soupA50_g24.
+#   -> runs/round25/eval.md (eval_g24.md for grpo24)  -> SEND the printed table
 # ===================================================================================================================
 import json, shutil
 R18, R25, SYN25 = f'{OUT_ROOT}/round18', f'{OUT_ROOT}/round25', '/content/synth25'
@@ -1235,34 +1237,49 @@ n_mix = sum(rows_of(p) * w for p, w in MIX_IT12)
 scale = (1 - NEW_SHARE25) / NEW_SHARE25 * n_new / n_mix
 DATA25 = [f'{R25}/sft/real25.jsonl'] + [f'{p}:{w * scale:.4f}' for p, w in MIX_IT12]
 print(f'new {n_new} + replay {n_mix * scale:.0f} trajectories (new {NEW_SHARE25:.0%}; scale {scale:.3f} of the it12 mixture)')
-IT12_DIR = f'{ADAPTERS}/grpo10_it12'
-MODELS25 = {'it12': IT12_DIR, 'sftA': f'{ADAPTERS}/sftA', 'soupA70': f'{ADAPTERS}/soupA70', 'soupA50': f'{ADAPTERS}/soupA50'}
-for name in MODELS25:   # trained in another session or on another account: take it from Drive
-    if not os.path.isfile(f'{MODELS25[name]}/adapter_config.json') and os.path.isfile(f'{DRIVE_RUNS}/adapters/{os.path.basename(MODELS25[name])}/adapter_config.json'):
-        ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/{os.path.basename(MODELS25[name])}', ADAPTERS + '/'], check=True)
-assert os.path.isfile(f'{IT12_DIR}/adapter_config.json'), 'adapters/grpo10_it12 not found on Drive'
-if not os.path.isfile(f'{ADAPTERS}/sftA/train_info.json'):
+# the model trained from: 'it12' (grpo10_it12, first run) or 'grpo24' (round 24's GRPO iteration 12, public 71.67;
+# second run, the user's choice: both are tried). Each base has its own model names, tables and choice file.
+BASE25 = 'it12'
+TAG25 = '' if BASE25 == 'it12' else '_g24'
+BASE_DIR = {'it12': f'{ADAPTERS}/grpo10_it12', 'grpo24': f'{OUT_ROOT}/round24/grpo_c/it12/trained/adapter'}[BASE25]
+if not os.path.isfile(f'{BASE_DIR}/adapter_config.json'):   # only on Drive in a new session
+    src = {'it12': f'{DRIVE_RUNS}/adapters/grpo10_it12', 'grpo24': f'{DRIVE_RUNS}/round24/grpo_c/it12/trained/adapter'}[BASE25]
+    ensure_drive(); os.makedirs(os.path.dirname(BASE_DIR), exist_ok=True)
+    subprocess.run(['rsync', '-a', src, os.path.dirname(BASE_DIR) + '/'], check=True)
+assert os.path.isfile(f'{BASE_DIR}/adapter_config.json'), f'{BASE_DIR} not found'
+SFT25, SOUP70, SOUP50 = f'sftA{TAG25}', f'soupA70{TAG25}', f'soupA50{TAG25}'
+MODELS25 = {BASE25: BASE_DIR, SFT25: f'{ADAPTERS}/{SFT25}', SOUP70: f'{ADAPTERS}/{SOUP70}', SOUP50: f'{ADAPTERS}/{SOUP50}'}
+for name in (SFT25, SOUP70, SOUP50):   # trained in another session or on another account: take it from Drive
+    if not os.path.isfile(f'{ADAPTERS}/{name}/adapter_config.json') and os.path.isfile(f'{DRIVE_RUNS}/adapters/{name}/adapter_config.json'):
+        ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/{name}', ADAPTERS + '/'], check=True)
+if not os.path.isfile(f'{ADAPTERS}/{SFT25}/train_info.json'):
     sh('python -m pytest -q -p no:cacheprovider tests/test_init_adapter.py', 'init-adapter check')
-    # a stopped run continues from runs/resume/sftA (checkpoint every 100 steps), on this account or another one
+    # a stopped run continues from runs/resume/<name> (checkpoint every 100 steps), on this account or another one
     sh(f'python scripts/train_lora.py --model {LLM} --data {" ".join(DATA25)} --epochs 1 --lr {LR25} '
-       f'--init-adapter {IT12_DIR} --out {ADAPTERS}/sftA --resume-dir {DRIVE_RUNS}/resume/sftA', 'train sftA')
+       f'--init-adapter {BASE_DIR} --out {ADAPTERS}/{SFT25} --resume-dir {DRIVE_RUNS}/resume/{SFT25}', f'train {SFT25}')
     sync('adapters')
-print(open(f'{ADAPTERS}/sftA/train_info.json').read()[:600])
-for a in (0.7, 0.5):
-    name = f'soupA{int(a * 100)}'
+print(open(f'{ADAPTERS}/{SFT25}/train_info.json').read()[:600])
+for a, name in ((0.7, SOUP70), (0.5, SOUP50)):
     if not os.path.isfile(f'{ADAPTERS}/{name}/soup_info.json'):
-        sh(f'python scripts/soup_adapters.py --adapters {IT12_DIR} {ADAPTERS}/sftA --weights {a} {1 - a:.1f} '
+        sh(f'python scripts/soup_adapters.py --adapters {BASE_DIR} {ADAPTERS}/{SFT25} --weights {a} {1 - a:.1f} '
            f'--out {ADAPTERS}/{name}', f'soup {name}')
         sync('adapters')
+R24 = f'{OUT_ROOT}/round24'
 for x in ('r24_dev', 'r24_unseen', 'asr_base_dev.jsonl', 'asr_base_unseen.jsonl'):   # cell 13: the it12 baseline
     if not os.path.exists(f'{R18}/{x}'):
         ensure_drive(); os.makedirs(R18, exist_ok=True)
         subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/round18/{x}', f'{R18}/'], check=True)
+if BASE25 == 'grpo24':   # cell 17 measured grpo24 it12 on dev and unseen with the same transcripts and rules
+    for key in ('dev', 'unseen'):
+        if not os.path.isfile(f'{R24}/grpo_c/{key}_it12/report.md'):
+            ensure_drive(); os.makedirs(f'{R24}/grpo_c', exist_ok=True)
+            subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/round24/grpo_c/{key}_it12', f'{R24}/grpo_c/'], check=True)
 SETS = {'dev': 'eval/splits/train_dev.txt', 'unseen': 'eval/splits/train_dev_unseen.txt'}
 EVAL25 = {'meas_real25': (f'{SYN25}/meas_real25', '', f'{R25}/meas_real25_noisy_cache.jsonl'),
           'dev': ('/content/data/train', f'--ids {SETS["dev"]}', f'{R18}/asr_base_dev.jsonl'),
           'unseen': ('/content/data/train', f'--ids {SETS["unseen"]}', f'{R18}/asr_base_unseen.jsonl')}
-KNOWN25 = {('dev', 'it12'): f'{R18}/r24_dev', ('unseen', 'it12'): f'{R18}/r24_unseen'}
+KNOWN25 = ({('dev', 'it12'): f'{R18}/r24_dev', ('unseen', 'it12'): f'{R18}/r24_unseen'} if BASE25 == 'it12' else
+           {('dev', 'grpo24'): f'{R24}/grpo_c/dev_it12', ('unseen', 'grpo24'): f'{R24}/grpo_c/unseen_it12'})
 score25 = {}
 for key, (data, ids, cache) in EVAL25.items():
     runs = []
@@ -1275,45 +1292,50 @@ for key, (data, ids, cache) in EVAL25.items():
         runs.append(out)
         rows = [json.loads(l) for l in open(f'{out}/scores.jsonl') if l.strip()]
         score25[(key, name)] = 100 * sum(r['score'] for r in rows) / len(rows)
-    subprocess.run(f'python eval/compare_runs.py {" ".join(runs)} --base {runs[0]} --out {R25}/cmp25_{key}.md > /dev/null',
+    subprocess.run(f'python eval/compare_runs.py {" ".join(runs)} --base {runs[0]} --out {R25}/cmp25_{key}{TAG25}.md > /dev/null',
                    shell=True, check=True, cwd=REPO)
-lines = ['# Round 25, A1: it12 vs sftA (real-shaped public-app data) and its soups', '',
-         '| model | meas_real25 | dev | unseen | dev vs it12 | unseen vs it12 |', '|---|---|---|---|---|---|']
+lines = [f'# Round 25, A1: {BASE25} vs {SFT25} (real-shaped public-app data) and its soups', '',
+         f'| model | meas_real25 | dev | unseen | dev vs {BASE25} | unseen vs {BASE25} |', '|---|---|---|---|---|---|']
 for m in MODELS25:
     lines.append(f'| {m} | ' + ' | '.join(f"{score25[(k, m)]:.2f}" for k in EVAL25) +
-                 f" | {score25[('dev', m)] - score25[('dev', 'it12')]:+.2f} | {score25[('unseen', m)] - score25[('unseen', 'it12')]:+.2f} |")
+                 f" | {score25[('dev', m)] - score25[('dev', BASE25)]:+.2f} | {score25[('unseen', m)] - score25[('unseen', BASE25)]:+.2f} |")
 lines += ['', 'dev (232) and unseen (142) have none of the 11 public-only apps: they show harm, not the gain. One request is',
           '0.43 points on dev and 0.70 on unseen; the interval of either set is about +-2.6 points.']
 for key in EVAL25:
-    lines += ['', f'## {key} (first row is it12)', open(f'{R25}/cmp25_{key}.md').read()]
-open(f'{R25}/eval.md', 'w').write('\n'.join(lines) + '\n')
-# a public file for every model that stays within one point of it12 on dev and on unseen (cell 21)
-NO_HARM25 = [m for m in MODELS25 if m != 'it12' and all(score25[(k, m)] >= score25[(k, 'it12')] - 1.0 for k in ('dev', 'unseen'))]
-json.dump({'score': {f'{k}/{m}': v for (k, m), v in score25.items()}, 'no_harm': NO_HARM25}, open(f'{R25}/choice.json', 'w'), indent=1)
+    lines += ['', f'## {key} (first row is {BASE25})', open(f'{R25}/cmp25_{key}{TAG25}.md').read()]
+open(f'{R25}/eval{TAG25}.md', 'w').write('\n'.join(lines) + '\n')
+# a public file for every model that stays within one point of the base on dev and on unseen (cell 21)
+NO_HARM25 = [m for m in MODELS25 if m != BASE25 and all(score25[(k, m)] >= score25[(k, BASE25)] - 1.0 for k in ('dev', 'unseen'))]
+json.dump({'base': BASE25, 'score': {f'{k}/{m}': v for (k, m), v in score25.items()}, 'no_harm': NO_HARM25},
+          open(f'{R25}/choice{TAG25}.json', 'w'), indent=1)
 sync('round25')
-print('\n'.join(lines[:8])); print('within one point of it12 on dev and unseen:', NO_HARM25 or 'none')
-from google.colab import files; files.download(f'{R25}/eval.md')
+print('\n'.join(lines[:8])); print(f'within one point of {BASE25} on dev and unseen:', NO_HARM25 or 'none')
+from google.colab import files; files.download(f'{R25}/eval{TAG25}.md')
 
 
 # ===================================================================================================================
 # CELL 21 · nb18_real25_public (H100 ~15-20 min per model; NOT while another cell uses the GPU; after cell 20): the
 #   public file of each model in PUBLIC25 with the submission settings (all rules, the cached public transcripts).
 #   By default the models cell 20 found within one point of it12 on dev and unseen; set PUBLIC25 by hand to choose.
-#   For each file: how many answers differ from the best submitted file (public_r22_rules13.jsonl = 71.38), split
+#   For each file: how many answers differ from the public file of its base (it12: public_r22_rules13.jsonl = 71.38;
+#   grpo24: public_r24_grpo24_it12.jsonl = 71.67, cell 18), split
 #   into the requests that use one of the 11 public-only apps (where A1 should act) and the others (where it should not).
 #   -> runs/submission/public_r25_<model>.jsonl (downloaded)  -> SEND the printed lines, then submit the files
 # ===================================================================================================================
 import json
 R25, SUB = f'{OUT_ROOT}/round25', f'{OUT_ROOT}/submission'
 restore('round25'); restore('submission'); LOG = f'{R25}/run.log'
+BASE25 = 'it12'   # as in cell 20: 'it12', then 'grpo24'
+TAG25 = '' if BASE25 == 'it12' else '_g24'
 PUBLIC25 = None   # None = cell 20's list; or e.g. ['soupA70', 'sftA']
 if PUBLIC25 is None:
-    PUBLIC25 = json.load(open(f'{R25}/choice.json'))['no_harm']
-assert PUBLIC25, 'cell 20 found no model within one point of it12: set PUBLIC25 by hand to make a file anyway'
+    PUBLIC25 = json.load(open(f'{R25}/choice{TAG25}.json'))['no_harm']
+assert PUBLIC25, f'cell 20 found no model within one point of {BASE25}: set PUBLIC25 by hand to make a file anyway'
 assert os.path.isfile(f'{SUB}/public_asr_cache.jsonl'), 'submission/public_asr_cache.jsonl not found on Drive'
 APPS11 = {'stocks', 'translator', 'grocery', 'recipes', 'public_transit', 'parking', 'train_bus_tickets', 'ecommerce',
           'event_tickets', 'habit_tracker', 'pantry'}
-best = next((p for p in (f'{SUB}/public_r22_rules13.jsonl', '/content/public_r22_rules13.jsonl') if os.path.isfile(p)), None)
+BASE_FILE = 'public_r22_rules13.jsonl' if BASE25 == 'it12' else 'public_r24_grpo24_it12.jsonl'
+best = next((p for p in (f'{SUB}/{BASE_FILE}', f'/content/{BASE_FILE}') if os.path.isfile(p)), None)
 old = {r['id']: r for r in map(json.loads, open(best))} if best else {}
 uses11 = lambda r: any(c['name'].split('.')[0] in APPS11 for c in r['tool_calls'])
 for name in PUBLIC25:
@@ -1338,7 +1360,7 @@ for name in PUBLIC25:
               f'{len(diff) - len(on11)} of the {len(new) - n11} others; mean calls on public-app requests '
               f'{calls(old, ids11):.2f} -> {calls(new, ids11):.2f}')
     else:
-        print('  public_r22_rules13.jsonl not found in runs/submission or /content: upload it to see what changed')
+        print(f'  {BASE_FILE} not found in runs/submission or /content: upload it to see what changed')
 from google.colab import files
 for name in PUBLIC25:
     files.download(f'{SUB}/public_r25_{name}.jsonl')
@@ -1366,13 +1388,16 @@ import json
 R18, R25, SYN25, SUB = f'{OUT_ROOT}/round18', f'{OUT_ROOT}/round25', '/content/synth25', f'{OUT_ROOT}/submission'
 restore('round25'); restore('submission'); LOG = f'{R25}/run.log'
 assert os.path.isfile(f'{REPO}/scripts/pseudo_labels.py'), 'run nb17 cell 1 (pull) first'
-MODEL22 = 'it12'   # the model whose answers become labels: 'it12', or an A1 model that did better on public ('sftA', ...)
+MODEL22 = 'it12'   # the model whose answers become labels: 'it12', 'grpo24', or an A1 model that did better on public
 K22, T22 = 8, 0.8
 P22 = f'{R25}/pseudo_{MODEL22}'
 os.makedirs(P22, exist_ok=True)
-path22 = f'{ADAPTERS}/grpo10_it12' if MODEL22 == 'it12' else f'{ADAPTERS}/{MODEL22}'
+G24 = f'{OUT_ROOT}/round24/grpo_c/it12/trained/adapter'
+path22 = {'it12': f'{ADAPTERS}/grpo10_it12', 'grpo24': G24}.get(MODEL22, f'{ADAPTERS}/{MODEL22}')
 if not os.path.isfile(f'{path22}/adapter_config.json'):
-    ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/{os.path.basename(path22)}', ADAPTERS + '/'], check=True)
+    src = f'{DRIVE_RUNS}/round24/grpo_c/it12/trained/adapter' if MODEL22 == 'grpo24' else f'{DRIVE_RUNS}/adapters/{os.path.basename(path22)}'
+    ensure_drive(); os.makedirs(os.path.dirname(path22), exist_ok=True)
+    subprocess.run(['rsync', '-a', src, os.path.dirname(path22) + '/'], check=True)
 if not os.path.isdir(f'{SYN25}/meas_real25'):
     os.makedirs(SYN25, exist_ok=True); subprocess.run(['tar', 'xzf', f'{R25}/synth25.tar.gz', '-C', SYN25], check=True)
 for x in ('r24_dev', 'r24_unseen', 'asr_base_dev.jsonl', 'asr_base_unseen.jsonl'):
@@ -1381,7 +1406,10 @@ for x in ('r24_dev', 'r24_unseen', 'asr_base_dev.jsonl', 'asr_base_unseen.jsonl'
         subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/round18/{x}', f'{R18}/'], check=True)
 with open(f'{P22}/meas_real25_ids.txt', 'w') as f:
     f.write('\n'.join(json.loads(l)['id'] for l in open(f'{SYN25}/meas_real25/meas_real25.jsonl')) + '\n')
-greedy_run = lambda key: (f'{R18}/r24_{key}' if MODEL22 == 'it12' and key in ('dev', 'unseen') else f'{R25}/{key}_{MODEL22}')
+R24 = f'{OUT_ROOT}/round24'
+greedy_run = lambda key: (f'{R18}/r24_{key}' if MODEL22 == 'it12' and key in ('dev', 'unseen') else
+                          f'{R24}/grpo_c/{key}_it12' if MODEL22 == 'grpo24' and key in ('dev', 'unseen') else
+                          f'{R25}/{key}_{MODEL22}')
 GATE22 = {'dev': ('/content/data/train', 'eval/splits/train_dev.txt', f'{R18}/asr_base_dev.jsonl'),
           'unseen': ('/content/data/train', 'eval/splits/train_dev_unseen.txt', f'{R18}/asr_base_unseen.jsonl'),
           'meas_real25': (f'{SYN25}/meas_real25', f'{P22}/meas_real25_ids.txt', f'{R25}/meas_real25_noisy_cache.jsonl')}
@@ -1403,7 +1431,7 @@ choice22 = json.load(open(f'{P22}/choice.json'))['share']
 if not any(choice22.values()):
     print('no group reaches the gate: A2 stops here (no pseudo label is precise enough)')
 else:
-    GREEDY22 = f'{SUB}/public_r25_{MODEL22}.jsonl'
+    GREEDY22 = f'{SUB}/public_r24_grpo24_it12.jsonl' if MODEL22 == 'grpo24' else f'{SUB}/public_r25_{MODEL22}.jsonl'
     if not os.path.isfile(GREEDY22):
         sh(f'python -m lifemate.runtime.predict --data /content/data/public_test --config {CFG} '
            f'--asr-cache {SUB}/public_asr_cache.jsonl --out {GREEDY22}.partial --set {flags(adapter_flags(path22))}',
@@ -1444,7 +1472,8 @@ NEW_SHARE23, LR23 = 0.25, 5e-5
 P22 = f'{R25}/pseudo_{MODEL22}'
 PSEUDO = f'{P22}/pseudo_public.jsonl'
 assert os.path.isfile(PSEUDO) and os.path.getsize(PSEUDO) > 0, 'cell 22 kept no pseudo label: nothing to train'
-path22 = f'{ADAPTERS}/grpo10_it12' if MODEL22 == 'it12' else f'{ADAPTERS}/{MODEL22}'
+path22 = {'it12': f'{ADAPTERS}/grpo10_it12', 'grpo24': f'{OUT_ROOT}/round24/grpo_c/it12/trained/adapter'}.get(MODEL22, f'{ADAPTERS}/{MODEL22}')
+assert os.path.isfile(f'{path22}/adapter_config.json'), f'{path22} missing: run cell 22 first in this session'
 S2, S3 = f'{OUT_ROOT}/sft', f'{OUT_ROOT}/round3/sft'
 restore('sft')
 ensure_drive(); os.makedirs(f'{OUT_ROOT}/round3', exist_ok=True)
@@ -1457,7 +1486,7 @@ MIX_IT12 = ([(f'{S2}/gold_asr_seen.jsonl', 2), (f'{S2}/gold_ref_seen.jsonl', 1)]
 rows_of = lambda p: sum(1 for _ in open(p))
 n_mix = sum(rows_of(p) * w for p, w in MIX_IT12)
 MIX23 = list(MIX_IT12)
-if MODEL22 != 'it12':   # an A1 model: real25 keeps the share it had in cell 20 inside the replay
+if MODEL22 not in ('it12', 'grpo24'):   # an A1 model: real25 keeps the share it had in cell 20 inside the replay
     real25 = f'{R25}/sft/real25.jsonl'
     MIX23.append((real25, 0.25 / 0.75 * n_mix / rows_of(real25)))
 missing = [p for p, _ in MIX23 if not os.path.isfile(p)]
@@ -1489,6 +1518,7 @@ EVAL23 = {'meas_real25': (f'{SYN25}/meas_real25', '', f'{R25}/meas_real25_noisy_
           'dev': ('/content/data/train', f'--ids {SETS["dev"]}', f'{R18}/asr_base_dev.jsonl'),
           'unseen': ('/content/data/train', f'--ids {SETS["unseen"]}', f'{R18}/asr_base_unseen.jsonl')}
 known = lambda key, name: (f'{R18}/r24_{key}' if name == 'it12' and key != 'meas_real25' else
+                           f'{OUT_ROOT}/round24/grpo_c/{key}_it12' if name == 'grpo24' and key != 'meas_real25' else
                            f'{R25}/{key}_{name}' if name == MODEL22 else f'{P22}/{key}_{name}')
 score23 = {}
 for key, (data, ids, cache) in EVAL23.items():
@@ -1518,7 +1548,8 @@ print('within one point of the base on dev and unseen:', NO_HARM23 or 'none')
 APPS11 = {'stocks', 'translator', 'grocery', 'recipes', 'public_transit', 'parking', 'train_bus_tickets', 'ecommerce',
           'event_tickets', 'habit_tracker', 'pantry'}
 uses11 = lambda r: any(c['name'].split('.')[0] in APPS11 for c in r['tool_calls'])
-base_pub = {r['id']: r for r in map(json.loads, open(f'{SUB}/public_r25_{MODEL22}.jsonl'))}
+base_pub = {r['id']: r for r in map(json.loads, open(f'{SUB}/public_r24_grpo24_it12.jsonl' if MODEL22 == 'grpo24'
+                                                     else f'{SUB}/public_r25_{MODEL22}.jsonl'))}
 from google.colab import files
 for name in NO_HARM23:
     out = f'{SUB}/public_r25_{name}.jsonl'
