@@ -118,3 +118,11 @@ train requests, swapped copies of them, a fresh public-app set of the B2 templat
 group shares of the real train requests and of the public test (own answers, counted per group only), with caps per
 family of gold calls, per source request and on asks, and requests nearest to half right first (notebook nb18, cells
 24-25).
+
+### Fit on all labelled requests (round 27)
+
+dev (232) and unseen (142) are never trained on while models are compared. The one exception is the last step: the
+model that is kept gets one short pass on their gold trajectories (heard transcripts twice, reference transcripts
+once) with a replay of the mixture it comes from (`scripts/build_sft.py --final-fit` lifts the dev guard; notebook
+nb18, cell 26). After that pass dev and unseen cannot judge the adapter; the public score does. Cell 26 first tries
+the step on it12, so its effect is known before it is applied to the final model.

@@ -1921,3 +1921,139 @@ if base_pub:
 sync('round26')
 print('\n'.join(lines[:6 + len(DELTA26)] + lines[-2:]))
 from google.colab import files; files.download(f'{RG26}/eval.md'); files.download(out)
+
+
+# ###################################################################################################################
+# Round 27, proposal A7 (the user's choice of 12/11: try it on it12 now, do the real merge as the LAST step on the
+# model that is kept): the fit on all labelled real requests. dev (232) and unseen (142) are real requests no adapter
+# was trained on; 291 of them are of the hard kinds (ids from 500 on), 37% more than the 785 hard ones in training.
+# One short pass from START27 on their gold trajectories (heard transcripts x2, reference transcripts x1, as the train
+# gold in the it12 mixture) with a replay of that mixture. dev and unseen cannot judge the result: only the public
+# score can (and v4_gate, as a check that nothing broke on apps no one trained on). Never start a run that is judged
+# on dev or unseen from this adapter.
+# ###################################################################################################################
+
+
+# ===================================================================================================================
+# CELL 26 · nb18_allreal_try (H100 ~1-1.5 h training + ~20 min public file + ~30 min v4_gate, resumable; NOT while
+#   another cell uses the GPU): allreal_<START27> = START27 + one pass on dev and unseen (NEW_SHARE27 of the pass) with
+#   the it12 mixture as replay, lr LR27 (the recipe of cell 20, real requests in place of the generated ones).
+#   -> runs/submission/public_r27_allreal_<START27>.jsonl (downloaded), runs/round27/eval.md
+#   -> SEND the printed lines, then submit the file
+# ===================================================================================================================
+import json
+R18, R25, R27, SUB = f'{OUT_ROOT}/round18', f'{OUT_ROOT}/round25', f'{OUT_ROOT}/round27', f'{OUT_ROOT}/submission'
+restore('round27'); restore('submission'); restore('sft'); LOG = f'{R27}/run.log'
+os.makedirs(f'{R27}/sft', exist_ok=True)
+START27 = 'it12'   # the adapter the pass starts from; at the end: the model that is kept
+NEW_SHARE27, LR27 = 0.25, 5e-5
+START_DIRS27 = {'it12': (f'{ADAPTERS}/grpo10_it12', f'{DRIVE_RUNS}/adapters/grpo10_it12')}
+START_DIR, START_SRC = START_DIRS27.get(START27, (f'{ADAPTERS}/{START27}', f'{DRIVE_RUNS}/adapters/{START27}'))
+if not os.path.isfile(f'{START_DIR}/adapter_config.json'):   # only on Drive in a new session
+    ensure_drive(); os.makedirs(ADAPTERS, exist_ok=True)
+    subprocess.run(['rsync', '-a', START_SRC, ADAPTERS + '/'], check=True)
+assert os.path.isfile(f'{START_DIR}/adapter_config.json'), f'{START_DIR} not found'
+NAME27 = f'allreal_{START27}'
+# 1. the requests and their transcripts (the caches every dev / unseen measurement of this notebook reads)
+for x in ('asr_base_dev.jsonl', 'asr_base_unseen.jsonl'):
+    if not os.path.exists(f'{R18}/{x}'):
+        ensure_drive(); os.makedirs(R18, exist_ok=True)
+        subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/round18/{x}', f'{R18}/'], check=True)
+ids27 = [x.strip() for f in ('eval/splits/train_dev.txt', 'eval/splits/train_dev_unseen.txt')
+         for x in open(f'{REPO}/{f}') if x.strip()]
+assert len(ids27) == len(set(ids27)) == 374, len(ids27)
+open(f'{R27}/allreal_ids.txt', 'w').write('\n'.join(ids27) + '\n')
+heard27 = [json.loads(l) for x in ('asr_base_dev.jsonl', 'asr_base_unseen.jsonl') for l in open(f'{R18}/{x}') if l.strip()]
+heard27 = [r for r in heard27 if r['id'] in set(ids27)]
+assert {r['id'] for r in heard27} == set(ids27), 'the dev / unseen transcript caches of round 18 do not cover the 374 requests'
+assert all('final_nbest' in r and 'history' in r for r in heard27), 'a cache row lacks final_nbest or history'
+with open(f'{R27}/asr_allreal.jsonl', 'w') as f:
+    f.write(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in heard27))
+# 2. gold trajectories: on the heard transcripts and on the reference ones (--final-fit lifts the dev guard)
+SFT27 = {'asr': (f'{R27}/sft/gold_asr_allreal.jsonl', f'--cache {R27}/asr_allreal.jsonl', 2),
+         'ref': (f'{R27}/sft/gold_ref_allreal.jsonl', '', 1)}
+for key, (out, cache, _) in SFT27.items():
+    if not os.path.isfile(out):
+        sh(f'python scripts/build_sft.py --data /content/data/train --config {CFG} --ids {R27}/allreal_ids.txt {cache} '
+           f'--final-fit --tokenizer {LLM} --out {out}.partial --set {flags()}', f'sft rows {key} (dev + unseen)')
+        os.replace(f'{out}.partial', out)
+rows_of = lambda p: sum(1 for _ in open(p))
+print({key: rows_of(out) for key, (out, _, _) in SFT27.items()}, 'trajectories of 374 requests')
+# 3. the pass: the new rows are NEW_SHARE27 of it, the rest replays the mixture it12 comes from (cell 20)
+S2, S3 = f'{OUT_ROOT}/sft', f'{OUT_ROOT}/round3/sft'
+ensure_drive(); os.makedirs(f'{OUT_ROOT}/round3', exist_ok=True)
+subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/round3/sft', f'{OUT_ROOT}/round3/'], check=True)
+MIX_IT12 = ([(f'{S2}/gold_asr_seen.jsonl', 2), (f'{S2}/gold_ref_seen.jsonl', 1)]
+            + [(f'{S2}/synth_w{w:02d}.jsonl', 0.25) for w in range(16)]
+            + [(f'{S2}/{n}.jsonl', 0.2) for n in ('scen_public2', 'scen_invented2')]
+            + [(f'{S2}/{p}_w{w:02d}.jsonl', 0.04) for p in ('scenpub2', 'sceninv2') for w in range(1, 5)]
+            + [(f'{S3}/hard_train.jsonl', 0.5)] + [(f'{S3}/hardw_w{w:02d}.jsonl', 0.2) for w in (1, 2)])
+missing = [p for p, _ in MIX_IT12 if not os.path.isfile(p)]
+assert not missing, f'not found: {missing}'
+n_new = sum(rows_of(out) * w for out, _, w in SFT27.values())
+n_mix = sum(rows_of(p) * w for p, w in MIX_IT12)
+scale = (1 - NEW_SHARE27) / NEW_SHARE27 * n_new / n_mix
+DATA27 = [f'{out}:{w}' for out, _, w in SFT27.values()] + [f'{p}:{w * scale:.4f}' for p, w in MIX_IT12]
+print(f'new {n_new} + replay {n_mix * scale:.0f} trajectories (new {NEW_SHARE27:.0%}; scale {scale:.3f} of the it12 mixture)')
+if not os.path.isfile(f'{ADAPTERS}/{NAME27}/adapter_config.json') and os.path.isfile(f'{DRIVE_RUNS}/adapters/{NAME27}/adapter_config.json'):
+    ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/{NAME27}', ADAPTERS + '/'], check=True)
+if not os.path.isfile(f'{ADAPTERS}/{NAME27}/train_info.json'):
+    sh('python -m pytest -q -p no:cacheprovider tests/test_init_adapter.py tests/test_final_fit.py', 'init-adapter and guard checks')
+    sh(f'python scripts/train_lora.py --model {LLM} --data {" ".join(DATA27)} --epochs 1 --lr {LR27} '
+       f'--init-adapter {START_DIR} --out {ADAPTERS}/{NAME27} --resume-dir {DRIVE_RUNS}/resume/{NAME27}', f'train {NAME27}')
+    sync('adapters')
+print(open(f'{ADAPTERS}/{NAME27}/train_info.json').read()[:600])
+sync('round27')
+# 4. the public file (submission settings: all rules, the cached public transcripts) and what changed
+assert os.path.isfile(f'{SUB}/public_asr_cache.jsonl'), 'submission/public_asr_cache.jsonl not found on Drive'
+out27 = f'{SUB}/public_r27_{NAME27}.jsonl'
+if not os.path.isfile(out27):
+    sh(f'python -m lifemate.runtime.predict --data /content/data/public_test --config {CFG} '
+       f'--asr-cache {SUB}/public_asr_cache.jsonl --out {out27}.partial --set {flags(adapter_flags(f"{ADAPTERS}/{NAME27}"))}',
+       f'public {NAME27}')
+    os.replace(f'{out27}.partial', out27)
+    sync('submission')
+lines = [f'# Round 27, A7: {START27} + one pass on dev and unseen ({NAME27})', '',
+         f'new {n_new} + replay {n_mix * scale:.0f} trajectories, lr {LR27}. dev and unseen cannot judge this adapter.', '']
+APPS11 = {'stocks', 'translator', 'grocery', 'recipes', 'public_transit', 'parking', 'train_bus_tickets', 'ecommerce',
+          'event_tickets', 'habit_tracker', 'pantry'}
+ASK = 'sys.ask_missing_info'
+base_pub = next((p for p in (f'{SUB}/public_r22_rules13.jsonl', '/content/public_r22_rules13.jsonl') if os.path.isfile(p)), None)
+new = {r['id']: r for r in map(json.loads, open(out27))}
+asks = lambda rows: sum(bool(r['tool_calls']) and r['tool_calls'][-1]['name'] == ASK for r in rows.values())
+if base_pub and START27 == 'it12':
+    old = {r['id']: r for r in map(json.loads, open(base_pub))}
+    uses11 = lambda r: any(c['name'].split('.')[0] in APPS11 for c in r['tool_calls'])
+    diff = [i for i in new if i in old and (new[i]['tool_calls'] != old[i]['tool_calls'] or new[i]['state_hash'] != old[i]['state_hash'])]
+    on11 = [i for i in diff if uses11(old[i]) or uses11(new[i])]
+    n11 = sum(uses11(old[i]) or uses11(new[i]) for i in new if i in old)
+    lines += [f'public: {len(diff)} of {len(new)} answers differ from {os.path.basename(base_pub)} (71.38): {len(on11)} of the '
+              f'{n11} public-app requests, {len(diff) - len(on11)} of the {len(new) - n11} others; asks {asks(old)} -> {asks(new)}']
+else:
+    lines += [f'public: {len(new)} answers, {asks(new)} asks (public_r22_rules13.jsonl not found, or another start: no comparison)']
+# 5. nothing broke on apps no one trained on: v4_gate (8 invented apps, synthetic N-best), START27 and the new adapter
+ensure_drive(); os.makedirs(f'{OUT_ROOT}/round4', exist_ok=True)
+for f in ('v4_gate_set.tgz', 'v4_gate_noisy_cache.jsonl'):
+    subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/round4/{f}', f'{OUT_ROOT}/round4/'], check=True)
+if not os.path.isdir(f'{SYN}/v4_gate'):
+    os.makedirs(SYN, exist_ok=True)
+    subprocess.run(['tar', 'xzf', f'{OUT_ROOT}/round4/v4_gate_set.tgz', '-C', SYN], check=True)
+restore('round25')
+V4_27 = {START27: f'{R25}/v4_gate_{START27}' if os.path.isfile(f'{R25}/v4_gate_{START27}/report.md') else f'{R27}/v4_gate_{START27}',
+         NAME27: f'{R27}/v4_gate_{NAME27}'}
+score27 = {}
+for name, out in V4_27.items():
+    if not os.path.isfile(f'{out}/report.md'):
+        path = START_DIR if name == START27 else f'{ADAPTERS}/{NAME27}'
+        sh(f'python eval/run_eval.py --data {SYN}/v4_gate --config {CFG} --out {out} '
+           f'--asr-cache {OUT_ROOT}/round4/v4_gate_noisy_cache.jsonl --set {flags(adapter_flags(path))}', f'eval v4_gate {name}')
+        sync('round27')
+    rows = [json.loads(l) for l in open(f'{out}/scores.jsonl') if l.strip()]
+    score27[name] = 100 * sum(r['score'] for r in rows) / len(rows)
+lines += [f'v4_gate (check only, generated requests): {START27} {score27[START27]:.2f} -> {NAME27} {score27[NAME27]:.2f} '
+          f'({score27[NAME27] - score27[START27]:+.2f}; one request is 0.31 points)', '',
+          'Judge: the public score. A change under about 1.5 points (10 requests) is a tie.']
+open(f'{R27}/eval.md', 'w').write('\n'.join(lines) + '\n')
+sync('round27')
+print('\n'.join(lines))
+from google.colab import files; files.download(out27)

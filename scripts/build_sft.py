@@ -7,7 +7,8 @@ from the reference transcripts as well (one more trajectory per sample). A repla
 state is dropped and counted.
 
 The dev ids are refused: dev stays out of every training set, and so does a synthetic sample made from a dev sample
-(its source_id). A synthetic split (scripts/make_synth.py) is read like train; its transcripts are looked up by id,
+(its source_id). The one exception is --final-fit: the last fit of a chosen model on all labelled requests, after
+which dev can no longer judge that model. A synthetic split (scripts/make_synth.py) is read like train; its transcripts are looked up by id,
 then by source_id, so the source split's cache can be passed as --cache.
 
     python scripts/build_sft.py --data /content/data/train --config runs/asr_choice/system_a_asr.yaml \
@@ -38,6 +39,15 @@ def read_ids(path) -> list[str]:
     return [x.strip() for x in Path(path).read_text().splitlines() if x.strip()]
 
 
+def refuse_dev(samples: list[dict], dev: set[str], final_fit: bool = False) -> None:
+    """Stop when a dev sample (or a copy made from one) would be trained on, unless this is the final fit."""
+    leaked = [s["id"] for s in samples if s["id"] in dev or s.get("source_id") in dev]
+    if leaked and final_fit:
+        print(f"final fit: {len(leaked)} dev samples are trained on; dev no longer judges the model made from this file")
+        return
+    assert not leaked, f"dev samples must not be used for training, e.g. {leaked[:3]}"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", required=True)
@@ -50,6 +60,8 @@ def main() -> None:
                         help="keep the guard on (off by default: gold calls need no feedback)")
     parser.add_argument("--tokenizer", default=None,
                         help="model folder: count prompt tokens with its tokenizer, as the serving backend does")
+    parser.add_argument("--final-fit", action="store_true",
+                        help="allow dev samples: the last fit on all labelled requests (dev cannot judge that model)")
     parser.add_argument("--out", required=True)
     parser.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE")
     args = parser.parse_args()
@@ -65,8 +77,7 @@ def main() -> None:
         samples = [s for s in split.samples if s["id"] in ids or s.get("source_id") in ids]
     else:
         samples = list(split.samples)
-    leaked = [s["id"] for s in samples if s["id"] in dev or s.get("source_id") in dev]
-    assert not leaked, f"dev samples must not be used for training, e.g. {leaked[:3]}"
+    refuse_dev(samples, dev, args.final_fit)
     sources = []
     if args.cache:
         cache = {r["id"]: r for r in read_jsonl(args.cache)}
