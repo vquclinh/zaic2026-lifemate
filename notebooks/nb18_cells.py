@@ -1437,7 +1437,8 @@ import json
 R18, R25, SYN25, SUB = f'{OUT_ROOT}/round18', f'{OUT_ROOT}/round25', '/content/synth25', f'{OUT_ROOT}/submission'
 restore('round25'); restore('submission'); LOG = f'{R25}/run.log'
 assert os.path.isfile(f'{REPO}/scripts/pseudo_labels.py'), 'run nb17 cell 1 (pull) first'
-MODEL22 = 'soupA50'   # the model whose answers become labels: the A1 winner by the private estimate (or 'it12', 'grpo24')
+MODEL22 = 'it12'   # the model whose answers become labels: 'it12', 'grpo24' or an A1 model (round 25's A1 lost about 2
+                   # points on public: soupA70 69.54, soupA50 69.44 vs 71.38, so A2 starts from it12)
 GROUPS22 = ('train_apps', 'public_apps')
 K22, T22 = 8, 0.8
 P22 = f'{R25}/pseudo_{MODEL22}'
@@ -1523,7 +1524,7 @@ from google.colab import files; files.download(f'{P22}/gate.md')
 import json
 R18, R25, SYN25, SUB = f'{OUT_ROOT}/round18', f'{OUT_ROOT}/round25', '/content/synth25', f'{OUT_ROOT}/submission'
 restore('round25'); restore('submission'); LOG = f'{R25}/run.log'
-MODEL22 = 'soupA50'   # as in cell 22
+MODEL22 = 'it12'   # as in cell 22
 NEW_SHARE23, LR23 = 0.25, 5e-5
 P22 = f'{R25}/pseudo_{MODEL22}'
 PSEUDO = f'{P22}/pseudo_public.jsonl'
@@ -1661,7 +1662,7 @@ import json, shutil
 R25, R26, SYN25, SYN26 = f'{OUT_ROOT}/round25', f'{OUT_ROOT}/round26', '/content/synth25', '/content/synth26'
 restore('round25'); restore('round26'); os.makedirs(R26, exist_ok=True); os.makedirs(SYN26, exist_ok=True)
 LOG = f'{R26}/run.log'
-START26 = 'soupA50'   # the winner after A1 and A2: an adapter name in ADAPTERS ('it12' = grpo10_it12)
+START26 = 'it12'   # the winner after A1 and A2: an adapter name in ADAPTERS ('it12' = grpo10_it12)
 assert os.path.isfile(f'{REPO}/scripts/grpo_pool.py'), 'run nb17 cell 1 (pull) first'
 r = subprocess.run('python -m pytest -q -p no:cacheprovider tests/test_grpo_pool.py', shell=True, stdout=subprocess.PIPE,
                    stderr=subprocess.STDOUT, text=True, cwd=REPO)
