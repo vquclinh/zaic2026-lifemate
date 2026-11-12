@@ -1366,6 +1366,53 @@ for name in PUBLIC25:
     files.download(f'{SUB}/public_r25_{name}.jsonl')
 
 
+# ===================================================================================================================
+# CELL 21B · nb18_real25_newapps (H100 ~20-40 min; NOT while another cell uses the GPU; after cell 20, for each
+#   BASE25): the private test has apps no one trained on (about 11-15% of it, as far as the organisers said), which
+#   the public score cannot show. unseen (4 train apps held out) is in cell 20; this cell adds round 4's gate of 8
+#   invented apps no adapter was trained on (v4_gate, synthetic N-best), all models of cell 20 with today's rules.
+#   -> runs/round25/newapps<TAG>.md  -> SEND the printed table
+# ===================================================================================================================
+import json
+R25 = f'{OUT_ROOT}/round25'
+restore('round25'); LOG = f'{R25}/run.log'
+BASE25 = 'it12'   # as in cell 20
+TAG25 = '' if BASE25 == 'it12' else '_g24'
+BASE_DIR = {'it12': f'{ADAPTERS}/grpo10_it12', 'grpo24': f'{OUT_ROOT}/round24/grpo_c/it12/trained/adapter'}[BASE25]
+MODELS25 = {BASE25: BASE_DIR, **{n: f'{ADAPTERS}/{n}' for n in (f'sftA{TAG25}', f'soupA70{TAG25}', f'soupA50{TAG25}')}}
+for name, path in MODELS25.items():
+    assert os.path.isfile(f'{path}/adapter_config.json'), f'{path} missing: run cell 20 with BASE25 = {BASE25!r} first'
+ensure_drive(); os.makedirs(f'{OUT_ROOT}/round4', exist_ok=True)
+for f in ('v4_gate_set.tgz', 'v4_gate_noisy_cache.jsonl'):
+    subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/round4/{f}', f'{OUT_ROOT}/round4/'], check=True)
+if not os.path.isdir(f'{SYN}/v4_gate'):
+    os.makedirs(SYN, exist_ok=True)
+    subprocess.run(['tar', 'xzf', f'{OUT_ROOT}/round4/v4_gate_set.tgz', '-C', SYN], check=True)
+score21b, runs = {}, []
+for name, path in MODELS25.items():
+    out = f'{R25}/v4_gate_{name}'
+    if not os.path.isfile(f'{out}/report.md'):
+        sh(f'python eval/run_eval.py --data {SYN}/v4_gate --config {CFG} --out {out} '
+           f'--asr-cache {OUT_ROOT}/round4/v4_gate_noisy_cache.jsonl --set {flags(adapter_flags(path))}', f'eval v4_gate {name}')
+        sync('round25')
+    runs.append(out)
+    rows = [json.loads(l) for l in open(f'{out}/scores.jsonl') if l.strip()]
+    score21b[name] = (100 * sum(r['score'] for r in rows) / len(rows), len(rows))
+subprocess.run(f'python eval/compare_runs.py {" ".join(runs)} --base {runs[0]} --out {R25}/cmp_v4_gate{TAG25}.md > /dev/null',
+               shell=True, check=True, cwd=REPO)
+choice = json.load(open(f'{R25}/choice{TAG25}.json'))
+lines = [f'# Round 25, A1 on apps no one trained on (base {BASE25})', '',
+         '| model | v4_gate (8 invented apps) | vs base | unseen (cell 20) | vs base |', '|---|---|---|---|---|']
+for m in MODELS25:
+    u = choice['score'].get(f'unseen/{m}')
+    lines.append(f'| {m} | {score21b[m][0]:.2f} | {score21b[m][0] - score21b[BASE25][0]:+.2f} | '
+                 f"{u:.2f} | {u - choice['score'][f'unseen/{BASE25}']:+.2f} |")
+lines += ['', f'v4_gate has {score21b[BASE25][1]} requests.', '', open(f'{R25}/cmp_v4_gate{TAG25}.md').read()]
+open(f'{R25}/newapps{TAG25}.md', 'w').write('\n'.join(lines) + '\n')
+sync('round25')
+print('\n'.join(lines[:8 + len(MODELS25)]))
+from google.colab import files; files.download(f'{R25}/newapps{TAG25}.md')
+
 # ###################################################################################################################
 # Round 25, proposal A2: pseudo labels on the public test (the user: training on the model's own predictions on the
 # public test is allowed). scripts/pseudo_labels.py: the greedy answer and K22 sampled answers of one model per request;
