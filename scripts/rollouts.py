@@ -24,6 +24,9 @@ The rule families (agent/rules.py, round 12 on) are off unless --keep-rules: rol
 --unlabelled (round 25, pseudo labels: scripts/pseudo_labels.py) runs on a split without labels (the public test): no
 score is computed (score, f1 and hash_ok are null). Every row carries the answer's state_hash, so answers can be
 compared with each other the way the metric compares an answer with the gold.
+
+--real-half a|b (round 28, two-half swap) lets training rollouts be of the dev / unseen requests of that half, and
+refuses every measuring request outside it.
 """
 from __future__ import annotations
 
@@ -45,6 +48,7 @@ from lifemate.io.dataset import Split, read_jsonl  # noqa: E402
 from lifemate.runtime.pipeline import Agent, build_llm  # noqa: E402
 from lifemate.scoring.scorer import Scorer  # noqa: E402
 from lifemate.training.batching import Batcher, ThreadLLM  # noqa: E402
+from lifemate.training.grpo import MEASURE_SPLITS, read_ids, real_half_ids  # noqa: E402
 from lifemate.training.trajectories import trajectory  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -82,6 +86,9 @@ def main() -> None:
                              "actions, which GRPO cannot train on and which do not line up with the decode calls)")
     parser.add_argument("--unlabelled", action="store_true",
                         help="a split without labels (public test): rows carry no score (pseudo labels, round 25)")
+    parser.add_argument("--real-half", choices=("a", "b", "all"), default=None,
+                        help="round 28: training rollouts may be of the measuring requests of this half of the "
+                             "two-half swap (training/grpo.py, real_half_ids)")
     parser.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE")
     args = parser.parse_args()
     if len(args.data) != len(args.ids):
@@ -97,6 +104,9 @@ def main() -> None:
     if len({sp.name for sp in splits}) != len(splits):
         parser.error("the split folders must have different split names")
     dev = {x.strip() for x in (ROOT / "eval/splits/train_dev.txt").read_text().splitlines() if x.strip()}
+    half = real_half_ids(args.real_half, ROOT / "eval/splits")
+    if half:  # with a half, nothing measured outside it: unseen ids too (without one they stay as before)
+        dev = set().union(*(read_ids(ROOT / "eval/splits" / name) for name in MEASURE_SPLITS)) - half
     samples = []  # (split index, sample)
     for si, (split, ids_path) in enumerate(zip(splits, args.ids)):
         ids = {x.strip() for x in Path(ids_path).read_text().splitlines() if x.strip()}

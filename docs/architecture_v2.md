@@ -166,3 +166,36 @@ that left 1 turn in 6 with a prompt, while every turn is prompted when the recog
 real lists are for their turn) and puts one proper phrase of its own label in as often as a real turn says one of its
 terms (`biasing.borrowed_terms`; the rate is measured from the training turns, 19.8% on train_fit). The rest of the
 run is cell 28's. It is judged on dev and, unless it12 loses more than half a point there, on the public test.
+
+## Round 28 (A3): GRPO on real requests the model never trained on, by a two-half swap
+
+The audit of 12/11 separated two things in the failed runs on top of it12. Supervised passes (sftR, sftA, the pass on
+dev + unseen gold) all lost, also on v4_gate with unrelated new data: one pass is about 278 steps at lr 5e-5, some 15
+times the weight movement of all of round 10's GRPO (96 steps at 5e-6 with a KL penalty to the start). GRPO with the
+KL penalty is the only procedure whose public results were not negative (+0.60, +0.29), and its weakness was the
+pool: generated requests and copies of train requests the policy already answers (round 24's pool went from 0.75 to
+0.94 and nothing moved on dev or unseen). The real requests the policy has not memorised are dev (232) and unseen
+(142). Round 28 trains on them without giving up the measurement:
+
+- `scripts/real_halves.py` cuts the 374 into halves a and b of 187 (`eval/splits/real_half_{a,b}.txt`), stratified
+  by set, tier, ask and app group; of the seeds 28 to 33 the cut where it12 scores most alike on both (79.9 / 78.3).
+- A run trains on one half and is measured on the other, then they swap: every real request is answered once by a
+  model that never trained on it. `--real-half a|b` on `rollouts.py`, `grpo_train.py` and `make_value_swap.py` is the
+  only way a dev or unseen id gets into training code (`training/grpo.py`, `real_half_ids`); without it they are
+  refused as before, and with it every measuring id outside that half is refused.
+- The pool of a half (`scripts/half_pool.py`): its real requests whose 8 sampled answers score differently, and at
+  most two such copies per request (names and arguments swapped with values of the training requests, worlds 0 and
+  428; copies that only change world, apps and tool names, worlds 429 and 430). Cell 30 counts this before any
+  training and stops below 30 mixed real requests or a pool of 90.
+- Cell 31: round 10's settings, the requests per iteration scaled so that 12 iterations make about four passes over
+  the pool (as round 10 did), 4 optimizer steps per iteration when an iteration has fewer than 96 requests.
+- Judging, in this order: v4_gate (a model more than 1 point below the start is not kept; on the held-out half the
+  "unseen" requests are no longer on unseen apps, since the other half holds requests on the same apps), the
+  held-out half, then the public test. Cell 32 pools the two halves (374), keeps one iteration for both, and writes
+  public files for both models and for their soup (it12 plus the mean of the two changes: a model that learned from
+  all 374, which only v4_gate and the public test can judge).
+
+The base of a comparison must be run by the same code. Cell 13's runs of it12 (r24_dev 80.59, r24_unseen 76.69)
+predate three rules of 11/11 (train_1210 and train_1347 are still wrong in them), so later runs compared with them
+looked about 0.4 better than they were (grpo24, S1). Cells 29 and 30 run the base again with the current code, and
+cell 30 also writes it12's public file with the current code, the base of the public files that follow.

@@ -19,6 +19,9 @@ names it has never seen (about half the public test's state names are not in the
 Round 24d: --kinds none swaps nothing: the copies vary only the app state and the tool names (--drop, --distract,
 --shuffle, the world, renumbered ids) and keep the source's transcripts, so requests the recogniser misheard (no
 name can be swapped in a misheard 1-best) also get copies. A copy equal to its source or to an earlier copy is skipped.
+Round 28: --real-half a|b makes TRAINING copies of the dev / unseen requests of one half of the two-half swap
+(scripts/real_halves.py); a source outside that half stops the run. --pool-ids adds the names and arguments of
+other (training) requests to the new values, since one half has few of its own.
 """
 from __future__ import annotations
 
@@ -48,6 +51,7 @@ from lifemate.synth.augment import (
 from lifemate.synth.split import write_split
 from lifemate.synth.value_swap import plan_swaps, signature, swapped_copy, value_pool
 from lifemate.synth.world import make_world
+from lifemate.training.grpo import real_half_ids
 
 ROOT = Path(__file__).resolve().parents[1]
 MEASURED = ("train_dev.txt", "train_dev_unseen.txt")
@@ -109,9 +113,15 @@ def main() -> None:
     parser.add_argument("--drop", type=float, default=0.0, help="chance to drop some unused apps")
     parser.add_argument("--distract", type=float, default=0.0, help="chance to install apps of other groups")
     parser.add_argument("--shuffle", type=float, default=0.0, help="chance to shuffle the installed apps")
+    parser.add_argument("--pool-ids", default=None,
+                        help="more requests (training ids) whose names and arguments join the new values: a small "
+                             "source set has few names of its own to swap in")
+    parser.add_argument("--real-half", choices=("a", "b"), default=None,
+                        help="round 28: training copies of the dev / unseen requests of this half of the two-half swap")
     parser.add_argument("--measure", action="store_true",
                         help="a measuring set of dev / unseen requests with names unseen in training")
     args = parser.parse_args()
+    assert not (args.measure and args.real_half), "--measure makes measuring sets, --real-half training copies"
     if bool(args.cache) == args.reference:
         parser.error("give --cache, or --reference for a dry run")
 
@@ -122,14 +132,17 @@ def main() -> None:
         assert not outside, f"--measure takes dev / unseen requests only, e.g. {outside[:3]}"
         assert "grpo" not in args.prefix, "a measuring set must not look like a training pool"
     else:
-        leaked = sorted(set(ids) & measured)
+        leaked = sorted((set(ids) & measured) - real_half_ids(args.real_half, ROOT / "eval/splits"))
         assert not leaked, f"dev / unseen requests are never training data, e.g. {leaked[:3]}"
     holdout = set(read_ids(args.holdout)) if args.holdout else set()
-    base = Base.load(args.base, ids)
+    more = [i for i in (read_ids(args.pool_ids) if args.pool_ids else []) if i not in set(ids)]
+    assert not set(more) & measured, "--pool-ids takes training requests only"
+    base = Base.load(args.base, ids + more)
     sources = [s for s in base.samples(ids) if not used_apps(s) & holdout]
+    givers = sources + [s for s in base.samples(more) if not used_apps(s) & holdout]
     cache = {r["id"]: r for r in read_jsonl(args.cache)} if args.cache else \
         {s["id"]: reference_row(s) for s in sources}
-    pool = value_pool((base.states[s["id"]] for s in sources), sources if args.kinds != "names" else ())
+    pool = value_pool((base.states[s["id"]] for s in givers), givers if args.kinds != "names" else ())
     if args.measure:
         fit = read_ids(ROOT / "eval/splits/train_fit_seen.txt")
         train = Base.load(args.base, fit)

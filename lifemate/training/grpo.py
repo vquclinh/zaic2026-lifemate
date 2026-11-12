@@ -43,15 +43,32 @@ def read_ids(path) -> set[str]:
 
 
 MEASURE_SPLITS = ("train_dev.txt", "train_dev_unseen.txt")
+REAL_HALVES = ("a", "b")
 
 
-def allowed_ids(paths, splits_dir) -> set[str]:
+def real_half_ids(real_half: str | None, splits_dir) -> set[str]:
+    """The measuring requests a run may train on: none by default; the requests of half "a" or "b" of the two-half
+    swap (round 28: eval/splits/real_half_<x>.txt, scripts/real_halves.py; the run is then measured on the other half
+    only); every one with "all" (the final fit: nothing real is left to measure it on)."""
+    if real_half is None:
+        return set()
+    if real_half == "all":
+        return set().union(*(read_ids(Path(splits_dir) / name) for name in MEASURE_SPLITS))
+    if real_half not in REAL_HALVES:
+        raise SystemExit(f"--real-half takes a, b or all, not {real_half!r}")
+    return read_ids(Path(splits_dir) / f"real_half_{real_half}.txt")
+
+
+def allowed_ids(paths, splits_dir, real_half: str | None = None) -> set[str]:
     """The training requests: the union of the id files `paths` (train_fit_seen, and the ids of synthetic training
-    splits whose carriers are training requests). An id of a measurement set (dev, unseen) is refused."""
+    splits whose carriers are training requests). An id of a measurement set (dev, unseen) is refused, except those
+    of `real_half` (real_half_ids)."""
     allowed = set().union(*(read_ids(p) for p in paths))
     measured = set().union(*(read_ids(Path(splits_dir) / name) for name in MEASURE_SPLITS))
-    if allowed & measured:
-        raise SystemExit(f"the allowed training ids contain measurement ids, e.g. {sorted(allowed & measured)[:3]}")
+    leaked = (allowed & measured) - real_half_ids(real_half, splits_dir)
+    if leaked:
+        raise SystemExit(f"the allowed training ids contain measurement ids, e.g. {sorted(leaked)[:3]}"
+                         + (f" (outside half {real_half})" if real_half else ""))
     return allowed
 
 

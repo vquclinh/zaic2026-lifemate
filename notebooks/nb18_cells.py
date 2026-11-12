@@ -2289,14 +2289,23 @@ if not os.path.isfile(f'{RUN_S1B}/report.md'):
     sh(f'python eval/run_eval.py --data /content/data/train --config {CFG} --ids eval/splits/train_dev.txt --out {RUN_S1B} '
        f'--asr-cache {CACHE_S1B} --set {flags(adapter_flags(f"{ADAPTERS}/grpo10_it12"))}', 'eval dev it12 + asr_s1b')
     sync('round27')
+# the base: it12 on dev with the shipped transcripts, measured by THIS code (cell 13's run r24_dev predates three rules
+# added on 11/11, worth about +0.4 on dev: against it every new run looks that much better than it is)
+RUN_BASE29 = f'{S1B}/dev_it12_base'
+if not os.path.isfile(f'{RUN_BASE29}/report.md'):
+    sh(f'python eval/run_eval.py --data /content/data/train --config {CFG} --ids eval/splits/train_dev.txt --out {RUN_BASE29} '
+       f'--asr-cache {R18}/asr_base_dev.jsonl --set {flags(adapter_flags(f"{ADAPTERS}/grpo10_it12"))}', 'eval dev it12 base (this code)')
+    sync('round27')
 import sys; sys.path.insert(0, f'{REPO}/eval'); import real_gain
-g29 = real_gain.gain(real_gain.pooled([f'{R18}/r24_dev']), real_gain.pooled([RUN_S1B]))
+g29 = real_gain.gain(real_gain.pooled([RUN_BASE29]), real_gain.pooled([RUN_S1B]))
+old29 = real_gain.gain(real_gain.pooled([f'{R18}/r24_dev']), real_gain.pooled([RUN_BASE29]))['all']
 lines = ['# Round 27, S1 redo: matched TTS audio WITH bias prompts (it12 unchanged)', '',
          '## Recognition on dev (asr_base = the shipped recogniser, asr_s1 = cell 28 without prompts on TTS clips)', '',
          open(f'{S1B}/asr_table.md').read(), '',
          '## it12 with all rules on dev, transcripts of asr_s1b vs the shipped ones', ''] + real_gain.HEADER
 lines += [real_gain.line('it12 + asr_s1b', g29), '', 'dev only: unseen audio is in the recogniser training ids.',
-          'cell 28 (asr_s1) was -0.24 on dev.']
+          f"The base is it12 with the shipped transcripts run by this code: {old29['new']:.2f} (cell 13's run of 11/11, "
+          f"before three later rules: {old29['base']:.2f}). Cell 28 reported asr_s1 at -0.24 against the older run."]
 PUBLIC29 = g29['all']['gain'] >= -0.5   # a tie on dev (+-3.6) still gets a public run: the public test judges
 out = f'{SUB}/public_r27_s1b.jsonl'
 if PUBLIC29:
@@ -2323,4 +2332,498 @@ print('\n'.join(lines))
 from google.colab import files
 files.download(f'{S1B}/eval.md')
 if PUBLIC29:
+    files.download(out)
+
+
+# ###################################################################################################################
+# Round 28, A3 (decided 12/11 after the method audit): GRPO from it12 on REAL requests the model never trained on.
+# dev (232) and unseen (142) are cut into two halves of 187 (eval/splits/real_half_{a,b}.txt, scripts/real_halves.py:
+# same make-up by set, tier, asks and app group; it12 scores 79.9 and 78.3 on them). A run trains on one half (its
+# real requests and their copies: swapped names, renamed worlds) and is measured on the other half, then the halves
+# swap, so every real request is answered once by a model that never trained on it. The procedure is the one that
+# made it12 from soup70 (lr 5e-6, KL 0.04 to the start, 8 answers per request, 12 iterations); only the pool is new.
+# Checks, in this order: (1) cell 30 counts the requests with a learning signal BEFORE any training and stops when
+# they are too few; (2) v4_gate (8 invented apps): a model more than 1 point below it12 there is not kept; (3) the
+# held-out half; (4) the public test. On the held-out half the "unseen" requests are no longer on unseen apps (the
+# other half holds requests on the same apps): v4_gate is the unseen-app check here.
+# After this round a model trained on a half must never be measured on that half.
+# ###################################################################################################################
+
+
+# ===================================================================================================================
+# CELL 30 · nb18_a3_gate (H100 ~1.5-2 h, resumable; NOT while another cell uses the GPU): the copies of both halves
+#   (CPU, ~5 min), then START28 answers every real request 8 times and every copy 4 times (temperature 1, no rules),
+#   START28 with all rules on the 374 real requests and on the public test (the base of this round, run by this
+#   code), and the pool of each half.
+#   -> runs/round28/pool_a.md, pool_b.md  -> SEND the printed lines and both tables (the cell stops when a half has
+#      too little signal); submit public_r28_it12_base.jsonl once if the cell says it differs from rules13
+# ===================================================================================================================
+import json, shutil
+R18, R28, SYN28 = f'{OUT_ROOT}/round18', f'{OUT_ROOT}/round28', '/content/synth28'
+restore('round28'); os.makedirs(R28, exist_ok=True); os.makedirs(SYN28, exist_ok=True)
+LOG = f'{R28}/run.log'
+START28 = 'it12'
+assert os.path.isfile(f'{REPO}/eval/splits/real_half_a.txt'), 'run nb17 cell 1 (pull) first: the repo is older than r28a'
+r = subprocess.run('python -m pytest -q -p no:cacheprovider tests/test_real_halves.py', shell=True, stdout=subprocess.PIPE,
+                   stderr=subprocess.STDOUT, text=True, cwd=REPO)
+print('\n'.join(r.stdout.splitlines()[-3:]))
+assert r.returncode == 0, 'the tests of the two halves failed on this runtime: send the output above'
+START_DIR28 = f'{ADAPTERS}/grpo10_it12' if START28 == 'it12' else f'{ADAPTERS}/{START28}'
+if not os.path.isfile(f'{START_DIR28}/adapter_config.json'):
+    ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/{os.path.basename(START_DIR28)}', ADAPTERS + '/'], check=True)
+assert os.path.isfile(f'{START_DIR28}/adapter_config.json'), f'{START_DIR28} not found'
+json.dump({'start': START28, 'dir': START_DIR28}, open(f'{R28}/start.json', 'w'))
+for x in ('asr_base_dev.jsonl', 'asr_base_unseen.jsonl'):   # cell 13's transcripts of dev and unseen (shipped recogniser)
+    if not os.path.exists(f'{R18}/{x}'):
+        ensure_drive(); os.makedirs(R18, exist_ok=True)
+        subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/round18/{x}', f'{R18}/'], check=True)
+HALF_IDS28 = {h: [x.strip() for x in open(f'{REPO}/eval/splits/real_half_{h}.txt') if x.strip()] for h in 'ab'}
+REAL_CACHE28 = f'{R28}/asr_real.jsonl'
+if not os.path.isfile(REAL_CACHE28):
+    rows = [l for x in ('asr_base_dev.jsonl', 'asr_base_unseen.jsonl') for l in open(f'{R18}/{x}') if l.strip()]
+    heard = {json.loads(l)['id'] for l in rows}
+    missing = [i for h in 'ab' for i in HALF_IDS28[h] if i not in heard]
+    assert not missing, f'{len(missing)} dev / unseen requests have no transcript in round18, e.g. {missing[:3]}'
+    open(REAL_CACHE28, 'w').write(''.join(l if l.endswith('\n') else l + '\n' for l in rows))
+# 1. copies of each half: names and free-text arguments swapped (worlds 0 and 428; new values also from the training
+#    requests), and copies that only change the world, the installed apps and the tool names (worlds 429 and 430)
+COPIES28 = {}
+for h in 'ab':
+    for tag, opts in (('s', f'--worlds 0,428 --copies 2 --seed 2828 --id-tag s --kinds both --pool-ids eval/splits/train_fit_seen.txt'),
+                      ('n', '--worlds 429,430 --copies 1 --seed 2829 --id-tag n --kinds none')):
+        prefix = f'half{h}{tag}'
+        if not os.path.isfile(f'{SYN28}/{prefix}_stats.json'):
+            sh(f'python scripts/make_value_swap.py --base /content/data/train --ids eval/splits/real_half_{h}.txt '
+               f'--real-half {h} --cache {REAL_CACHE28} {opts} --out {SYN28} --prefix {prefix} '
+               f'--drop 0.5 --distract 0.35 --shuffle 0.5', f'copies {prefix}')
+        for name, s in json.load(open(f'{SYN28}/{prefix}_stats.json')).items():
+            print(name, s)
+            COPIES28[name] = h
+COPY_DIRS28 = {name: f'{SYN28}/{name}' for name in COPIES28}
+for name, h in COPIES28.items():   # every copy comes from a request of its own half
+    src = {json.loads(l)['source_id'] for l in open(f'{COPY_DIRS28[name]}/{name}.jsonl')}
+    assert src <= set(HALF_IDS28[h]), f'{name}: a copy of a request outside half {h}'
+MERGED28 = f'{R28}/cache_real28.jsonl'   # dev + unseen transcripts, then the copies'
+if not os.path.isfile(MERGED28):
+    with open(f'{MERGED28}.partial', 'w') as out:
+        for path in [REAL_CACHE28] + [f'{d}/transcripts.jsonl' for d in COPY_DIRS28.values()]:
+            out.write(open(path).read())
+    os.replace(f'{MERGED28}.partial', MERGED28)
+if not os.path.isfile(f'{R28}/synth28.tar.gz'):   # cell 31 in another session unpacks the same copies
+    subprocess.run(['tar', 'czf', f'{R28}/synth28.tar.gz.partial', '-C', SYN28, '.'], check=True)
+    os.replace(f'{R28}/synth28.tar.gz.partial', f'{R28}/synth28.tar.gz')
+# 2. the gate: START28 answers every candidate (no rules: GRPO trains the policy itself)
+POLICY_ONLY = ['runtime.sample_seconds=null', 'runtime.asr_and_agent_seconds=null', 'llm.args.top_p=1.0',
+               'llm.args.top_k=0', 'agent.rules=[]']
+open(f'{R28}/real_ids.txt', 'w').write('\n'.join(HALF_IDS28['a'] + HALF_IDS28['b']) + '\n')
+GATE_REAL28, GATE_COPY28 = f'{R28}/gate_real.jsonl', f'{R28}/gate_copies.jsonl'
+if not os.path.isfile(GATE_REAL28):
+    sh(f"python scripts/rollouts.py --data /content/data/train --ids {R28}/real_ids.txt --config {CFG} --cache {MERGED28} "
+       f"--k 8 --temperature 1.0 --seed 2801 --measure --out {GATE_REAL28}.partial "
+       f"--set {flags(adapter_flags(START_DIR28) + POLICY_ONLY)}", f'gate real ({START28}, k=8)')
+    os.replace(f'{GATE_REAL28}.partial', GATE_REAL28)
+    sync('round28')
+if not os.path.isfile(GATE_COPY28):
+    sh(f"python scripts/rollouts.py --data {' '.join(COPY_DIRS28.values())} --ids {' '.join([f'{R28}/real_ids.txt'] * len(COPY_DIRS28))} "
+       f"--config {CFG} --cache {MERGED28} --k 4 --temperature 1.0 --seed 2802 --measure --out {GATE_COPY28}.partial "
+       f"--set {flags(adapter_flags(START_DIR28) + POLICY_ONLY)}", f'gate copies ({START28}, k=4)')
+    os.replace(f'{GATE_COPY28}.partial', GATE_COPY28)
+    sync('round28')
+# 3. the base of every comparison of this round: START28 with all rules on the 374 real requests and on the public
+#    test, run by THIS code (cell 13's runs r24_dev / r24_unseen predate three rules added on 11/11, and
+#    public_r22_rules13 predates the rules of rounds 22 to 24)
+BASE_RUN28 = f'{R28}/base_real'
+if not os.path.isfile(f'{BASE_RUN28}/report.md'):
+    sh(f'python eval/run_eval.py --data /content/data/train --config {CFG} --ids {R28}/real_ids.txt --out {BASE_RUN28} '
+       f'--asr-cache {REAL_CACHE28} --set {flags(adapter_flags(START_DIR28))}', f'eval real {START28} (this code)')
+    sync('round28')
+SUB = f'{OUT_ROOT}/submission'; restore('submission')
+BASE_PUB28 = f'{SUB}/public_r28_{START28}_base.jsonl'
+if not os.path.isfile(BASE_PUB28):
+    sh(f'python -m lifemate.runtime.predict --data /content/data/public_test --config {CFG} '
+       f'--asr-cache {SUB}/public_asr_cache.jsonl --out {BASE_PUB28}.partial --set {flags(adapter_flags(START_DIR28))}', f'public {START28} (this code)')
+    os.replace(f'{BASE_PUB28}.partial', BASE_PUB28)
+    sync('submission')
+import sys; sys.path.insert(0, f'{REPO}/eval'); import real_gain
+base28 = real_gain.pooled([BASE_RUN28])
+for name, ids in (('all 374', sorted(base28)), ('half a', HALF_IDS28['a']), ('half b', HALF_IDS28['b'])):
+    print(f'{START28} with all rules, this code, {name}: {100 * sum(base28[i] for i in ids) / len(ids):.2f}')
+for x in ('r24_dev', 'r24_unseen'):
+    if not os.path.exists(f'{R18}/{x}'):
+        ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/round18/{x}', f'{R18}/'], check=True)
+old28 = real_gain.gain(real_gain.pooled([f'{R18}/r24_dev', f'{R18}/r24_unseen']), base28)['all']
+print(f"against cell 13's runs of 11/11: {old28['base']:.2f} -> {old28['new']:.2f} ({old28['better']} better / {old28['worse']} worse)")
+if os.path.isfile(f'{SUB}/public_r22_rules13.jsonl'):
+    old = {r['id']: r for r in map(json.loads, open(f'{SUB}/public_r22_rules13.jsonl'))}
+    new = {r['id']: r for r in map(json.loads, open(BASE_PUB28))}
+    diff28 = sorted(i for i in new if i in old and (new[i]['tool_calls'] != old[i]['tool_calls'] or new[i]['state_hash'] != old[i]['state_hash']))
+    print(f'public, {START28} with this code: {len(diff28)} of {len(new)} answers differ from public_r22_rules13.jsonl (71.38)'
+          + (': submit it once, its score is the base of every later public file' if diff28 else ': same file, 71.38 is the base'))
+# 4. the pool of each half, and the check before any training
+MIN_REAL28, MIN_POOL28 = 30, 90   # mixed real requests, pool size: below these a half cannot teach much
+short28 = []
+for h in 'ab':
+    sh(f'python scripts/half_pool.py --rollouts {GATE_REAL28} {GATE_COPY28} --half {h} --copies-per-source 2 '
+       f'--out {R28}/pool_{h}.json --report {R28}/pool_{h}.md', f'pool half {h}')
+    print(open(f'{R28}/pool_{h}.md').read())
+    pool = json.load(open(f'{R28}/pool_{h}.json'))
+    n_real, n_all = len(pool.get('train', [])), sum(len(v) for v in pool.values())
+    if n_real < MIN_REAL28 or n_all < MIN_POOL28:
+        short28.append(f'half {h}: {n_real} mixed real requests (need {MIN_REAL28}), pool {n_all} (need {MIN_POOL28})')
+sync('round28')
+from google.colab import files
+for h in 'ab':
+    files.download(f'{R28}/pool_{h}.md')
+if os.path.isfile(f'{SUB}/public_r22_rules13.jsonl') and diff28:
+    files.download(BASE_PUB28)
+assert not short28, f'too little signal, do NOT run cell 31, send the tables: {short28}'
+print('both halves have enough signal: cell 31 can run (HALF28 = "a", then "b"; two sessions at once are fine)')
+
+
+# ===================================================================================================================
+# CELL 31 · nb18_a3_half (H100 ~4-5 h per half, resumable: run it again after a disconnect and it continues; NOT while
+#   another cell uses the GPU of the same session; after cell 30). Set HALF28 = 'a', run; then 'b', run. The two
+#   halves write to different folders, so two sessions (two accounts) can run one half each at the same time.
+#   GRPO from START28 on the pool of the half; after iterations 4, 8 and 12 the adapter answers the OTHER half and
+#   v4_gate with all rules (the submission settings).
+#   -> runs/round28/half_<x>/eval.md  -> SEND the printed lines and the table
+# ===================================================================================================================
+import glob, json, math, shutil
+from lifemate.training.grpo import iteration_prompts
+HALF28 = 'a'   # 'a', then 'b'
+assert HALF28 in ('a', 'b')
+OTHER28 = 'b' if HALF28 == 'a' else 'a'
+R28, SYN28 = f'{OUT_ROOT}/round28', '/content/synth28'
+restore('round28'); RH28 = f'{R28}/half_{HALF28}'; os.makedirs(RH28, exist_ok=True); LOG = f'{RH28}/run.log'
+assert os.path.isfile(f'{R28}/pool_{HALF28}.json') and os.path.isfile(f'{R28}/cache_real28.jsonl'), 'run cell 30 first'
+START28, START_DIR28 = (lambda s: (s['start'], s['dir']))(json.load(open(f'{R28}/start.json')))
+if not os.path.isfile(f'{START_DIR28}/adapter_config.json'):
+    ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/{os.path.basename(START_DIR28)}', ADAPTERS + '/'], check=True)
+if not glob.glob(f'{SYN28}/half{HALF28}*_w*'):   # another session made the copies: the same files from Drive
+    os.makedirs(SYN28, exist_ok=True); subprocess.run(['tar', 'xzf', f'{R28}/synth28.tar.gz', '-C', SYN28], check=True)
+MERGED28 = f'{R28}/cache_real28.jsonl'
+POLICY_ONLY = ['runtime.sample_seconds=null', 'runtime.asr_and_agent_seconds=null', 'llm.args.top_p=1.0',
+               'llm.args.top_k=0', 'agent.rules=[]']
+SPLIT_DIRS28 = {'train': '/content/data/train',
+                **{os.path.basename(d): d for d in glob.glob(f'{SYN28}/half{HALF28}*_w*') if os.path.isdir(d)}}
+POOL28 = json.load(open(f'{R28}/pool_{HALF28}.json'))
+pool28 = [(name, sid) for name, ids in POOL28.items() for sid in ids]
+assert all(name in SPLIT_DIRS28 for name, _ in pool28), 'a pool split is missing: run cell 30 again (it skips what is done)'
+half_ids = {x.strip() for x in open(f'{REPO}/eval/splits/real_half_{HALF28}.txt') if x.strip()}
+other_ids = {x.strip() for x in open(f'{REPO}/eval/splits/real_half_{OTHER28}.txt') if x.strip()}
+assert set(POOL28.get('train', [])) <= half_ids and not set(POOL28.get('train', [])) & other_ids
+# the settings of round 10 (it12 from soup70), with the requests per iteration scaled to the pool: about four passes
+# over it in 12 iterations, as round 10 made over its pool; fewer optimizer steps when an iteration has few answers
+ITERS28, G28, SEED28, EVAL_AT28 = 12, 8, 28, (4, 8, 12)
+BATCH28 = max(48, min(128, math.ceil(len(pool28) / 3)))
+MINIB28 = 8 if BATCH28 >= 96 else 4
+assert os.path.isfile(f'{R28}/base_real/report.md'), 'cell 30 did not finish (the base run of START28 is missing)'
+ensure_drive(); os.makedirs(f'{OUT_ROOT}/round4', exist_ok=True)   # v4_gate, as in cell 21B
+for f in ('v4_gate_set.tgz', 'v4_gate_noisy_cache.jsonl'):
+    subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/round4/{f}', f'{OUT_ROOT}/round4/'], check=True)
+if not os.path.isdir(f'{SYN}/v4_gate'):
+    os.makedirs(SYN, exist_ok=True); subprocess.run(['tar', 'xzf', f'{OUT_ROOT}/round4/v4_gate_set.tgz', '-C', SYN], check=True)
+EVAL28 = {'held_out': ('/content/data/train', f'--ids eval/splits/real_half_{OTHER28}.txt', f'{R28}/asr_real.jsonl'),
+          'v4_gate': (f'{SYN}/v4_gate', '', f'{OUT_ROOT}/round4/v4_gate_noisy_cache.jsonl')}
+import sys; sys.path.insert(0, f'{REPO}/eval'); import real_gain
+
+
+def score_of(run):
+    rows = [json.loads(l) for l in open(f'{run}/scores.jsonl') if l.strip()]
+    return 100 * sum(r['score'] for r in rows) / len(rows)
+
+
+def measure28(key, adapter, out):
+    data, ids, cache = EVAL28[key]
+    if not os.path.isfile(f'{out}/report.md'):
+        sh(f'python eval/run_eval.py --data {data} --config {CFG} {ids} --out {out} --asr-cache {cache} '
+           f'--set {flags(adapter_flags(adapter))}', f'eval {key} {os.path.basename(out)}')
+        sync('round28')
+    return score_of(out)
+
+
+# START28 with all rules, run by this code: the other half from cell 30's base run, v4_gate measured here (once for
+# both halves: the first session to get there writes runs/round28/v4_gate_<start>)
+BASE_REAL28 = {i: s for i, s in real_gain.pooled([f'{R28}/base_real']).items() if i in other_ids}
+assert set(BASE_REAL28) == other_ids, 'the base run of cell 30 does not hold every request of the other half'
+V4_SCORE28 = measure28('v4_gate', START_DIR28, f'{R28}/v4_gate_{START28}')
+base_half = 100 * sum(BASE_REAL28.values()) / len(BASE_REAL28)
+print(f'half {HALF28}: {len(pool28)} pool requests ({len(POOL28.get("train", []))} real), {BATCH28} per iteration, '
+      f'{MINIB28} optimizer steps per iteration; {START28} with all rules: half {OTHER28} {base_half:.2f}, v4_gate {V4_SCORE28:.2f}')
+REAL28, V4D28 = {}, {}
+for it in range(1, ITERS28 + 1):
+    d = f'{RH28}/it{it}'
+    os.makedirs(d, exist_ok=True)
+    prev = START_DIR28 if it == 1 else f'{RH28}/it{it - 1}/trained/adapter'
+    state = None if it == 1 else f'{RH28}/it{it - 1}/trained/optimizer.pt'
+    if not os.path.isfile(f'{d}/trained/train_info.json'):
+        assert it == 1 or os.path.isfile(state), f'{state} missing: the run cannot continue the optimizer state'
+        by_split = {}
+        for name, sid in iteration_prompts(pool28, BATCH28, it, SEED28):
+            by_split.setdefault(name, []).append(sid)
+        for name, ids in by_split.items():
+            with open(f'{d}/ids_{name}.txt', 'w') as f:
+                f.write('\n'.join(ids) + '\n')
+        if not os.path.isfile(f'{d}/rollouts.jsonl'):
+            sh(f"python scripts/rollouts.py --data {' '.join(SPLIT_DIRS28[n] for n in by_split)} "
+               f"--ids {' '.join(f'{d}/ids_{n}.txt' for n in by_split)} --config {CFG} --cache {MERGED28} "
+               f"--k {G28} --temperature 1.0 --seed {SEED28 * 100 + it} --sampled --real-half {HALF28} "
+               f"--out {d}/rollouts.jsonl.partial --set {flags(adapter_flags(prev) + POLICY_ONLY)}", f'it{it} rollouts')
+            os.replace(f'{d}/rollouts.jsonl.partial', f'{d}/rollouts.jsonl')
+        more = (f' --policy-adapter {prev}' if it > 1 else '') + (f' --state {state}' if state else '')
+        sh(f'python scripts/grpo_train.py --model {LLM} --ref-adapter {START_DIR28} --rollouts {d}/rollouts.jsonl '
+           f'--out {d}/trained --allowed-ids eval/splits/real_half_{HALF28}.txt --real-half {HALF28} --lr 5e-6 '
+           f'--kl 0.04 --minibatches {MINIB28} --temperature 1.0 --seed {SEED28}{more}', f'it{it} GRPO update')
+        sync('round28')
+        if it > 1 and os.path.isfile(state):   # keep only the latest optimizer state (local and Drive)
+            os.remove(state)
+            ensure_drive()
+            old = f'{DRIVE_RUNS}/round28/half_{HALF28}/it{it - 1}/trained/optimizer.pt'
+            if os.path.isfile(old):
+                os.remove(old)
+    info = json.load(open(f'{d}/trained/train_info.json'))
+    last = info['history'][-1]
+    print(f"it{it}: answers mean score {info['groups']['mean reward']:.4f}, mixed {info['groups'].get('mixed', 0)}"
+          f"/{info['groups']['groups']}, trained answers {info['answers']}, engine gap "
+          f"{info.get('engine gap', {}).get('mean', float('nan')):+.4f}, KL {last['kl']:.5f}, "
+          f"{info['seconds'] / 60:.0f} min training", flush=True)
+    if it in EVAL_AT28:
+        adapter = f'{d}/trained/adapter'
+        measure28('held_out', adapter, f'{RH28}/held_out_it{it}')
+        REAL28[it] = real_gain.gain(BASE_REAL28, real_gain.pooled([f'{RH28}/held_out_it{it}']))
+        V4D28[it] = measure28('v4_gate', adapter, f'{RH28}/v4_gate_it{it}') - V4_SCORE28
+        dest = f'{ADAPTERS}/grpo28{HALF28}_it{it}'   # cell 32 reads both halves' adapters from Drive
+        if not os.path.isfile(f'{dest}/adapter_config.json'):
+            shutil.copytree(adapter, dest)
+        ensure_drive(); subprocess.run(['rsync', '-a', dest, f'{DRIVE_RUNS}/adapters/'], check=True)
+        print(f"  it{it} with all rules vs {START28}: half {OTHER28} {REAL28[it]['all']['gain']:+.2f} "
+              f"(hard tier {REAL28[it]['hard']['gain']:+.2f}), v4_gate {V4D28[it]:+.2f}", flush=True)
+lines = [f'# Round 28, A3: GRPO from {START28} on half {HALF28} of dev + unseen, measured on half {OTHER28}', '',
+         f'pool {len(pool28)} requests ({len(POOL28.get("train", []))} real), {BATCH28} per iteration, {MINIB28} optimizer '
+         f'steps per iteration; {START28} with all rules: half {OTHER28} {base_half:.2f}, v4_gate {V4_SCORE28:.2f}', '',
+         f'half {OTHER28} (187 real requests this model never trained on):', ''] + real_gain.HEADER
+lines += [real_gain.line(f'it{it}', g) for it, g in REAL28.items()]
+lines += ['', '| iteration | v4_gate (kept only when not below -1.00) |', '|---|---|']
+lines += [f'| {it} | {v:+.2f} |' for it, v in V4D28.items()]
+lines += ['', '| iteration | answers mean score while training | mixed groups | trained answers | KL |', '|---|---|---|---|---|']
+for it in range(1, ITERS28 + 1):
+    info = json.load(open(f'{RH28}/it{it}/trained/train_info.json'))
+    lines += [f"| {it} | {info['groups']['mean reward']:.3f} | {info['groups'].get('mixed', 0)}/{info['groups']['groups']} | "
+              f"{info['answers']} | {info['history'][-1]['kl']:.5f} |"]
+lines += ['', 'One half is 187 requests: a gain inside its interval is a tie. Cell 32 pools both halves (374) and decides.']
+open(f'{RH28}/eval.md', 'w').write('\n'.join(lines) + '\n')
+sync('round28')
+print('\n'.join(lines))
+from google.colab import files; files.download(f'{RH28}/eval.md')
+
+
+# ===================================================================================================================
+# CELL 32 · nb18_a3_decide (H100 ~1.5 h, resumable; after cell 31 ran for BOTH halves): the two halves together. For
+#   each measured iteration, the model of half a on half b and the model of half b on half a, pooled: 374 real
+#   requests, each answered by a model that never trained on it. The iteration kept is the one with the best pooled
+#   gain among those where both models stay within 1 point of START28 on v4_gate. Then the soup of the two models at
+#   that iteration (it12 + the mean of their two changes: a model that learned from all 374) is checked on v4_gate,
+#   and three public files are written: half a's model, half b's model, the soup.
+#   -> runs/round28/eval.md, runs/submission/public_r28_{a,b,soup}_it<N>.jsonl  -> SEND eval.md, submit the files
+# ===================================================================================================================
+import json, shutil
+R28, SUB = f'{OUT_ROOT}/round28', f'{OUT_ROOT}/submission'
+restore('round28'); restore('submission'); LOG = f'{R28}/run.log'
+START28, START_DIR28 = (lambda s: (s['start'], s['dir']))(json.load(open(f'{R28}/start.json')))
+import sys; sys.path.insert(0, f'{REPO}/eval'); import real_gain
+EVAL_AT28 = (4, 8, 12)
+for h in 'ab':
+    for it in EVAL_AT28:
+        for key in ('held_out', 'v4_gate'):
+            assert os.path.isfile(f'{R28}/half_{h}/{key}_it{it}/report.md'), f'half {h}, iteration {it}: {key} not measured (cell 31)'
+
+
+def score_of(run):
+    rows = [json.loads(l) for l in open(f'{run}/scores.jsonl') if l.strip()]
+    return 100 * sum(r['score'] for r in rows) / len(rows)
+
+
+assert os.path.isfile(f'{R28}/v4_gate_{START28}/report.md') and os.path.isfile(f'{R28}/base_real/report.md'), \
+    'the base runs of START28 are missing (cells 30 and 31)'
+V4_SCORE32 = score_of(f'{R28}/v4_gate_{START28}')
+BASE32 = real_gain.pooled([f'{R28}/base_real'])
+CROSS32, V4D32 = {}, {}
+for it in EVAL_AT28:
+    CROSS32[it] = real_gain.gain(BASE32, real_gain.pooled([f'{R28}/half_a/held_out_it{it}', f'{R28}/half_b/held_out_it{it}']))
+    V4D32[it] = {h: score_of(f'{R28}/half_{h}/v4_gate_it{it}') - V4_SCORE32 for h in 'ab'}
+lines = [f'# Round 28, A3: the two halves together (gains over {START28} with all rules)', '',
+         'dev + unseen, every request answered by the model that did not train on it:', ''] + real_gain.HEADER
+lines += [real_gain.line(f'it{it}', g) for it, g in CROSS32.items()]
+lines += ['', '| iteration | v4_gate, model of half a | v4_gate, model of half b |', '|---|---|---|']
+lines += [f"| {it} | {v['a']:+.2f} | {v['b']:+.2f} |" for it, v in V4D32.items()]
+SAFE32 = [it for it in EVAL_AT28 if min(V4D32[it].values()) >= -1.0]
+if not SAFE32:
+    lines += ['', 'No iteration keeps both models within 1 point of the start on v4_gate: nothing is kept, no public file.']
+    open(f'{R28}/eval.md', 'w').write('\n'.join(lines) + '\n'); sync('round28'); print('\n'.join(lines))
+    raise SystemExit('A3 stops here: send eval.md')
+KEPT32 = max(SAFE32, key=lambda it: CROSS32[it]['all']['gain'])
+g32 = CROSS32[KEPT32]['all']
+lines += ['', f"kept: iteration {KEPT32} (pooled {g32['gain']:+.2f} +-{g32['half_ci']:.2f}, {g32['better']} better / {g32['worse']} worse)"]
+MODELS32 = {}
+for h in 'ab':
+    name = f'grpo28{h}_it{KEPT32}'
+    if not os.path.isfile(f'{ADAPTERS}/{name}/adapter_config.json'):
+        ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/{name}', ADAPTERS + '/'], check=True)
+    assert os.path.isfile(f'{ADAPTERS}/{name}/adapter_config.json'), f'{name} not found (cell 31 of half {h})'
+    MODELS32[h] = f'{ADAPTERS}/{name}'
+SOUP32 = f'{ADAPTERS}/grpo28soup_it{KEPT32}'
+if not os.path.isfile(f'{SOUP32}/adapter_config.json'):
+    sh(f'python scripts/soup_adapters.py --adapters {MODELS32["a"]} {MODELS32["b"]} --weights 0.5 0.5 --out {SOUP32}', 'soup of the two halves')
+    ensure_drive(); subprocess.run(['rsync', '-a', SOUP32, f'{DRIVE_RUNS}/adapters/'], check=True)
+MODELS32['soup'] = SOUP32
+ensure_drive(); os.makedirs(f'{OUT_ROOT}/round4', exist_ok=True)
+for f in ('v4_gate_set.tgz', 'v4_gate_noisy_cache.jsonl'):
+    subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/round4/{f}', f'{OUT_ROOT}/round4/'], check=True)
+if not os.path.isdir(f'{SYN}/v4_gate'):
+    os.makedirs(SYN, exist_ok=True); subprocess.run(['tar', 'xzf', f'{OUT_ROOT}/round4/v4_gate_set.tgz', '-C', SYN], check=True)
+if not os.path.isfile(f'{R28}/v4_gate_soup_it{KEPT32}/report.md'):
+    sh(f'python eval/run_eval.py --data {SYN}/v4_gate --config {CFG} --out {R28}/v4_gate_soup_it{KEPT32} '
+       f'--asr-cache {OUT_ROOT}/round4/v4_gate_noisy_cache.jsonl --set {flags(adapter_flags(SOUP32))}', 'eval v4_gate soup')
+    sync('round28')
+v4_soup = score_of(f'{R28}/v4_gate_soup_it{KEPT32}') - V4_SCORE32
+lines += [f'soup of the two models at iteration {KEPT32}: v4_gate {v4_soup:+.2f}'
+          + ('' if v4_soup >= -1.0 else ' (below -1.00: the soup gets no public file)'),
+          'The soup trained on every dev and unseen request: only v4_gate and the public test can judge it.']
+OUT32 = {}
+base_pub = f'{SUB}/public_r28_{START28}_base.jsonl'   # START28 with this code (cell 30)
+old = {r['id']: r for r in map(json.loads, open(base_pub))} if os.path.isfile(base_pub) else {}
+for key, path in MODELS32.items():
+    if key == 'soup' and v4_soup < -1.0:
+        continue
+    out = f'{SUB}/public_r28_{key}_it{KEPT32}.jsonl'
+    if not os.path.isfile(out):
+        sh(f'python -m lifemate.runtime.predict --data /content/data/public_test --config {CFG} '
+           f'--asr-cache {SUB}/public_asr_cache.jsonl --out {out}.partial --set {flags(adapter_flags(path))}', f'public {key}')
+        os.replace(f'{out}.partial', out)
+        sync('submission')
+    OUT32[key] = out
+    new = {r['id']: r for r in map(json.loads, open(out))}
+    if old:
+        diff = sum(new[i]['tool_calls'] != old[i]['tool_calls'] or new[i]['state_hash'] != old[i]['state_hash'] for i in new if i in old)
+        asks = sum(bool(r['tool_calls']) and r['tool_calls'][-1]['name'].startswith('sys.ask') for r in new.values())
+        lines += [f'public, {key}: {diff} of {len(new)} answers differ from {os.path.basename(base_pub)}; {asks} end in an ask']
+open(f'{R28}/eval.md', 'w').write('\n'.join(lines) + '\n')
+sync('round28')
+print('\n'.join(lines))
+from google.colab import files
+files.download(f'{R28}/eval.md')
+for out in OUT32.values():
+    files.download(out)
+
+
+# ###################################################################################################################
+# The squeeze stage (the user's plan of 12/11, from their teacher's advice): self-consistency, ensemble, model soup.
+# All three exist as settings of the system:
+# - self-consistency per step: agent.candidates=N decodes the greedy action and N-1 sampled ones (temperature 0.7),
+#   drops the ones the guard refuses and takes the most voted (ties: the greedy one); agent.adaptive draws more only
+#   while the vote is split. Only the chosen action is executed, so every call made is in the submission. Round 8
+#   measured vote5 on soup70 as a tie (dev +0.2, unseen -1.0); it12 has not been measured.
+# - ensemble per step: several adapters under the executor role each give their greedy action, same vote (ties: the
+#   first adapter). Measured here with adapters that never trained on dev or unseen: it12, grpo24_it12 (public 71.67)
+#   and soup70 (it12's start). The half models of round 28 can join later, on their held-out half only.
+# - model soup: cell 32 (the two half models).
+# Each variant answers the 374 real requests and v4_gate with all rules, against it12 run by the same code (cell 30's
+# base_real). A variant gets a public file only when it is above the base on the real requests and within 1 point
+# on v4_gate. Time: a vote of N costs about N decodes per step; the final check (cell 10) measures the seconds per
+# request under the submission limits before anything is shipped.
+# ###################################################################################################################
+
+
+# ===================================================================================================================
+# CELL 33 · nb18_squeeze (H100 ~2-2.5 h, resumable per run; NOT while another cell uses the GPU; after cell 30).
+#   -> runs/round28/squeeze/eval.md (+ runs/submission/public_r28_<variant>.jsonl)  -> SEND eval.md, submit the files
+# ===================================================================================================================
+import json, shutil
+R28, SQ, SUB = f'{OUT_ROOT}/round28', f'{OUT_ROOT}/round28/squeeze', f'{OUT_ROOT}/submission'
+restore('round28'); restore('submission'); os.makedirs(SQ, exist_ok=True); LOG = f'{SQ}/run.log'
+assert os.path.isfile(f'{R28}/base_real/report.md') and os.path.isfile(f'{R28}/asr_real.jsonl'), 'run cell 30 first'
+IT12 = f'{ADAPTERS}/grpo10_it12'
+MEMBERS33 = {'m0': IT12, 'm1': f'{ADAPTERS}/grpo24_it12', 'm2': f'{ADAPTERS}/soup70'}
+for path in MEMBERS33.values():
+    if not os.path.isfile(f'{path}/adapter_config.json'):
+        ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/{os.path.basename(path)}', ADAPTERS + '/'], check=True)
+    assert os.path.isfile(f'{path}/adapter_config.json'), f'{path} not found on Drive'
+
+
+def ensemble_flags(members):
+    """vLLM flags for several adapters voting per step under the executor role (the first also plans)."""
+    ranks = [json.load(open(f'{p}/adapter_config.json'))['r'] for p in members.values()]
+    allowed = (64, 128, 256, 320, 512)
+    return ['llm.args.adapters={' + ', '.join(f'{k}: {p}' for k, p in members.items()) + '}',
+            'llm.args.roles={executor: [' + ', '.join(members) + '], plan: ' + next(iter(members)) + '}',
+            f'llm.args.max_lora_rank={min(r for r in allowed if r >= max(ranks))}', f'agent.candidates={len(members)}']
+
+
+VARIANTS33 = {'vote5': adapter_flags(IT12) + ['agent.candidates=5'],
+              'adaptive8': adapter_flags(IT12) + ['agent.candidates=8', 'agent.adaptive=true'],
+              'ens3': ensemble_flags(MEMBERS33)}
+ensure_drive(); os.makedirs(f'{OUT_ROOT}/round4', exist_ok=True)
+for f in ('v4_gate_set.tgz', 'v4_gate_noisy_cache.jsonl'):
+    subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/round4/{f}', f'{OUT_ROOT}/round4/'], check=True)
+if not os.path.isdir(f'{SYN}/v4_gate'):
+    os.makedirs(SYN, exist_ok=True); subprocess.run(['tar', 'xzf', f'{OUT_ROOT}/round4/v4_gate_set.tgz', '-C', SYN], check=True)
+EVAL33 = {'real': ('/content/data/train', f'--ids {R28}/real_ids.txt', f'{R28}/asr_real.jsonl'),
+          'v4_gate': (f'{SYN}/v4_gate', '', f'{OUT_ROOT}/round4/v4_gate_noisy_cache.jsonl')}
+import sys; sys.path.insert(0, f'{REPO}/eval'); import real_gain
+
+
+def score_of(run):
+    rows = [json.loads(l) for l in open(f'{run}/scores.jsonl') if l.strip()]
+    return 100 * sum(r['score'] for r in rows) / len(rows)
+
+
+def measure33(key, extra, out):
+    data, ids, cache = EVAL33[key]
+    if not os.path.isfile(f'{out}/report.md'):
+        sh(f'python eval/run_eval.py --data {data} --config {CFG} {ids} --out {out} --asr-cache {cache} '
+           f'--set {flags(extra)}', f'eval {key} {os.path.basename(out)}')
+        sync('round28')
+    return score_of(out)
+
+
+V4_BASE33 = measure33('v4_gate', adapter_flags(IT12), f'{R28}/v4_gate_it12')
+BASE33 = real_gain.pooled([f'{R28}/base_real'])
+lines = ['# Squeeze stage: voting per step, against it12 with all rules run by the same code', '',
+         f'it12: real requests {100 * sum(BASE33.values()) / len(BASE33):.2f}, v4_gate {V4_BASE33:.2f}', '',
+         'vote5 = greedy + 4 sampled actions per step; adaptive8 = 3 to 8 actions, more only while the vote is split; '
+         'ens3 = it12, grpo24_it12 and soup70 vote with their greedy actions (ties: it12).', ''] + real_gain.HEADER
+GAIN33, V4D33 = {}, {}
+for name, extra in VARIANTS33.items():
+    measure33('real', extra, f'{SQ}/real_{name}')
+    GAIN33[name] = real_gain.gain(BASE33, real_gain.pooled([f'{SQ}/real_{name}']))
+    V4D33[name] = measure33('v4_gate', extra, f'{SQ}/v4_gate_{name}') - V4_BASE33
+    lines.append(real_gain.line(name, GAIN33[name]))
+    print(lines[-1], f'v4_gate {V4D33[name]:+.2f}', flush=True)
+lines += ['', '| variant | v4_gate |', '|---|---|'] + [f'| {n} | {v:+.2f} |' for n, v in V4D33.items()]
+base_pub = f'{SUB}/public_r28_it12_base.jsonl'
+old = {r['id']: r for r in map(json.loads, open(base_pub))} if os.path.isfile(base_pub) else {}
+OUT33 = []
+for name, extra in VARIANTS33.items():
+    if GAIN33[name]['all']['gain'] <= 0 or V4D33[name] < -1.0:
+        lines += [f'{name}: not above it12 on the real requests or more than 1 point below on v4_gate: no public file']
+        continue
+    out = f'{SUB}/public_r28_{name}.jsonl'
+    if not os.path.isfile(out):
+        sh(f'python -m lifemate.runtime.predict --data /content/data/public_test --config {CFG} '
+           f'--asr-cache {SUB}/public_asr_cache.jsonl --out {out}.partial --set {flags(extra)}', f'public {name}')
+        os.replace(f'{out}.partial', out)
+        sync('submission')
+    OUT33.append(out)
+    new = {r['id']: r for r in map(json.loads, open(out))}
+    if old:
+        diff = sum(new[i]['tool_calls'] != old[i]['tool_calls'] or new[i]['state_hash'] != old[i]['state_hash'] for i in new if i in old)
+        lines += [f'public, {name}: {diff} of {len(new)} answers differ from {os.path.basename(base_pub)}']
+lines += ['', 'A gain inside its interval is a tie; the public test judges. Seconds per request are checked by cell 10 '
+          'before a variant is shipped.']
+open(f'{SQ}/eval.md', 'w').write('\n'.join(lines) + '\n')
+sync('round28')
+print('\n'.join(lines))
+from google.colab import files
+files.download(f'{SQ}/eval.md')
+for out in OUT33:
     files.download(out)
