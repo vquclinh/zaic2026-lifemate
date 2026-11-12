@@ -2259,6 +2259,12 @@ if not os.path.isfile(f'{ASR_BASE27}/config.json'):
     ensure_drive(); os.makedirs(os.path.dirname(ASR_BASE27), exist_ok=True)
     subprocess.run(['rsync', '-a', f'{MODELS}/{os.path.basename(ASR_BASE27)}', os.path.dirname(ASR_BASE27) + '/'], check=True)
 assert os.path.isdir(ASR_BASE27), f'{ASR_BASE27} (asr.args.model of {CFG}) not found'
+if not os.path.isfile(f'{ADAPTERS}/grpo10_it12/adapter_config.json'):   # it12, for the runs after the training
+    ensure_drive(); os.makedirs(ADAPTERS, exist_ok=True)
+    subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/grpo10_it12', ADAPTERS + '/'], check=True)
+assert os.path.isfile(f'{ADAPTERS}/grpo10_it12/adapter_config.json'), 'adapter grpo10_it12 not found on Drive'
+for x in ('r24_dev', 'asr_base_dev.jsonl'):   # checked before the training, not after it
+    assert os.path.exists(f'{R18}/{x}') or os.path.exists(f'{DRIVE_RUNS}/round18/{x}'), f'round18/{x} not found on Drive'
 ASR_S1B = '/content/models/PhoWhisper-large-ft-s1b'
 if not os.path.isfile(f'{ASR_S1B}/config.json') and os.path.isfile(f'{DRIVE_RUNS}/round27/asr_s1b/config.json'):
     ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/round27/asr_s1b/', ASR_S1B + '/'], check=True)
@@ -2735,7 +2741,7 @@ for out in OUT32.values():
 
 
 # ===================================================================================================================
-# CELL 33 · nb18_squeeze (H100 ~2-2.5 h, resumable per run; NOT while another cell uses the GPU; after cell 30).
+# CELL 33 · nb18_squeeze (H100 ~2.5-3 h, resumable per run; NOT while another cell uses the GPU; after cell 30).
 #   -> runs/round28/squeeze/eval.md (+ runs/submission/public_r28_<variant>.jsonl)  -> SEND eval.md, submit the files
 # ===================================================================================================================
 import json, shutil
@@ -2820,6 +2826,23 @@ for name, extra in VARIANTS33.items():
         lines += [f'public, {name}: {diff} of {len(new)} answers differ from {os.path.basename(base_pub)}']
 lines += ['', 'A gain inside its interval is a tie; the public test judges. Seconds per request are checked by cell 10 '
           'before a variant is shipped.']
+# A2 once more (pseudo labels): cell 22 kept a request when 8 samples of ONE model agreed, and such answers were right
+# only 87.5% (dev) / 76.1% (unseen) of the time. Here: the requests on which three different adapters give the same
+# whole answer (same calls, same final state). At 95% or more the pseudo labels can be reopened.
+SOLO33 = {'m0': f'{R28}/base_real'}
+for key in ('m1', 'm2'):
+    SOLO33[key] = f'{SQ}/real_solo_{key}'
+    measure33('real', adapter_flags(MEMBERS33[key]), SOLO33[key])
+answers33 = {k: {r['id']: (json.dumps(r['tool_calls'], sort_keys=True, ensure_ascii=False), r['state_hash'])
+                 for r in map(json.loads, open(f'{run}/submission.jsonl'))} for k, run in SOLO33.items()}
+dev33 = {x.strip() for x in open(f'{REPO}/eval/splits/train_dev.txt') if x.strip()}
+lines += ['', '## Agreement of three adapters as a pseudo-label filter (A2)', '',
+          '| set | requests | all three give the same answer | of those, fully right | it12 alone on the set |', '|---|---|---|---|---|']
+for name, ids in (('dev', sorted(i for i in BASE33 if i in dev33)), ('unseen', sorted(i for i in BASE33 if i not in dev33))):
+    same = [i for i in ids if len({answers33[k][i] for k in SOLO33}) == 1]
+    right = sum(BASE33[i] >= 1.0 for i in same)
+    lines += [f"| {name} | {len(ids)} | {len(same)} ({len(same) / len(ids):.0%}) | {right / max(1, len(same)):.1%} | "
+              f"{sum(BASE33[i] >= 1.0 for i in ids) / len(ids):.1%} |"]
 open(f'{SQ}/eval.md', 'w').write('\n'.join(lines) + '\n')
 sync('round28')
 print('\n'.join(lines))
