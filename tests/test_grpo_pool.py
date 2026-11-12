@@ -86,6 +86,19 @@ def test_a_swapped_copy_takes_its_source_gold(tmp_path):
     rows = ([{"id": "v1", "split": "copies", "source_id": "t1", "score": {"score": s}, "measure": True} for s in (1, 0)]
             + [{"id": "r1", "split": "real", "source_id": "r1", "score": {"score": s}, "measure": True} for s in (1, 1)])
     groups = {"train": GROUPS, "copies": {}, "real": GROUPS}
-    out = {c["id"]: c for c in G.candidates(rows, {"copies": copy, "real": real}, base, groups)}
+    out = {c["id"]: c for c in G.candidates(rows, {"copies": copy, "real": real}, base, groups, {"parking.find"})}
     assert out["v1"]["group"] == "mobility" and out["v1"]["family"] == "parking.find" and out["v1"]["mixed"]
     assert out["r1"]["group"] == "planning" and not out["r1"]["mixed"] and out["r1"]["mean"] == 1.0
+    assert not out["v1"]["new_app"] and out["r1"]["new_app"]   # alarm.create is not in the known (train) tools
+
+
+def test_two_parts_keep_the_new_app_share_when_one_part_is_short():
+    old = [cand(i, "a") for i in range(30)]
+    new = [cand(i, "b", split="n") for i in range(300)]
+    pools = G.draw_parts([(0.6, old, {"a": 1.0}, None), (0.4, new, {"b": 1.0}, None)], 200, 1.0, 9, max_over=None)
+    assert len(pools[0]) == 30 and len(pools[1]) == 20      # 30 old requests are 60% of a pool of 50
+
+
+def test_floor_gives_a_group_the_targets_lack_the_smallest_share():
+    t = G.with_floor({"a": 0.6, "b": 0.3, "c": 0.1, "d": 0.0}, {"a", "e"})
+    assert set(t) == {"a", "b", "c", "e"} and abs(t["e"] - t["c"]) < 1e-9 and abs(sum(t.values()) - 1) < 1e-9

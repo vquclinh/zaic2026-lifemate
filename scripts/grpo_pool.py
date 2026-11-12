@@ -15,6 +15,13 @@ with quotas:
 - requests whose gold ends in an ask are at most the target ask share (also from `targets`);
 - inside a group, the requests whose answers split nearest to half right come first (the largest GRPO signal).
 
+Two parts, for the private test as the user frames it (the proportions of the public test, whose requests on apps the
+train requests never use are brand-new apps there): requests on train apps, at the group shares of the real train
+requests and of the public answers on train apps, and requests on apps the train requests never use (the public-only
+apps of the A1 templates, the invented apps), at the group shares of the public answers on such apps. The new-app part
+is the public test's share of them (46%; --new-share). An invented app's group the public test lacks gets the smallest
+share. When one part comes out short, both are drawn again at the largest size that keeps the shares.
+
 A swapped copy takes the gold, family and group of its source request (--base: the split the sources are in), because
 a renamed world changes the tool names but not what the request asks for. A quota a group cannot fill goes to the
 other groups in proportion to their targets.
@@ -155,9 +162,10 @@ def draw_fitted(cands: list[dict], target: dict[str, float], size: int, family_c
     return pool
 
 
-def candidates(rollouts: list[dict], splits: dict[str, Split], base: Split | None, groups_of_split: dict[str, dict]
-               ) -> list[dict]:
-    """One row per gated request with a score spread: its split, id, source, gold group and family, mean score."""
+def candidates(rollouts: list[dict], splits: dict[str, Split], base: Split | None, groups_of_split: dict[str, dict],
+               known_tools: set[str] | None = None) -> list[dict]:
+    """One row per gated request: its split, id, source, gold group and family, mean score, whether the scores differ,
+    and whether the gold uses a tool outside `known_tools` (the base catalog: an app the real train requests never use)."""
     scores: dict[tuple[str, str], list[float]] = defaultdict(list)
     source: dict[tuple[str, str], str] = {}
     for r in rollouts:
@@ -180,7 +188,9 @@ def candidates(rollouts: list[dict], splits: dict[str, Split], base: Split | Non
             gold, groups = rows_of[split][sid]["label"]["tool_calls"], groups_of_split[split]
         out.append({"split": split, "id": sid, "source": src, "k": len(vals), "mean": sum(vals) / len(vals),
                     "mixed": max(vals) - min(vals) > 1e-9, "group": group_of(gold, groups), "family": family_of(gold),
-                    "ask": ends_in_ask(gold)})
+                    "ask": ends_in_ask(gold),
+                    "new_app": known_tools is not None and any(c["name"] not in known_tools for c in gold
+                                                               if not c["name"].startswith("sys."))})
     return out
 
 
@@ -208,7 +218,9 @@ def report(cands: list[dict], pool: list[dict], target: dict[str, float], ask_sh
               f"- source requests: {len(src)}; most from one source {max(src.values(), default=0)} (cap {source_cap})",
               (f"- mean score of the starting adapter on the pool: {sum(c['mean'] for c in pool) / n:.3f} "
                f"(all mixed {sum(c['mean'] for c in mixed) / max(1, len(mixed)):.3f})"),
-              "- per split: " + ", ".join(f"{k} {v}" for k, v in sorted(split.items()))]
+              "- per split: " + ", ".join(f"{k} {v}" for k, v in sorted(split.items())),
+              (f"- requests on an app the train requests never use: {sum(c.get('new_app', False) for c in pool) / n:.1%} "
+               f"of the pool")]
     return lines
 
 
@@ -216,23 +228,68 @@ def load_catalog(path) -> dict:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
+def uses_new_tool(calls: list[dict], known_tools: set[str]) -> bool:
+    return any(c["name"] not in known_tools for c in calls if not c["name"].startswith("sys."))
+
+
+def tools_of(catalog: dict) -> set[str]:
+    return {t["name"] if isinstance(t, dict) else t for a in catalog.get("apps", []) for t in a.get("tools", [])}
+
+
 def cmd_targets(args) -> None:
     groups = group_map(*(load_catalog(p) for p in args.catalog))
     real_dir, ids_file = args.real.rsplit(":", 1)
     ids = {x.strip() for x in Path(ids_file).read_text().splitlines() if x.strip()}
-    real = [s["label"]["tool_calls"] for s in Split.load(real_dir).samples if s["id"] in ids]
+    split = Split.load(real_dir)
+    known = tools_of(load_catalog(split.catalog_path))
+    real = [s["label"]["tool_calls"] for s in split.samples if s["id"] in ids]
     answers = [r["tool_calls"] for r in read_jsonl(args.answers)]
+    old = [c for c in answers if not uses_new_tool(c, known)]
+    new = [c for c in answers if uses_new_tool(c, known)]
     real_s, real_ask = shares(real, groups)
     pub_s, pub_ask = shares(answers, groups)
-    target = blend(real_s, pub_s, args.public_weight)
-    ask = (1 - args.public_weight) * real_ask + args.public_weight * pub_ask
-    out = {"public_weight": args.public_weight, "groups": target, "ask": ask, "real": real_s, "real_ask": real_ask,
-           "public": pub_s, "public_ask": pub_ask, "real_requests": len(real), "public_requests": len(answers)}
+    old_s, old_ask = shares(old, groups)
+    new_s, new_ask = shares(new, groups)
+    w = args.public_weight
+    out = {"public_weight": w, "groups": blend(real_s, pub_s, w), "ask": (1 - w) * real_ask + w * pub_ask,
+           # the private test as the user frames it: the proportions of the public test, the requests on apps the train
+           # requests never use being brand-new apps there
+           "new_share": len(new) / max(1, len(answers)),
+           "train_part": {"groups": blend(real_s, old_s, w), "ask": (1 - w) * real_ask + w * old_ask},
+           "new_part": {"groups": new_s, "ask": new_ask},
+           "real": real_s, "real_ask": real_ask, "public": pub_s, "public_ask": pub_ask,
+           "real_requests": len(real), "public_requests": len(answers)}
     Path(args.out).write_text(json.dumps(out, indent=1), encoding="utf-8")
-    print("| group | real train | public (own answers) | target |\n|---|---|---|---|")
-    for g in sorted(target, key=lambda g: -target[g]):
-        print(f"| {g} | {real_s.get(g, 0):.1%} | {pub_s.get(g, 0):.1%} | {target[g]:.1%} |")
-    print(f"| answers ending in an ask | {real_ask:.1%} | {pub_ask:.1%} | {ask:.1%} |")
+    print(f"public answers on an app the train requests never use: {out['new_share']:.1%} ({len(new)} of {len(answers)})")
+    print("", "| group | real train | public, train apps | train-app part | public, other apps = new-app part |",
+          "|---|---|---|---|---|", sep="\n")
+    tp = out["train_part"]["groups"]
+    for g in sorted(set(tp) | set(new_s), key=lambda g: -(tp.get(g, 0) + new_s.get(g, 0))):
+        print(f"| {g} | {real_s.get(g, 0):.1%} | {old_s.get(g, 0):.1%} | {tp.get(g, 0):.1%} | {new_s.get(g, 0):.1%} |")
+    print(f"| answers ending in an ask | {real_ask:.1%} | {old_ask:.1%} | {out['train_part']['ask']:.1%} | {new_ask:.1%} |")
+
+
+def with_floor(target: dict[str, float], groups) -> dict[str, float]:
+    """`target` with every group of `groups` it lacks at its smallest share (an invented app's group the public test
+    does not have still gets a few places), renormalised."""
+    present = {g: v for g, v in target.items() if v > 0}
+    low = min(present.values(), default=1.0)
+    out = {**present, **{g: low for g in groups if g not in present}}
+    total = sum(out.values())
+    return {g: v / total for g, v in out.items()}
+
+
+def draw_parts(parts: list[tuple[float, list[dict], dict[str, float], float | None]], size: int, family_cap: float,
+               source_cap: int, seed: int = 26, max_over: float | None = 1.5) -> list[list[dict]]:
+    """One pool per part (share of the pool, its candidates, group targets, ask share), drawn with `draw_fitted`; when
+    a part comes out short, every part is drawn again at the largest size that keeps the shares."""
+    while True:
+        pools = [draw_fitted(c, t, max(1, round(share * size)), family_cap, source_cap, a, seed, max_over)
+                 for share, c, t, a in parts]
+        fit = min(math.floor(len(p) / share + 1e-9) for p, (share, *_) in zip(pools, parts, strict=True) if share > 0)
+        if fit >= size or fit <= 0:
+            return pools
+        size = fit
 
 
 def cmd_select(args) -> None:
@@ -247,12 +304,31 @@ def cmd_select(args) -> None:
     for p in args.rollouts:
         rows += read_jsonl(p)
     assert all(r.get("measure") for r in rows), "the pool reads gate rows (rollouts.py --measure)"
-    cands = candidates(rows, splits, base, groups_of_split)
-    ask = None if args.no_ask_cap else target["ask"]
+    known = tools_of(load_catalog(base.catalog_path)) if base else None
+    cands = candidates(rows, splits, base, groups_of_split, known)
+    mixed = [c for c in cands if c["mixed"]]
     over = None if args.max_over <= 0 else args.max_over
-    pool = draw_fitted([c for c in cands if c["mixed"]], target["groups"], args.size, args.family_cap, args.source_cap, ask,
-                args.seed, over)
-    lines = report(cands, pool, target["groups"], ask, args.size, args.family_cap, args.source_cap, over)
+    new_share = target.get("new_share") if args.new_share is None else args.new_share
+    if new_share and known is not None and "new_part" in target:
+        old_c = [c for c in mixed if not c["new_app"]]
+        new_c = [c for c in mixed if c["new_app"]]
+        parts = [(1 - new_share, old_c, target["train_part"]["groups"], None if args.no_ask_cap else target["train_part"]["ask"]),
+                 (new_share, new_c, with_floor(target["new_part"]["groups"], {c["group"] for c in new_c}),
+                  None if args.no_ask_cap else target["new_part"]["ask"])]
+        pools = draw_parts(parts, args.size, args.family_cap, args.source_cap, args.seed, over)
+        pool = [c for p in pools for c in p]
+        both = blend(parts[0][2], parts[1][2], new_share)
+        ask = None if args.no_ask_cap else (1 - new_share) * parts[0][3] + new_share * parts[1][3]
+        lines = report(cands, pool, both, ask, args.size, args.family_cap, args.source_cap, None)
+        lines += [(f"- train-app part {len(pools[0])} ({len(pools[0]) / max(1, len(pool)):.1%}, target {1 - new_share:.1%}), "
+                   f"new-app part {len(pools[1])} (target {new_share:.1%}); mixed candidates {len(old_c)} and {len(new_c)}")]
+        for name, new, (_, _, t, a), p in zip(("train-app part", "new-app part"), (False, True), parts, pools, strict=True):
+            part = [c for c in cands if c["new_app"] == new]
+            lines += ["", f"## {name}"] + report(part, p, t, a, len(p), args.family_cap, args.source_cap, over)[2:]
+    else:
+        ask = None if args.no_ask_cap else target["ask"]
+        pool = draw_fitted(mixed, target["groups"], args.size, args.family_cap, args.source_cap, ask, args.seed, over)
+        lines = report(cands, pool, target["groups"], ask, args.size, args.family_cap, args.source_cap, over)
     out: dict[str, list[str]] = defaultdict(list)
     for c in pool:
         out[c["split"]].append(c["id"])
@@ -280,6 +356,9 @@ def main() -> None:
     s.add_argument("--family-cap", type=float, default=0.03)
     s.add_argument("--source-cap", type=int, default=3)
     s.add_argument("--no-ask-cap", action="store_true")
+    s.add_argument("--new-share", type=float, default=None,
+                   help="share of the pool on apps the train requests never use (default: the targets' new_share, "
+                        "the public test's; 0: one pool by group only)")
     s.add_argument("--max-over", type=float, default=1.5,
                    help="no group above this many times its target share of --size (0: no limit)")
     s.add_argument("--seed", type=int, default=26)
