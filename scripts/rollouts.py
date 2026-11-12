@@ -20,6 +20,10 @@ rollout (text, token ids, the engine's log-probability), so the trainer can chec
 tokens the policy sampled. A rollout that failed with an error is marked "error": true.
 
 The rule families (agent/rules.py, round 12 on) are off unless --keep-rules: rollouts sample the policy itself.
+
+--unlabelled (round 25, pseudo labels: scripts/pseudo_labels.py) runs on a split without labels (the public test): no
+score is computed (score, f1 and hash_ok are null). Every row carries the answer's state_hash, so answers can be
+compared with each other the way the metric compares an answer with the gold.
 """
 from __future__ import annotations
 
@@ -46,6 +50,18 @@ from lifemate.training.trajectories import trajectory  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 
 
+class _NoScore:
+    """The score of a rollout on a split without labels."""
+    score = f1 = hash_ok = None
+
+    @staticmethod
+    def to_dict() -> dict:
+        return {"score": None, "f1": None, "hash_ok": None}
+
+
+NO_SCORE = _NoScore()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", nargs="+", required=True, help="split folder(s)")
@@ -64,6 +80,8 @@ def main() -> None:
     parser.add_argument("--keep-rules", action="store_true",
                         help="keep the rule families of agent/rules.py (off by default: they rewrite the policy's "
                              "actions, which GRPO cannot train on and which do not line up with the decode calls)")
+    parser.add_argument("--unlabelled", action="store_true",
+                        help="a split without labels (public test): rows carry no score (pseudo labels, round 25)")
     parser.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE")
     args = parser.parse_args()
     if len(args.data) != len(args.ids):
@@ -123,8 +141,8 @@ def main() -> None:
             line, record = agent.answer(s, transcripts(splits[si], s))
         finally:
             batcher.leave()
-        score = scorer.score(s, line["tool_calls"], line["state_hash"])
-        where = {"split": splits[si].name, "source_id": s.get("source_id")}
+        score = NO_SCORE if args.unlabelled else scorer.score(s, line["tool_calls"], line["state_hash"])
+        where = {"split": splits[si].name, "source_id": s.get("source_id"), "state_hash": line["state_hash"]}
         if args.measure:
             row = {"id": s["id"], **where, "rollout": k, "seed": seed, "score": score.to_dict(),
                    "calls": line["tool_calls"], "measure": True}
@@ -136,8 +154,8 @@ def main() -> None:
         if row is not None and "error" in record:
             row["error"] = True
         with write_lock:
-            scores.append(score.score)
-            by_id.setdefault(s["id"], []).append(score.score)
+            scores.append(score.score or 0.0)
+            by_id.setdefault(s["id"], []).append(score.score or 0.0)
             counts["error" if "error" in record else ("kept" if row else "empty")] += 1
             if row:
                 f.write(json.dumps(row, ensure_ascii=False) + "\n")

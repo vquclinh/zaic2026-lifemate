@@ -1342,3 +1342,196 @@ for name in PUBLIC25:
 from google.colab import files
 for name in PUBLIC25:
     files.download(f'{SUB}/public_r25_{name}.jsonl')
+
+
+# ###################################################################################################################
+# Round 25, proposal A2: pseudo labels on the public test (the user: training on the model's own predictions on the
+# public test is allowed). scripts/pseudo_labels.py: the greedy answer and K22 sampled answers of one model per request;
+# a request is kept when the greedy answer agrees with the answer most samples agree with (agreement = the competition
+# metric between two answers) and that answer has enough votes. The vote threshold is set where the kept answers are
+# right at least 95% of the time: on dev and unseen for requests on the train apps, on meas_real25 (cell 19, never
+# trained on) for requests on the 11 public-only apps. A group that never reaches 95% gets no pseudo label.
+# Run after cells 19-21 (cell 20's greedy runs of meas_real25 and dev/unseen are reused).
+# ###################################################################################################################
+
+
+# ===================================================================================================================
+# CELL 22 · nb18_pseudo_label (H100 ~1.5-2 h; NOT while another cell uses the GPU; after cell 20): MODEL22's sampled
+#   answers on dev, unseen and meas_real25 (measurement rows: scores only, no conversation, never training data), the
+#   gate table, then the public greedy file of MODEL22 and its sampled answers on the 634 public requests, and the
+#   pseudo-labelled trajectories. Sampling uses the submission settings (all rules on, same transcripts) at T22.
+#   -> runs/round25/pseudo/gate.md, runs/round25/pseudo/pseudo_public.jsonl  -> SEND gate.md and the printed lines
+# ===================================================================================================================
+import json
+R18, R25, SYN25, SUB = f'{OUT_ROOT}/round18', f'{OUT_ROOT}/round25', '/content/synth25', f'{OUT_ROOT}/submission'
+restore('round25'); restore('submission'); LOG = f'{R25}/run.log'
+assert os.path.isfile(f'{REPO}/scripts/pseudo_labels.py'), 'run nb17 cell 1 (pull) first'
+MODEL22 = 'it12'   # the model whose answers become labels: 'it12', or an A1 model that did better on public ('sftA', ...)
+K22, T22 = 8, 0.8
+P22 = f'{R25}/pseudo_{MODEL22}'
+os.makedirs(P22, exist_ok=True)
+path22 = f'{ADAPTERS}/grpo10_it12' if MODEL22 == 'it12' else f'{ADAPTERS}/{MODEL22}'
+if not os.path.isfile(f'{path22}/adapter_config.json'):
+    ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/{os.path.basename(path22)}', ADAPTERS + '/'], check=True)
+if not os.path.isdir(f'{SYN25}/meas_real25'):
+    os.makedirs(SYN25, exist_ok=True); subprocess.run(['tar', 'xzf', f'{R25}/synth25.tar.gz', '-C', SYN25], check=True)
+for x in ('r24_dev', 'r24_unseen', 'asr_base_dev.jsonl', 'asr_base_unseen.jsonl'):
+    if not os.path.exists(f'{R18}/{x}'):
+        ensure_drive(); os.makedirs(R18, exist_ok=True)
+        subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/round18/{x}', f'{R18}/'], check=True)
+with open(f'{P22}/meas_real25_ids.txt', 'w') as f:
+    f.write('\n'.join(json.loads(l)['id'] for l in open(f'{SYN25}/meas_real25/meas_real25.jsonl')) + '\n')
+greedy_run = lambda key: (f'{R18}/r24_{key}' if MODEL22 == 'it12' and key in ('dev', 'unseen') else f'{R25}/{key}_{MODEL22}')
+GATE22 = {'dev': ('/content/data/train', 'eval/splits/train_dev.txt', f'{R18}/asr_base_dev.jsonl'),
+          'unseen': ('/content/data/train', 'eval/splits/train_dev_unseen.txt', f'{R18}/asr_base_unseen.jsonl'),
+          'meas_real25': (f'{SYN25}/meas_real25', f'{P22}/meas_real25_ids.txt', f'{R25}/meas_real25_noisy_cache.jsonl')}
+SAMPLE22 = f'--k {K22} --temperature {T22} --seed 25 --keep-rules'
+specs = []
+for key, (data, ids, cache) in GATE22.items():
+    assert os.path.isfile(f'{greedy_run(key)}/submission.jsonl'), f'{greedy_run(key)} missing: run cell 20 first'
+    out = f'{P22}/measure_{key}.jsonl'
+    if not os.path.isfile(out):
+        sh(f'python scripts/rollouts.py --data {data} --ids {ids} --config {CFG} --cache {cache} {SAMPLE22} --measure '
+           f'--out {out}.partial --set {flags(NO_LIMIT + adapter_flags(path22))}', f'sampled answers {key}')
+        os.replace(f'{out}.partial', out)
+        sync('round25')
+    specs.append(f'{key}={data}:{out}:{greedy_run(key)}/submission.jsonl')
+sh(f'python scripts/pseudo_labels.py gate --set {" ".join(specs)} --out {P22}/gate.md --choice {P22}/choice.json',
+   'pseudo-label gate')
+print(open(f'{P22}/gate.md').read())
+choice22 = json.load(open(f'{P22}/choice.json'))['share']
+if not any(choice22.values()):
+    print('no group reaches the gate: A2 stops here (no pseudo label is precise enough)')
+else:
+    GREEDY22 = f'{SUB}/public_r25_{MODEL22}.jsonl'
+    if not os.path.isfile(GREEDY22):
+        sh(f'python -m lifemate.runtime.predict --data /content/data/public_test --config {CFG} '
+           f'--asr-cache {SUB}/public_asr_cache.jsonl --out {GREEDY22}.partial --set {flags(adapter_flags(path22))}',
+           f'public {MODEL22}')
+        os.replace(f'{GREEDY22}.partial', GREEDY22)
+        sync('submission')
+    with open(f'{P22}/public_ids.txt', 'w') as f:
+        f.write('\n'.join(json.loads(l)['id'] for l in open(GREEDY22)) + '\n')
+    ROLL22 = f'{P22}/public_rollouts.jsonl'
+    if not os.path.isfile(ROLL22):
+        sh(f'python scripts/rollouts.py --data /content/data/public_test --ids {P22}/public_ids.txt --config {CFG} '
+           f'--cache {SUB}/public_asr_cache.jsonl {SAMPLE22} --unlabelled --out {ROLL22}.partial '
+           f'--set {flags(NO_LIMIT + adapter_flags(path22))}', 'sampled answers public')
+        os.replace(f'{ROLL22}.partial', ROLL22)
+        sync('round25')
+    sh(f'python scripts/pseudo_labels.py select --data /content/data/public_test --rollouts {ROLL22} --greedy {GREEDY22} '
+       f'--choice {P22}/choice.json --out {P22}/pseudo_public.jsonl', 'select pseudo labels')
+    print(''.join(open(LOG).readlines()[-4:]))
+    print('pseudo-labelled trajectories:', sum(1 for _ in open(f'{P22}/pseudo_public.jsonl')))
+sync('round25')
+from google.colab import files; files.download(f'{P22}/gate.md')
+
+
+# ===================================================================================================================
+# CELL 23 · nb18_pseudo_train (H100 ~1-2 h training + ~1.5 h measuring + ~20 min per public file, resumable; NOT
+#   while another cell uses the GPU; after cell 22 kept pseudo labels): sftP = MODEL22 trained one more pass on the
+#   pseudo-labelled trajectories + the replay of the mixture MODEL22 comes from (the it12 mixture; for an A1 model also
+#   real25 at its cell-20 share), the pseudo labels being NEW_SHARE23 of the pass, lr LR23; two soups with MODEL22.
+#   They answer meas_real25, dev and unseen (no harm?) and, for each model within one point of MODEL22 on dev and on
+#   unseen, the public split.  -> runs/round25/pseudo_<MODEL22>/eval.md, runs/submission/public_r25_<model>.jsonl
+#   -> SEND the printed lines, then submit the files
+# ===================================================================================================================
+import json
+R18, R25, SYN25, SUB = f'{OUT_ROOT}/round18', f'{OUT_ROOT}/round25', '/content/synth25', f'{OUT_ROOT}/submission'
+restore('round25'); restore('submission'); LOG = f'{R25}/run.log'
+MODEL22 = 'it12'   # as in cell 22
+NEW_SHARE23, LR23 = 0.25, 5e-5
+P22 = f'{R25}/pseudo_{MODEL22}'
+PSEUDO = f'{P22}/pseudo_public.jsonl'
+assert os.path.isfile(PSEUDO) and os.path.getsize(PSEUDO) > 0, 'cell 22 kept no pseudo label: nothing to train'
+path22 = f'{ADAPTERS}/grpo10_it12' if MODEL22 == 'it12' else f'{ADAPTERS}/{MODEL22}'
+S2, S3 = f'{OUT_ROOT}/sft', f'{OUT_ROOT}/round3/sft'
+restore('sft')
+ensure_drive(); os.makedirs(f'{OUT_ROOT}/round3', exist_ok=True)
+subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/round3/sft', f'{OUT_ROOT}/round3/'], check=True)
+MIX_IT12 = ([(f'{S2}/gold_asr_seen.jsonl', 2), (f'{S2}/gold_ref_seen.jsonl', 1)]
+            + [(f'{S2}/synth_w{w:02d}.jsonl', 0.25) for w in range(16)]
+            + [(f'{S2}/{n}.jsonl', 0.2) for n in ('scen_public2', 'scen_invented2')]
+            + [(f'{S2}/{p}_w{w:02d}.jsonl', 0.04) for p in ('scenpub2', 'sceninv2') for w in range(1, 5)]
+            + [(f'{S3}/hard_train.jsonl', 0.5)] + [(f'{S3}/hardw_w{w:02d}.jsonl', 0.2) for w in (1, 2)])
+rows_of = lambda p: sum(1 for _ in open(p))
+n_mix = sum(rows_of(p) * w for p, w in MIX_IT12)
+MIX23 = list(MIX_IT12)
+if MODEL22 != 'it12':   # an A1 model: real25 keeps the share it had in cell 20 inside the replay
+    real25 = f'{R25}/sft/real25.jsonl'
+    MIX23.append((real25, 0.25 / 0.75 * n_mix / rows_of(real25)))
+missing = [p for p, _ in MIX23 if not os.path.isfile(p)]
+assert not missing, f'not found: {missing}'
+n_new = rows_of(PSEUDO)
+n_mix23 = sum(rows_of(p) * w for p, w in MIX23)
+scale = (1 - NEW_SHARE23) / NEW_SHARE23 * n_new / n_mix23
+DATA23 = [PSEUDO] + [f'{p}:{w * scale:.4f}' for p, w in MIX23]
+print(f'pseudo {n_new} + replay {n_mix23 * scale:.0f} trajectories (pseudo {NEW_SHARE23:.0%}; scale {scale:.3f})')
+NAME23 = f'sftP_{MODEL22}'
+MODELS23 = {MODEL22: path22, NAME23: f'{ADAPTERS}/{NAME23}', f'soupP70_{MODEL22}': f'{ADAPTERS}/soupP70_{MODEL22}',
+            f'soupP50_{MODEL22}': f'{ADAPTERS}/soupP50_{MODEL22}'}
+for name, path in MODELS23.items():
+    if not os.path.isfile(f'{path}/adapter_config.json') and os.path.isfile(f'{DRIVE_RUNS}/adapters/{os.path.basename(path)}/adapter_config.json'):
+        ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/{os.path.basename(path)}', ADAPTERS + '/'], check=True)
+if not os.path.isfile(f'{ADAPTERS}/{NAME23}/train_info.json'):
+    sh(f'python scripts/train_lora.py --model {LLM} --data {" ".join(DATA23)} --epochs 1 --lr {LR23} '
+       f'--init-adapter {path22} --out {ADAPTERS}/{NAME23} --resume-dir {DRIVE_RUNS}/resume/{NAME23}', f'train {NAME23}')
+    sync('adapters')
+print(open(f'{ADAPTERS}/{NAME23}/train_info.json').read()[:600])
+for a in (0.7, 0.5):
+    name = f'soupP{int(a * 100)}_{MODEL22}'
+    if not os.path.isfile(f'{ADAPTERS}/{name}/soup_info.json'):
+        sh(f'python scripts/soup_adapters.py --adapters {path22} {ADAPTERS}/{NAME23} --weights {a} {1 - a:.1f} '
+           f'--out {ADAPTERS}/{name}', f'soup {name}')
+        sync('adapters')
+SETS = {'dev': 'eval/splits/train_dev.txt', 'unseen': 'eval/splits/train_dev_unseen.txt'}
+EVAL23 = {'meas_real25': (f'{SYN25}/meas_real25', '', f'{R25}/meas_real25_noisy_cache.jsonl'),
+          'dev': ('/content/data/train', f'--ids {SETS["dev"]}', f'{R18}/asr_base_dev.jsonl'),
+          'unseen': ('/content/data/train', f'--ids {SETS["unseen"]}', f'{R18}/asr_base_unseen.jsonl')}
+known = lambda key, name: (f'{R18}/r24_{key}' if name == 'it12' and key != 'meas_real25' else
+                           f'{R25}/{key}_{name}' if name == MODEL22 else f'{P22}/{key}_{name}')
+score23 = {}
+for key, (data, ids, cache) in EVAL23.items():
+    runs = []
+    for name, path in MODELS23.items():
+        out = known(key, name)
+        if not os.path.isfile(f'{out}/report.md'):
+            sh(f'python eval/run_eval.py --data {data} --config {CFG} {ids} --out {out} --asr-cache {cache} '
+               f'--set {flags(adapter_flags(path))}', f'eval {key} {name}')
+            sync('round25')
+        runs.append(out)
+        rows = [json.loads(l) for l in open(f'{out}/scores.jsonl') if l.strip()]
+        score23[(key, name)] = 100 * sum(r['score'] for r in rows) / len(rows)
+    subprocess.run(f'python eval/compare_runs.py {" ".join(runs)} --base {runs[0]} --out {P22}/cmp_{key}.md > /dev/null',
+                   shell=True, check=True, cwd=REPO)
+lines = [f'# Round 25, A2: {MODEL22} vs {NAME23} (pseudo labels on public) and its soups', '',
+         '| model | meas_real25 | dev | unseen | dev vs base | unseen vs base |', '|---|---|---|---|---|---|']
+for m in MODELS23:
+    lines.append(f'| {m} | ' + ' | '.join(f"{score23[(k, m)]:.2f}" for k in EVAL23) +
+                 f" | {score23[('dev', m)] - score23[('dev', MODEL22)]:+.2f} | {score23[('unseen', m)] - score23[('unseen', MODEL22)]:+.2f} |")
+for key in EVAL23:
+    lines += ['', f'## {key} (first row is {MODEL22})', open(f'{P22}/cmp_{key}.md').read()]
+open(f'{P22}/eval.md', 'w').write('\n'.join(lines) + '\n')
+print('\n'.join(lines[:8]))
+NO_HARM23 = [m for m in MODELS23 if m != MODEL22 and all(score23[(k, m)] >= score23[(k, MODEL22)] - 1.0 for k in ('dev', 'unseen'))]
+print('within one point of the base on dev and unseen:', NO_HARM23 or 'none')
+APPS11 = {'stocks', 'translator', 'grocery', 'recipes', 'public_transit', 'parking', 'train_bus_tickets', 'ecommerce',
+          'event_tickets', 'habit_tracker', 'pantry'}
+uses11 = lambda r: any(c['name'].split('.')[0] in APPS11 for c in r['tool_calls'])
+base_pub = {r['id']: r for r in map(json.loads, open(f'{SUB}/public_r25_{MODEL22}.jsonl'))}
+from google.colab import files
+for name in NO_HARM23:
+    out = f'{SUB}/public_r25_{name}.jsonl'
+    if not os.path.isfile(out):
+        sh(f'python -m lifemate.runtime.predict --data /content/data/public_test --config {CFG} '
+           f'--asr-cache {SUB}/public_asr_cache.jsonl --out {out}.partial --set {flags(adapter_flags(MODELS23[name]))}',
+           f'public {name}')
+        os.replace(f'{out}.partial', out)
+        sync('submission')
+    new = {r['id']: r for r in map(json.loads, open(out))}
+    diff = [i for i in new if i in base_pub and (new[i]['tool_calls'] != base_pub[i]['tool_calls'] or new[i]['state_hash'] != base_pub[i]['state_hash'])]
+    on11 = [i for i in diff if uses11(base_pub[i]) or uses11(new[i])]
+    print(f'{name}: {len(diff)} of {len(new)} answers differ from {MODEL22} ({len(on11)} on public-app requests)')
+    files.download(out)
+sync('round25')
+files.download(f'{P22}/eval.md')
