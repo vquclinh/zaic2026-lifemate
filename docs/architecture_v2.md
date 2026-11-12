@@ -112,3 +112,9 @@ new-app set; a component stays only if it helps on the new sets without a signif
 
 Later (GĐ3): three executor adapters on different data mixtures for the ensemble vote, and GRPO with the leaderboard
 metric as reward once RSFT and DPO have been measured.
+
+GRPO pool at real proportions (round 26): `scripts/grpo_pool.py` draws the pool from the gated candidates (the real
+train requests, swapped copies of them, a fresh public-app set of the B2 templates) by app group, at the mean of the
+group shares of the real train requests and of the public test (own answers, counted per group only), with caps per
+family of gold calls, per source request and on asks, and requests nearest to half right first (notebook nb18, cells
+24-25).

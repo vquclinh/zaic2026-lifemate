@@ -1613,3 +1613,262 @@ for name in NO_HARM23:
     files.download(out)
 sync('round25')
 files.download(f'{P22}/eval.md')
+
+# ###################################################################################################################
+# Round 26, proposal A3: GRPO again, on a pool at the proportions of the real requests (scripts/grpo_pool.py). Round
+# 24's pool followed what its gates happened to find (contacts in 53% of it, one weather-branch family 24%, travel 2%)
+# and its reward went 0.75 -> 0.94 with no change on dev and unseen. Here the candidates are the real train requests
+# as they are, fresh swapped copies of them, and a fresh public-app set in the shape of the real requests (A1's
+# templates, another seed: never trained on); the starting adapter answers each 4 times, and the pool takes the mixed
+# ones by app group at the mean of the group shares of the real train requests and of the public test (own answers,
+# counted per group), with caps per family, per source request and on asks. START26 is the winner after A1 and A2.
+# ###################################################################################################################
+
+
+# ===================================================================================================================
+# CELL 24 · nb18_a3_pool (H100 ~2-3 h, resumable; NOT while another cell uses the GPU; after A1 / A2 chose START26):
+#   the candidates (CPU, ~15 min, rebuilt identically in every session), the gate rollouts of START26 (k=4,
+#   temperature 1, no rules, ~3,400 requests), the group targets and the pool.
+#   -> runs/round26/pool26.json, runs/round26/pool_report.md  -> SEND the printed tables
+# ===================================================================================================================
+import json, shutil
+R25, R26, SYN25, SYN26 = f'{OUT_ROOT}/round25', f'{OUT_ROOT}/round26', '/content/synth25', '/content/synth26'
+restore('round25'); restore('round26'); os.makedirs(R26, exist_ok=True); os.makedirs(SYN26, exist_ok=True)
+LOG = f'{R26}/run.log'
+START26 = 'soupA50'   # the winner after A1 and A2: an adapter name in ADAPTERS ('it12' = grpo10_it12)
+assert os.path.isfile(f'{REPO}/scripts/grpo_pool.py'), 'run nb17 cell 1 (pull) first'
+r = subprocess.run('python -m pytest -q -p no:cacheprovider tests/test_grpo_pool.py', shell=True, stdout=subprocess.PIPE,
+                   stderr=subprocess.STDOUT, text=True, cwd=REPO)
+print('\n'.join(r.stdout.splitlines()[-3:]))
+assert r.returncode == 0, 'the pool tests failed on this runtime: send the output above'
+START_DIR = f'{ADAPTERS}/grpo10_it12' if START26 == 'it12' else f'{ADAPTERS}/{START26}'
+if not os.path.isfile(f'{START_DIR}/adapter_config.json'):
+    ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/{os.path.basename(START_DIR)}', ADAPTERS + '/'], check=True)
+assert os.path.isfile(f'{START_DIR}/adapter_config.json'), f'{START_DIR} not found'
+json.dump({'start': START26, 'dir': START_DIR}, open(f'{R26}/start.json', 'w'))
+POLICY_ONLY = ['runtime.sample_seconds=null', 'runtime.asr_and_agent_seconds=null', 'llm.args.top_p=1.0',
+               'llm.args.top_k=0', 'agent.rules=[]']
+PUBLIC_TOOLS = next((p for p in (f'{DRIVE}/public_tools', '/content/data/public_test') if os.path.isdir(f'{p}/zaic_tools')), None)
+assert PUBLIC_TOOLS, 'the public tool definitions were not found (Drive public_tools or /content/data/public_test)'
+# 1. a fresh public-app set (A1's templates, seed 2600: neither real25 nor meas_real25)
+if not os.path.isfile(f'{SYN26}/pool_real26/pool_real26.jsonl'):
+    sh(f'python scripts/make_scenarios.py --base /content/data/train --ids eval/splits/train_fit_clean.txt '
+       f'--holdout eval/splits/holdout_apps.txt --public-tools {PUBLIC_TOOLS} --set real --disfluent 0.1 --withdraw 0.006 '
+       f'--n 1200 --seed 2600 --name pool_real26 --out {SYN26}', 'make pool_real26')
+if not os.path.isfile(f'{R26}/pool_real26_noisy_cache.jsonl'):
+    sh(f'python scripts/noisy_cache.py --cache {ASR_CACHE} --base /content/data/train --ids eval/splits/train_fit_seen.txt '
+       f'--split {SYN26}/pool_real26 --out {R26}/pool_real26_noisy_cache.jsonl', 'synthetic N-best pool_real26')
+if not os.path.isdir(f'{SYN25}/meas_real25'):
+    os.makedirs(SYN25, exist_ok=True); subprocess.run(['tar', 'xzf', f'{R25}/synth25.tar.gz', '-C', SYN25], check=True)
+measured_text = {json.loads(l)['audio_text'] for l in open(f'{SYN25}/meas_real25/meas_real25.jsonl')}
+real26 = [json.loads(l) for l in open(f'{SYN26}/pool_real26/pool_real26.jsonl')]
+IDS_REAL26 = f'{R26}/pool_real26_ids.txt'   # a request also written in meas_real25 stays out of the pool
+open(IDS_REAL26, 'w').write('\n'.join(s['id'] for s in real26 if s['audio_text'] not in measured_text) + '\n')
+print(f"pool_real26: {len(real26)} requests, {sum(s['audio_text'] in measured_text for s in real26)} also in meas_real25 (left out)")
+# 2. swapped copies of the real train requests (names and free-text arguments, worlds 0 and 407; round 24's recipe)
+W26 = (0, 407)
+if not os.path.isfile(f'{SYN26}/a3swap_stats.json'):
+    sh(f'python scripts/make_value_swap.py --base /content/data/train --ids eval/splits/train_fit_clean.txt '
+       f'--holdout eval/splits/holdout_apps.txt --cache {ASR_CACHE} --worlds {",".join(map(str, W26))} --copies 2 '
+       f'--seed 2929 --id-tag w --out {SYN26} --prefix a3swap --kinds both --drop 0.5 --distract 0.35 --shuffle 0.5',
+       'swapped copies a3swap')
+for name, s in json.load(open(f'{SYN26}/a3swap_stats.json')).items():
+    print(name, s)
+SWAP26 = [f'{SYN26}/a3swap_w{w:02d}' for w in W26]
+SRC26 = sorted({json.loads(l)['source_id'] for d in SWAP26 for l in open(f'{d}/{os.path.basename(d)}.jsonl')})
+IDS_SWAP26 = f'{R26}/a3swap_source_ids.txt'
+open(IDS_SWAP26, 'w').write('\n'.join(SRC26) + '\n')
+MERGED26 = f'{SYN26}/cache_a3.jsonl'   # train (cross-fit) + copies + pool_real26 transcripts
+if not os.path.isfile(MERGED26):
+    with open(f'{MERGED26}.partial', 'w') as out:
+        for path in [ASR_CACHE, f'{R26}/pool_real26_noisy_cache.jsonl'] + [f'{d}/transcripts.jsonl' for d in SWAP26]:
+            out.write(open(path).read())
+    os.replace(f'{MERGED26}.partial', MERGED26)
+# 3. the gate: START26 answers every candidate 4 times (no rules: GRPO trains the policy itself)
+GATE26 = f'{R26}/gate_rollouts.jsonl'
+DATA26 = ['/content/data/train', f'{SYN26}/pool_real26'] + SWAP26
+IDS26 = ['eval/splits/train_fit_clean.txt', IDS_REAL26] + [IDS_SWAP26] * len(SWAP26)
+if not os.path.isfile(GATE26):
+    sh(f"python scripts/rollouts.py --data {' '.join(DATA26)} --ids {' '.join(IDS26)} --config {CFG} --cache {MERGED26} "
+       f"--k 4 --temperature 1.0 --seed 2601 --measure --out {GATE26}.partial "
+       f"--set {flags(adapter_flags(START_DIR) + POLICY_ONLY)}", f'gate rollouts ({START26}, k=4)')
+    os.replace(f'{GATE26}.partial', GATE26)
+    sync('round26')
+# 4. the group targets: the real train requests and START26's (or the best) public answers, counted per group only
+SUB = f'{OUT_ROOT}/submission'
+restore('submission')
+ANSWERS26 = next(p for p in (f'{SUB}/public_r25_{START26}.jsonl', f'{SUB}/public_r24_grpo24_it12.jsonl',
+                             f'{SUB}/public_r22_rules13.jsonl') if os.path.isfile(p))
+CATALOGS26 = '/content/data/public_test/public_test_tools_catalog.json /content/data/train/train_tools_catalog.json'
+sh(f'python scripts/grpo_pool.py targets --real /content/data/train:eval/splits/train_fit_clean.txt --answers {ANSWERS26} '
+   f'--catalog {CATALOGS26} --out {R26}/targets.json > {R26}/targets.md', 'group targets')
+print(f'## group targets (public answers: {os.path.basename(ANSWERS26)})'); print(open(f'{R26}/targets.md').read())
+# 5. the pool
+POOL_SIZE26 = 1024
+sh(f"python scripts/grpo_pool.py select --rollouts {GATE26} --split {' '.join(DATA26[1:])} --base /content/data/train "
+   f"--catalog {CATALOGS26} --targets {R26}/targets.json --size {POOL_SIZE26} --family-cap 0.03 --source-cap 3 "
+   f"--max-over 1.5 --out {R26}/pool26.json --report {R26}/pool_report.md", 'pool26')
+print(open(f'{R26}/pool_report.md').read())
+sync('round26')
+
+
+# ===================================================================================================================
+# CELL 25 · nb18_grpo26 (H100, ~6-8 h, resumable: run it again after a disconnect and it continues; NOT while another
+#   cell uses the GPU; after cell 24, same session or a new one that ran cell 24 again): GRPO from START26 on pool26
+#   with round 24's trainer and settings (lr 5e-6, KL 0.04 to START26, 8 optimizer steps per iteration, 8 answers per
+#   request, 128 requests per iteration, no rules while sampling). After iterations 4, 8 and 12 the adapter answers
+#   dev, unseen and meas_real25 with all rules (the submission settings). The kept iteration is the best mean gain on
+#   the three among those within one point of START26 on dev and on unseen; it gets v4_gate (apps no one trained on)
+#   and a public file (the user's rule: every GRPO result gets a public run).
+#   -> runs/round26/grpo/eval.md, runs/submission/public_r26_grpo_it<N>.jsonl  -> SEND the printed lines and tables
+# ===================================================================================================================
+import glob, json, shutil
+from lifemate.training.grpo import iteration_prompts
+R18, R24, R25, R26 = f'{OUT_ROOT}/round18', f'{OUT_ROOT}/round24', f'{OUT_ROOT}/round25', f'{OUT_ROOT}/round26'
+SYN25, SYN26, SUB = '/content/synth25', '/content/synth26', f'{OUT_ROOT}/submission'
+restore('round26'); restore('submission'); LOG = f'{R26}/run.log'
+assert os.path.isfile(f'{R26}/pool26.json') and os.path.isfile(f'{SYN26}/cache_a3.jsonl'), 'run cell 24 first (in this session)'
+START26, START_DIR = (lambda s: (s['start'], s['dir']))(json.load(open(f'{R26}/start.json')))
+if not os.path.isfile(f'{START_DIR}/adapter_config.json'):
+    ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/{os.path.basename(START_DIR)}', ADAPTERS + '/'], check=True)
+MERGED26 = f'{SYN26}/cache_a3.jsonl'
+RG26 = f'{R26}/grpo'
+POLICY_ONLY = ['runtime.sample_seconds=null', 'runtime.asr_and_agent_seconds=null', 'llm.args.top_p=1.0',
+               'llm.args.top_k=0', 'agent.rules=[]']
+SPLIT_DIRS = {'train': '/content/data/train', 'pool_real26': f'{SYN26}/pool_real26',
+              **{os.path.basename(d): d for d in glob.glob(f'{SYN26}/a3swap_w*') if os.path.isdir(d)}}
+POOL26 = json.load(open(f'{R26}/pool26.json'))
+pool = [(name, sid) for name, ids in POOL26.items() for sid in ids]
+assert all(name in SPLIT_DIRS for name, _ in pool), 'a pool split is missing: run cell 24 in this session'
+ITERS26, BATCH26, G26, SEED26, EVAL26 = 12, 128, 8, 26, (4, 8, 12)
+SETS = {'dev': 'eval/splits/train_dev.txt', 'unseen': 'eval/splits/train_dev_unseen.txt'}
+if not os.path.isdir(f'{SYN25}/meas_real25'):
+    os.makedirs(SYN25, exist_ok=True); subprocess.run(['tar', 'xzf', f'{R25}/synth25.tar.gz', '-C', SYN25], check=True)
+for x in ('r24_dev', 'r24_unseen', 'asr_base_dev.jsonl', 'asr_base_unseen.jsonl'):   # cell 13's runs and transcripts
+    if not os.path.exists(f'{R18}/{x}'):
+        ensure_drive(); os.makedirs(R18, exist_ok=True)
+        subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/round18/{x}', f'{R18}/'], check=True)
+EVAL26 = {'dev': ('/content/data/train', f'--ids {SETS["dev"]}', f'{R18}/asr_base_dev.jsonl'),
+          'unseen': ('/content/data/train', f'--ids {SETS["unseen"]}', f'{R18}/asr_base_unseen.jsonl'),
+          'meas_real25': (f'{SYN25}/meas_real25', '', f'{R25}/meas_real25_noisy_cache.jsonl')}
+
+
+def score_of(run):
+    rows = [json.loads(l) for l in open(f'{run}/scores.jsonl') if l.strip()]
+    return 100 * sum(r['score'] for r in rows) / len(rows)
+
+
+def measure26(key, adapter, out):
+    data, ids, cache = EVAL26[key]
+    if not os.path.isfile(f'{out}/report.md'):
+        sh(f'python eval/run_eval.py --data {data} --config {CFG} {ids} --out {out} --asr-cache {cache} '
+           f'--set {flags(adapter_flags(adapter))}', f'eval {key} {os.path.basename(out)}')
+        sync('round26')
+    return score_of(out)
+
+
+def start_run(key):
+    """START26's run of `key` with all rules: cell 13 (it12), cell 20 (A1 models), cell 23 (A2 models), else measured here."""
+    known = ([f'{R18}/r24_{key}'] if START26 == 'it12' and key != 'meas_real25' else []) + \
+            [f'{R25}/{key}_{START26}'] + sorted(glob.glob(f'{R25}/pseudo_*/{key}_{START26}'))
+    for run in known:
+        if os.path.isfile(f'{run}/report.md'):
+            return run
+    out = f'{R26}/start_{key}'
+    measure26(key, START_DIR, out)
+    return out
+
+
+BASE26 = {key: start_run(key) for key in EVAL26}
+BASE_SCORE26 = {key: score_of(run) for key, run in BASE26.items()}
+print(len(pool), f'pool requests; {START26} with all rules:', {k: round(v, 2) for k, v in BASE_SCORE26.items()})
+DELTA26 = {}
+for it in range(1, ITERS26 + 1):
+    d = f'{RG26}/it{it}'
+    os.makedirs(d, exist_ok=True)
+    prev = START_DIR if it == 1 else f'{RG26}/it{it - 1}/trained/adapter'
+    state = None if it == 1 else f'{RG26}/it{it - 1}/trained/optimizer.pt'
+    if not os.path.isfile(f'{d}/trained/train_info.json'):
+        assert it == 1 or os.path.isfile(state), f'{state} missing: the run cannot continue the optimizer state'
+        by_split = {}
+        for name, sid in iteration_prompts(pool, BATCH26, it, SEED26):
+            by_split.setdefault(name, []).append(sid)
+        for name, ids in by_split.items():
+            with open(f'{d}/ids_{name}.txt', 'w') as f:
+                f.write('\n'.join(ids) + '\n')
+        if not os.path.isfile(f'{d}/rollouts.jsonl'):
+            sh(f"python scripts/rollouts.py --data {' '.join(SPLIT_DIRS[n] for n in by_split)} "
+               f"--ids {' '.join(f'{d}/ids_{n}.txt' for n in by_split)} --config {CFG} --cache {MERGED26} "
+               f"--k {G26} --temperature 1.0 --seed {SEED26 * 100 + it} --sampled --out {d}/rollouts.jsonl.partial "
+               f"--set {flags(adapter_flags(prev) + POLICY_ONLY)}", f'it{it} rollouts')
+            os.replace(f'{d}/rollouts.jsonl.partial', f'{d}/rollouts.jsonl')
+        more = (f' --policy-adapter {prev}' if it > 1 else '') + (f' --state {state}' if state else '')
+        sh(f'python scripts/grpo_train.py --model {LLM} --ref-adapter {START_DIR} --rollouts {d}/rollouts.jsonl '
+           f'--out {d}/trained --allowed-ids eval/splits/train_fit_seen.txt {R26}/pool_real26_ids.txt --lr 5e-6 '
+           f'--kl 0.04 --minibatches 8 --temperature 1.0 --seed {SEED26}{more}', f'it{it} GRPO update')
+        sync('round26')
+        if it > 1 and os.path.isfile(state):   # keep only the latest optimizer state (local and Drive)
+            os.remove(state)
+            ensure_drive()
+            old = f'{DRIVE_RUNS}/round26/grpo/it{it - 1}/trained/optimizer.pt'
+            if os.path.isfile(old):
+                os.remove(old)
+    info = json.load(open(f'{d}/trained/train_info.json'))
+    last = info['history'][-1]
+    print(f"it{it}: answers mean score {info['groups']['mean reward']:.4f}, mixed {info['groups'].get('mixed', 0)}"
+          f"/{info['groups']['groups']}, trained answers {info['answers']}, engine gap "
+          f"{info.get('engine gap', {}).get('mean', float('nan')):+.4f}, KL {last['kl']:.5f}, "
+          f"{info['seconds'] / 60:.0f} min training", flush=True)
+    if it in EVAL26:
+        DELTA26[it] = {key: measure26(key, f'{d}/trained/adapter', f'{RG26}/{key}_it{it}') - BASE_SCORE26[key] for key in EVAL26}
+        print(f'  it{it} with all rules vs {START26}: ' + ', '.join(f'{k} {v:+.2f}' for k, v in DELTA26[it].items()), flush=True)
+lines = [f'# Round 26, A3: GRPO from {START26} on the pool at real proportions', '',
+         '| iteration | dev | unseen | meas_real25 | mean gain |', '|---|---|---|---|---|']
+for it, dl in DELTA26.items():
+    lines.append(f"| {it} | {dl['dev']:+.2f} | {dl['unseen']:+.2f} | {dl['meas_real25']:+.2f} | {sum(dl.values()) / 3:+.2f} |")
+for key in EVAL26:
+    runs = ' '.join(f'{RG26}/{key}_it{it}' for it in DELTA26)
+    sh(f'python eval/compare_runs.py {BASE26[key]} {runs} --base {BASE26[key]} --out {RG26}/cmp_{key}.md', f'compare {key}')
+    lines += ['', f'## {key} ({START26} first)', open(f'{RG26}/cmp_{key}.md').read()]
+kept = [it for it, dl in DELTA26.items() if dl['dev'] >= -1.0 and dl['unseen'] >= -1.0]
+CHOICE26 = max(kept, key=lambda it: sum(DELTA26[it].values())) if kept else max(DELTA26, key=lambda it: sum(DELTA26[it].values()))
+lines += ['', f"kept: iteration {CHOICE26}" + ('' if kept else ' (NONE is within one point on dev and unseen: the best '
+                                                                 'mean is shown only for the public run)')]
+dest = f'{ADAPTERS}/grpo26_it{CHOICE26}'
+if not os.path.isfile(f'{dest}/adapter_config.json'):
+    shutil.copytree(f'{RG26}/it{CHOICE26}/trained/adapter', dest)
+ensure_drive(); subprocess.run(['rsync', '-a', dest, f'{DRIVE_RUNS}/adapters/'], check=True)
+# apps no one trained on (round 4's v4_gate, as in cell 21B): START26 and the kept iteration
+ensure_drive(); os.makedirs(f'{OUT_ROOT}/round4', exist_ok=True)
+for f in ('v4_gate_set.tgz', 'v4_gate_noisy_cache.jsonl'):
+    subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/round4/{f}', f'{OUT_ROOT}/round4/'], check=True)
+if not os.path.isdir(f'{SYN}/v4_gate'):
+    os.makedirs(SYN, exist_ok=True); subprocess.run(['tar', 'xzf', f'{OUT_ROOT}/round4/v4_gate_set.tgz', '-C', SYN], check=True)
+v4 = {}
+for name, path in ((START26, START_DIR), (f'grpo26_it{CHOICE26}', dest)):
+    out = next((p for p in (f'{R25}/v4_gate_{name}', f'{R26}/v4_gate_{name}') if os.path.isfile(f'{p}/report.md')), f'{R26}/v4_gate_{name}')
+    if not os.path.isfile(f'{out}/report.md'):
+        sh(f'python eval/run_eval.py --data {SYN}/v4_gate --config {CFG} --out {out} '
+           f'--asr-cache {OUT_ROOT}/round4/v4_gate_noisy_cache.jsonl --set {flags(adapter_flags(path))}', f'eval v4_gate {name}')
+        sync('round26')
+    v4[name] = score_of(out)
+lines += [f'v4_gate (8 invented apps): {START26} {v4[START26]:.2f}, grpo26_it{CHOICE26} {v4[f"grpo26_it{CHOICE26}"]:.2f} '
+          f'({v4[f"grpo26_it{CHOICE26}"] - v4[START26]:+.2f})']
+open(f'{RG26}/eval.md', 'w').write('\n'.join(lines) + '\n')
+# the public file of the kept iteration
+out = f'{SUB}/public_r26_grpo_it{CHOICE26}.jsonl'
+if not os.path.isfile(out):
+    sh(f'python -m lifemate.runtime.predict --data /content/data/public_test --config {CFG} '
+       f'--asr-cache {SUB}/public_asr_cache.jsonl --out {out}.partial --set {flags(adapter_flags(dest))}', f'public grpo26_it{CHOICE26}')
+    os.replace(f'{out}.partial', out)
+    sync('submission')
+base_pub = next((p for p in (f'{SUB}/public_r25_{START26}.jsonl', f'{SUB}/public_r22_rules13.jsonl') if os.path.isfile(p)), None)
+if base_pub:
+    old = {r['id']: r for r in map(json.loads, open(base_pub))}
+    new = {r['id']: r for r in map(json.loads, open(out))}
+    diff = [i for i in new if i in old and (new[i]['tool_calls'] != old[i]['tool_calls'] or new[i]['state_hash'] != old[i]['state_hash'])]
+    lines += [f'public: {len(diff)} of {len(new)} answers differ from {os.path.basename(base_pub)}']
+    open(f'{RG26}/eval.md', 'w').write('\n'.join(lines) + '\n')
+sync('round26')
+print('\n'.join(lines[:4 + len(DELTA26)] + lines[-3:]))
+from google.colab import files; files.download(f'{RG26}/eval.md'); files.download(out)
