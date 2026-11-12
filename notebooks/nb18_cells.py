@@ -2226,3 +2226,101 @@ from google.colab import files
 files.download(f'{S1}/eval.md')
 if os.path.isfile(f'{SUB}/public_r27_s1.jsonl') and g27['all']['gain'] >= 0:
     files.download(f'{SUB}/public_r27_s1.jsonl')
+
+
+# ###################################################################################################################
+# Round 27, S1 redo (12/11, after the method audit): cell 28 trained the synthetic clips WITHOUT a bias prompt (their
+# context was empty), so only 1 turn in 6 was trained with a prompt while every turn is prompted when the recogniser
+# serves; the result was a flat WER with more misheard arguments. Here the same run with --extra-prompt: a synthetic
+# clip gets a prompt as often as a real turn (the term list of a random real request, one proper phrase of its own
+# label put in as often as a real turn says one of its terms). Everything else is cell 28's run, so the two can be
+# compared. Judged on dev (WER and misheard arguments first, then it12 with the new transcripts) and, unless it12
+# loses more than half a point there, on the public test.
+# ###################################################################################################################
+
+
+# ===================================================================================================================
+# CELL 29 · nb18_s1b_train (H100 ~1-1.5 h training + ~40 min measuring, resumable per step; NOT while another cell
+#   uses the GPU; after cell 27 passed in this session or an earlier one: the TTS shards must be unpacked, so run cell
+#   27 again in a new session, it skips what is done).
+#   -> runs/round27/s1b/eval.md (+ runs/submission/public_r27_s1b.jsonl)  -> SEND eval.md, then submit the file if made
+# ===================================================================================================================
+import json, shutil, yaml
+R18, R27, S1, S1B, SUB = (f'{OUT_ROOT}/round18', f'{OUT_ROOT}/round27', f'{OUT_ROOT}/round27/s1', f'{OUT_ROOT}/round27/s1b',
+                          f'{OUT_ROOT}/submission')
+restore('round27'); restore('submission'); LOG = f'{R27}/run.log'; os.makedirs(S1B, exist_ok=True)
+assert 'extra-prompt' in open(f'{REPO}/scripts/train_asr.py').read(), 'run nb17 cell 1 (pull) first: the repo is older than r27h'
+assert os.path.isfile(f'{S1}/match_vs_real.md') and os.path.isfile(f'{S1}/manifests.txt'), 'run cell 27 first'
+assert os.path.isfile(f'{S1}/eq_donors.json'), 'cell 27 (with the equaliser) has not passed yet: run it again'
+MANIFESTS27 = [m for m in open(f'{S1}/manifests.txt').read().split() if m]
+assert all(os.path.isfile(m) for m in MANIFESTS27), 'the TTS shards are not unpacked in this session: run cell 27 again'
+ASR_BASE27 = yaml.safe_load(open(CFG))['asr']['args']['model']   # the shipped recogniser
+if not os.path.isfile(f'{ASR_BASE27}/config.json'):
+    ensure_drive(); os.makedirs(os.path.dirname(ASR_BASE27), exist_ok=True)
+    subprocess.run(['rsync', '-a', f'{MODELS}/{os.path.basename(ASR_BASE27)}', os.path.dirname(ASR_BASE27) + '/'], check=True)
+assert os.path.isdir(ASR_BASE27), f'{ASR_BASE27} (asr.args.model of {CFG}) not found'
+ASR_S1B = '/content/models/PhoWhisper-large-ft-s1b'
+if not os.path.isfile(f'{ASR_S1B}/config.json') and os.path.isfile(f'{DRIVE_RUNS}/round27/asr_s1b/config.json'):
+    ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/round27/asr_s1b/', ASR_S1B + '/'], check=True)
+if not os.path.isfile(f'{ASR_S1B}/config.json'):
+    sh(f'python scripts/train_asr.py --data /content/data/train --model {ASR_BASE27} --out {ASR_S1B} '
+       f'--ids eval/splits/train_fit.txt --epochs 3 --lr 5e-6 --extra {" ".join(MANIFESTS27)} --extra-ratio 2.0 '
+       f'--extra-match {S1}/audio_real.jsonl --extra-eq {S1}/eq_donors.json --aug-reverb 0.3 --extra-prompt', 'train asr_s1b')
+    ensure_drive(); subprocess.run(['rsync', '-a', ASR_S1B + '/', f'{DRIVE_RUNS}/round27/asr_s1b/'], check=True)
+assert json.load(open(f'{ASR_S1B}/train_info.json')).get('extra_prompt'), f'{ASR_S1B} was trained without --extra-prompt'
+print(''.join(l for l in open(LOG) if 'borrowed bias prompt' in l)[-400:])
+for x in ('r24_dev', 'asr_base_dev.jsonl'):
+    if not os.path.exists(f'{R18}/{x}'):
+        ensure_drive(); os.makedirs(R18, exist_ok=True)
+        subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/round18/{x}', f'{R18}/'], check=True)
+CACHE_S1B = f'{S1B}/asr_s1b_dev.jsonl'
+if not os.path.isfile(CACHE_S1B):
+    sh(f'python eval/cache_asr.py --data /content/data/train --config {CFG} --ids eval/splits/train_dev.txt '
+       f'--out {CACHE_S1B} --set asr.args.model={ASR_S1B}', 'transcribe dev asr_s1b')
+    sync('round27')
+os.makedirs(f'{S1B}/tables', exist_ok=True)
+for path in (f'{R18}/asr_base_dev.jsonl', f'{S1}/asr_s1_dev.jsonl', CACHE_S1B):   # shipped, cell 28's, this one
+    if os.path.isfile(path):
+        shutil.copy(path, f'{S1B}/tables/')
+sh(f'python eval/asr_cache_table.py --data /content/data/train --ids eval/splits/train_dev.txt --root {S1B}/tables '
+   f'--pattern "*.jsonl" --depth 0 --out {S1B}/asr_table.md', 'asr table dev')
+RUN_S1B = f'{S1B}/dev_it12_asr_s1b'
+if not os.path.isfile(f'{RUN_S1B}/report.md'):
+    sh(f'python eval/run_eval.py --data /content/data/train --config {CFG} --ids eval/splits/train_dev.txt --out {RUN_S1B} '
+       f'--asr-cache {CACHE_S1B} --set {flags(adapter_flags(f"{ADAPTERS}/grpo10_it12"))}', 'eval dev it12 + asr_s1b')
+    sync('round27')
+import sys; sys.path.insert(0, f'{REPO}/eval'); import real_gain
+g29 = real_gain.gain(real_gain.pooled([f'{R18}/r24_dev']), real_gain.pooled([RUN_S1B]))
+lines = ['# Round 27, S1 redo: matched TTS audio WITH bias prompts (it12 unchanged)', '',
+         '## Recognition on dev (asr_base = the shipped recogniser, asr_s1 = cell 28 without prompts on TTS clips)', '',
+         open(f'{S1B}/asr_table.md').read(), '',
+         '## it12 with all rules on dev, transcripts of asr_s1b vs the shipped ones', ''] + real_gain.HEADER
+lines += [real_gain.line('it12 + asr_s1b', g29), '', 'dev only: unseen audio is in the recogniser training ids.',
+          'cell 28 (asr_s1) was -0.24 on dev.']
+PUBLIC29 = g29['all']['gain'] >= -0.5   # a tie on dev (+-3.6) still gets a public run: the public test judges
+out = f'{SUB}/public_r27_s1b.jsonl'
+if PUBLIC29:
+    PUB_CACHE_S1B = f'{S1B}/public_asr_s1b.jsonl'
+    if not os.path.isfile(PUB_CACHE_S1B):
+        sh(f'python eval/cache_asr.py --data /content/data/public_test --config {CFG} --out {PUB_CACHE_S1B} '
+           f'--set asr.args.model={ASR_S1B}', 'transcribe public asr_s1b')
+        sync('round27')
+    if not os.path.isfile(out):
+        sh(f'python -m lifemate.runtime.predict --data /content/data/public_test --config {CFG} --asr-cache {PUB_CACHE_S1B} '
+           f'--out {out}.partial --set {flags(adapter_flags(f"{ADAPTERS}/grpo10_it12"))}', 'public it12 + asr_s1b')
+        os.replace(f'{out}.partial', out)
+        sync('submission')
+    old = {r['id']: r for r in map(json.loads, open(f'{SUB}/public_r22_rules13.jsonl'))} if os.path.isfile(f'{SUB}/public_r22_rules13.jsonl') else {}
+    new = {r['id']: r for r in map(json.loads, open(out))}
+    if old:
+        diff = sum(new[i]['tool_calls'] != old[i]['tool_calls'] or new[i]['state_hash'] != old[i]['state_hash'] for i in new if i in old)
+        lines += ['', f'public: {diff} of {len(new)} answers differ from public_r22_rules13.jsonl (71.38)']
+else:
+    lines += ['', 'it12 loses more than half a point on dev with the new transcripts: no public file.']
+open(f'{S1B}/eval.md', 'w').write('\n'.join(lines) + '\n')
+sync('round27')
+print('\n'.join(lines))
+from google.colab import files
+files.download(f'{S1B}/eval.md')
+if PUBLIC29:
+    files.download(out)

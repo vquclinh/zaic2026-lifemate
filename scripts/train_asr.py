@@ -26,6 +26,11 @@ With --extra-match (round 27, S1) each synthetic clip is first given the measure
 (lifemate/asr/match.py: speaking rate when the donor has one, the real spectral balance with --extra-eq, band edge,
 speech level, lead / tail silence, the organisers' noise at its noise floor), and
 then only speed and pauses are added (gain and noise would undo the match).
+With --extra-prompt (round 27, S1 redo) a synthetic clip also gets a bias prompt as often as a real turn does
+(--prompt-prob): the term list of a random real request, with one proper phrase of its own label put in as often as a
+real turn says one of its terms (lifemate/asr/biasing.py, borrowed_terms). Without it the synthetic clips have no
+prompt at all: at 2x synthetic clips only 1 turn in 6 is trained with a prompt (1 in 2 without synthetic clips),
+while every turn is prompted when the recogniser serves.
 
     python scripts/train_asr.py --data /content/data/train --model /content/models/PhoWhisper-large \
         --out /content/models/PhoWhisper-large-ft
@@ -50,7 +55,7 @@ from lifemate.asr.audio import (  # noqa: E402
     load_audio,
     voiced_frames,
 )
-from lifemate.asr.biasing import bias_text  # noqa: E402
+from lifemate.asr.biasing import TEMPLATE, bias_terms, borrowed_terms, proper_phrases, said  # noqa: E402
 from lifemate.asr.match import match_real, usable, words_of  # noqa: E402
 from lifemate.io.dataset import Split, user_turns  # noqa: E402
 
@@ -130,6 +135,17 @@ def read_extra(paths: list[str]) -> list[tuple[str, str, str]]:
     return items
 
 
+def hit_chance(real: list[tuple[str, list[str]]], labels: list[str]) -> tuple[float, dict]:
+    """The chance that a synthetic clip with a proper phrase gets it in its bias terms, so that the synthetic clips
+    say one of their terms as often as the real turns (reference text, bias terms) do; and the shares behind it."""
+    with_terms = [(text, terms) for text, terms in real if terms]
+    real_hit = sum(said(terms, text) for text, terms in with_terms) / max(1, len(with_terms))
+    named = sum(bool(proper_phrases(label)) for label in labels) / max(1, len(labels))
+    chance = min(1.0, real_hit / named) if named else 0.0
+    return chance, {"real turns that say one of their terms": real_hit, "synthetic labels with a proper phrase": named,
+                    "chance for such a label": chance}
+
+
 def augment(a: np.ndarray, rng: random.Random, bank: list[np.ndarray], p: dict) -> np.ndarray:
     from scipy.signal import resample_poly
     if rng.random() < p["gain"]:
@@ -161,16 +177,26 @@ def augment(a: np.ndarray, rng: random.Random, bank: list[np.ndarray], p: dict) 
 
 # -- data -----------------------------------------------------------------------------------------------
 class TurnData:
-    def __init__(self, split: Split, ids: list[str], processor, bias_terms: int, prompt_prob: float,
+    def __init__(self, split: Split, ids: list[str], processor, n_terms: int, prompt_prob: float,
                  aug: dict, bank: list[np.ndarray], seed: int, extra: list | None = None, extra_ratio: float = 0.0,
-                 donors: list[dict] | None = None, eq: dict | None = None):
-        self.real = []
+                 donors: list[dict] | None = None, eq: dict | None = None, extra_prompt: bool = False):
+        self.real, self.term_lists = [], []
         for s in split.subset(ids):
-            context = bias_text(s, bias_terms)
+            terms = bias_terms(s, n_terms) if n_terms > 0 else []
+            context = TEMPLATE.format(terms=", ".join(terms)) if terms else None
             for t in user_turns(s):
                 if t.reference:
                     self.real.append((str(split.audio_path(t.audio)), t.reference.strip(), context))
+                    self.term_lists.append(terms)
         self.extra = extra or []
+        self.n_terms = n_terms
+        self.extra_prompt = extra_prompt and bool(self.extra)
+        self.extra_hit = 0.0
+        if self.extra_prompt:
+            self.extra_hit, self.prompt_stats = hit_chance([(r[1], terms) for r, terms in zip(self.real, self.term_lists)],
+                                                           [x[1] for x in self.extra])
+            self.term_lists = [x for x in self.term_lists if x]
+            assert self.term_lists, "--extra-prompt needs real turns with bias terms (--bias-terms above 0)"
         self.n_extra = min(len(self.extra), round(extra_ratio * len(self.real)))
         self.processor = processor
         tok = processor.tokenizer
@@ -198,6 +224,11 @@ class TurnData:
     def __len__(self):
         return len(self.items)
 
+    def extra_context(self, label: str, rng: random.Random) -> str | None:
+        """The bias text of a synthetic clip: a real request's term list, sometimes with a name the clip says."""
+        terms = borrowed_terms(label, self.term_lists, rng, self.extra_hit, self.n_terms)
+        return TEMPLATE.format(terms=", ".join(terms)) if terms else None
+
     def __getitem__(self, i):
         path, text, context = self.items[i]
         rng = random.Random(self.seed * 1_000_003 + self.epoch * 10_007 + i)
@@ -207,6 +238,8 @@ class TurnData:
             audio = augment(audio, rng, self.bank, {**self.aug, "gain": 0.0, "noise": 0.0, "reverb": 0.0})
         else:
             audio = augment(audio, rng, self.bank, self.aug)
+        if self.extra_prompt and i >= len(self.real):   # its own generator: the audio draws stay as without the prompt
+            context = self.extra_context(text, random.Random(self.seed * 999_983 + self.epoch * 10_007 + i))
         features = self.processor.feature_extractor(audio, sampling_rate=SR, return_tensors="np").input_features[0]
         prompt = []
         if context and rng.random() < self.prompt_prob:
@@ -260,6 +293,8 @@ def main() -> None:
                         help="scripts/audio_eda.py features of real recordings: each synthetic clip takes one's measurements")
     parser.add_argument("--extra-eq", default=None, metavar="EQ_JSON",
                         help="scripts/audio_eda.py eq: matched synthetic clips also get the real spectral balance")
+    parser.add_argument("--extra-prompt", action="store_true",
+                        help="synthetic clips get a bias prompt shaped like a real turn's (borrowed terms)")
     parser.add_argument("--freeze-encoder", action="store_true")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--seed", type=int, default=2026)
@@ -295,7 +330,10 @@ def main() -> None:
         assert not eq.get("donors") or own, "no donor has a curve of its own: --extra-eq was fitted on another file"
         print(f"equaliser: {own} of {len(donors)} donors with a curve of their own", flush=True)
     data = TurnData(split, ids, processor, args.bias_terms, args.prompt_prob, aug, bank, args.seed, extra, args.extra_ratio,
-                    donors, eq)
+                    donors, eq, args.extra_prompt)
+    if data.extra_prompt:
+        print("synthetic clips get a borrowed bias prompt: " +
+              ", ".join(f"{k} {v:.1%}" for k, v in data.prompt_stats.items()), flush=True)
     print(f"{len(ids)} samples, {len(data.real)} real turns + {data.n_extra} of {len(extra)} synthetic per epoch, "
           f"noise bank {len(bank)} segments", flush=True)
 

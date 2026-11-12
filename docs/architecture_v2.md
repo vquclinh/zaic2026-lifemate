@@ -157,3 +157,12 @@ to the real one (up to 4 kHz, held above, +-15 dB), and `match_real` applies it 
 (real recordings differ by phone and speaker), so the equaliser also keeps one curve per real recording (smoothed over
 450 Hz) and each clip takes the curve of the recording it is matched to. A new recogniser is judged by it12 on dev (unseen's
 audio is in the recogniser's training ids) and then on public; the LLM is not retrained.
+
+S1 redo (cell 29). Cell 28's recogniser was flat on dev WER (8.13% to 8.00%) with more misheard arguments (5 to 8
+requests), and the audit of 12/11 found a flaw in the run rather than in the idea: a synthetic clip had no bias
+context, so it was never trained with a Whisper prompt. Real turns get one half of the time; at 2x synthetic clips
+that left 1 turn in 6 with a prompt, while every turn is prompted when the recogniser serves. `train_asr.py
+--extra-prompt` gives a synthetic clip the term list of a random real request (names it does not say, as 80% of the
+real lists are for their turn) and puts one proper phrase of its own label in as often as a real turn says one of its
+terms (`biasing.borrowed_terms`; the rate is measured from the training turns, 19.8% on train_fit). The rest of the
+run is cell 28's. It is judged on dev and, unless it12 loses more than half a point there, on the public test.

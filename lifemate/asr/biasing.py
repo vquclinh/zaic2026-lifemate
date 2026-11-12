@@ -90,7 +90,31 @@ def bias_terms(sample: dict, max_terms: int = 10, extended: bool = False) -> lis
     return terms
 
 
-def bias_text(sample: dict, max_terms: int = 10, template: str = "Vocabulary: {terms}.",
+TEMPLATE = "Vocabulary: {terms}."
+
+
+def said(terms: list[str], text: str) -> bool:
+    """Whether the text says one of the terms (case-insensitive)."""
+    low = (text or "").lower()
+    return any(t.lower() in low for t in terms)
+
+
+def borrowed_terms(label: str, lists: list[list[str]], rng, hit_prob: float, max_terms: int = 10) -> list[str]:
+    """Bias terms for a synthetic clip, shaped like a real request's (round 27, S1 redo): the term list of a random
+    real request (names the clip does not say, as most real lists are for their turn), and with probability
+    `hit_prob` one proper phrase of the label put at a random place of it (a full list keeps its length). Without
+    this a synthetic clip never has a prompt, and the recogniser, which is always prompted when it serves, is trained
+    with a prompt on a far smaller share of its turns."""
+    terms = list(rng.choice(lists)) if lists else []
+    phrases = proper_phrases(label)
+    if phrases and rng.random() < hit_prob:
+        hit = rng.choice(phrases)
+        terms = [t for t in terms if t.lower() != hit.lower()][: max_terms - 1]
+        terms.insert(rng.randint(0, len(terms)), hit)
+    return terms[:max_terms]
+
+
+def bias_text(sample: dict, max_terms: int = 10, template: str = TEMPLATE,
               extended: bool = False) -> str | None:
     if max_terms <= 0:
         return None
