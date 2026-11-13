@@ -34,7 +34,7 @@ from .actions import STOP, parse_action
 from .internal_tools import run_internal
 from .plan import choose_plan, mode_probs, plan_text
 from .rules import Rules
-from .select import AdaptiveConfig, SelectConfig, adaptive_select, select
+from .select import AdaptiveConfig, SelectConfig, action_key, adaptive_select, match_key, select, text_medoid
 from .verifier import Verify, rerank
 
 
@@ -47,6 +47,7 @@ class AgentConfig:
     stop_after_ask: bool = True  # sys.ask_missing_info is always the last call
     filter_candidates: bool = True  # drop candidates that fail a hard guard check before voting
     tie_break: str = "greedy"  # greedy | logprob, between equally voted candidates
+    vote_key: str = "exact"  # exact: the whole call | match: free-text arguments do not split the vote (select.py)
     plan_stop_on_none: bool = False  # a plan with mode "none" ends the sample without any call
     plan_ask_threshold: float | None = None  # ask when P(ask) of the greedy plan reaches this (needs plan_ask)
     adaptive: AdaptiveConfig | None = None  # None: decode(messages) once per step; else draw in rounds
@@ -117,6 +118,10 @@ def run_agent(conv: Conversation, decode: Callable[..., Decoded], env, guard: Gu
     n_invalid = n_internal = n_rejected = 0
     reminded = False
     select_config = SelectConfig(filter_guard=config.filter_candidates, tie_break=config.tie_break)
+    if config.vote_key not in ("exact", "match"):
+        raise ValueError(f"agent.vote_key must be exact or match, not {config.vote_key!r}")
+    vote_key = match_key(catalog) if config.vote_key == "match" else action_key
+    vote_pick = text_medoid(catalog) if config.vote_key == "match" else None
 
     if plan is not None and not (deadline is not None and deadline.expired()):
         plan_candidates = _as_candidates(plan(conv.messages()))
@@ -148,10 +153,10 @@ def run_agent(conv: Conversation, decode: Callable[..., Decoded], env, guard: Gu
         if config.adaptive is not None:
             candidates, candidate, vote_info = adaptive_select(
                 lambda n, start: _as_candidates(decode(messages, n, start)), guard, select_config, config.adaptive,
-                deadline=deadline)
+                key=vote_key, deadline=deadline, pick=vote_pick)
         else:
             candidates = _as_candidates(decode(messages))
-            candidate, vote_info = select(candidates, guard, select_config)
+            candidate, vote_info = select(candidates, guard, select_config, vote_key, vote_pick)
         if verify is not None and vote_info.get("distinct", 1) > 1 and \
                 vote_info.get("confidence", 1.0) < config.verify_below:
             index, scores = rerank(messages, candidates, vote_info, verify, config.verify_top, _shown)

@@ -209,3 +209,44 @@ The base of a comparison must be run by the same code. Cell 13's runs of it12 (r
 predate three rules of 11/11 (train_1210 and train_1347 are still wrong in them), so later runs compared with them
 looked about 0.4 better than they were (grpo24, S1). Cells 29 and 30 run the base again with the current code, and
 cell 30 also writes it12's public file with the current code, the base of the public files that follow.
+
+## Round 29: the vote and the ensemble (cell 33)
+
+Only the chosen action is executed at each step (one ToolEnv per request, and every call made is in the
+submission), so candidates are voted per step, never as whole answers.
+
+- **Vote key.** Until round 29 the vote counted the exact text of a call. Two candidates that send the same message
+  to the same contact in other words were two different votes, and a minority that stops could win. 17% of the gold
+  calls, in 35% of the public requests, have such a free-text argument (`x-match: fuzzy` in the catalog).
+  `agent.vote_key=match` (`agent/select.py`: `match_key`, `text_medoid`) votes on the tool and the arguments that
+  are scored exactly, and inside the winning group takes the wording with the highest mean token-F1 to the others
+  (the earliest on a tie, so greedy when it is there). The default stays `exact`: nothing shipped changes.
+- **Members.** An ensemble gains only where its members disagree and the majority is right, and a member far below
+  the others pulls it down. Cell 33 does not fix the members in advance. Every candidate adapter answers the 374
+  real requests alone (greedy, all rules); candidates more than `CLOSE33` points below it12 are left out;
+  `eval/ensemble_pick.py` simulates the vote per request for every group of three with it12 and keeps the group with
+  the highest simulated score. Candidates: grpo24_it12, grpo24_it8, soup70, and cell 32's models (the model of each
+  half answers the other half; the soup of the two is what would ship). soupA70, soupA50 and allreal are about 2
+  points lower on the public test and are not candidates.
+- **Parameters first.** LLM + adapters must stay under 5B and the system under 6B. The cell counts the LLM without
+  its vision tower, the recogniser and every adapter before any run, and a group that does not fit is not
+  considered.
+- **Views.** it12 reading only the first, or the first two, recogniser hypotheses is the same adapter with another
+  input: no parameters, and other mistakes. Cell 33 measures both alone and in the simulated vote; voting over views
+  at each step is not written yet.
+- **Runs.** `ens3` (plans and actions voted), `ens3_step` (actions voted, it12's plan), `vote5` (it12's greedy action
+  + 4 samples) and the control `vote5x` (the old key), each against it12 run by the same code. A public file needs a
+  gain on the real requests and v4_gate within 1 point.
+- History: round 8 measured the ceiling of five samples at +3.6 (dev) but the better answer was the majority once in
+  twelve; round 11's offline vote over four adapters of one family was noise. All strong adapters here come from one
+  family, so the expected gain is small; the table says how often the members disagree before any ensemble runs.
+
+## The image (cell 34)
+
+Every submission ran `predict` with the recogniser config of notebook 01 (`runs/asr_choice/system_a_asr.yaml`) plus
+notebook flags (`llm.args.render=incremental`, `plan.enabled=true`, `prompt.nbest=3`, the adapter flags). The image
+must not depend on flags, so `scripts/make_final_config.py` writes `configs/system_final.yaml` with all of them and the
+image's folders (`/app/models/...`), and `docker/entrypoint.sh` runs it with no `--set`. Cell 34 checks that this
+file alone, pointed at the runtime's folders, gives the submitted answers on 40 public requests (with the cached
+transcripts and with live recognition), counts the parameters of what ships, and lists what goes into `./models`.
+

@@ -1,6 +1,9 @@
-# Skeleton of the scoring image (System A). The organisers' Docker guide is not published yet; adjust the mount
-# points and the entry command once it is. The image must run offline, so the checkpoints are copied in at build time:
-#   python scripts/download_models.py --system a   (fills ./models)
+# The scoring image (System A). The organisers' Docker guide decides the mount points and the entry command; adjust
+# them once it is known. The image runs offline, so everything is copied in at build time. ./models holds:
+#   Qwen3.5-4B/               (python scripts/download_models.py --repos Qwen/Qwen3.5-4B)
+#   PhoWhisper-large-ft/      (the fine-tuned recogniser, from Drive models/)
+#   adapters/<kept adapter>/  (from Drive runs/adapters/)
+# and configs/system_final.yaml comes from scripts/make_final_config.py (nb18 cell 34 writes both into a bundle).
 #   docker build -f docker/Dockerfile -t lifemate:a .
 #   docker run --gpus all -v /path/to/private_test:/data -v $PWD/result:/result lifemate:a
 FROM vllm/vllm-openai:v0.31.0

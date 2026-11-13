@@ -133,6 +133,7 @@ class AgentSection:
     candidates: int = 1  # U1: actions decoded per step (greedy + seeded samples), then voted
     filter_candidates: bool = True  # drop candidates that fail a hard guard check before the vote
     tie_break: str = "greedy"  # greedy | logprob
+    vote_key: str = "exact"  # round 29: "match" = free-text arguments do not split the vote (agent/select.py)
     # Round 2, adaptive voting: draw `adaptive_first` candidates, add `adaptive_step` while the vote confidence is
     # below `adaptive_confidence`, at most `candidates` in all (agent/select.py).
     adaptive: bool = False

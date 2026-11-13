@@ -2721,6 +2721,7 @@ if not SAFE32:
 KEPT32 = max(SAFE32, key=lambda it: CROSS32[it]['all']['gain'])
 g32 = CROSS32[KEPT32]['all']
 lines += ['', f"kept: iteration {KEPT32} (pooled {g32['gain']:+.2f} +-{g32['half_ci']:.2f}, {g32['better']} better / {g32['worse']} worse)"]
+json.dump({'kept': KEPT32}, open(f'{R28}/kept.json', 'w'))   # cell 33 reads it to take these models as candidates
 MODELS32 = {}
 for h in 'ab':
     name = f'grpo28{h}{FROM28}_it{KEPT32}'
@@ -2774,32 +2775,289 @@ for out in OUT32.values():
 
 
 # ###################################################################################################################
-# The squeeze stage (the user's plan of 12/11, from their teacher's advice): self-consistency, ensemble, model soup.
-# All three exist as settings of the system:
-# - self-consistency per step: agent.candidates=N decodes the greedy action and N-1 sampled ones (temperature 0.7),
-#   drops the ones the guard refuses and takes the most voted (ties: the greedy one); agent.adaptive draws more only
-#   while the vote is split. Only the chosen action is executed, so every call made is in the submission. Round 8
-#   measured vote5 on soup70 as a tie (dev +0.2, unseen -1.0); it12 has not been measured.
-# - ensemble per step: several adapters under the executor role each give their greedy action, same vote (ties: the
-#   first adapter). Measured here with adapters that never trained on dev or unseen: it12, grpo24_it12 (public 71.67)
-#   and soup70 (it12's start). The half models of round 28 can join later, on their held-out half only.
-# - model soup: cell 32 (the two half models).
+# SQUEEZE STAGE (round 28-29): self-consistency, ensemble, soup
+# ###################################################################################################################
+# The three techniques, and what "done right" means here:
+# - The vote. Only the chosen action is executed at each step, so every call made is in the submission (one ToolEnv
+#   per request: a vote over whole answers is not allowed). Until round 29 the vote counted the exact text of a call,
+#   so candidates that send the same message in other words split their votes; a third of the requests have such a
+#   call. agent.vote_key=match votes on the tool and its exactly-scored arguments, then takes the wording closest to
+#   the others (agent/select.py). vote5x (the old key) is run once as the control.
+# - Ensemble: several adapters each give their greedy plan and their greedy action, same vote (ties: it12). It gains
+#   only where members disagree and the majority is right, and a member far below the others pulls it down. So the
+#   members are not fixed in advance: every candidate first answers the 374 real requests alone, candidates more than
+#   CLOSE33 points below it12 are left out, and eval/ensemble_pick.py keeps the group of three whose simulated vote
+#   scores best (rule fixed before any result). The parameter limit (LLM + adapters < 5B, system < 6B) is counted
+#   first and a group that does not fit is not considered.
+# - Views: it12 reading only the first, or the first two, recogniser hypotheses. The same adapter, another input: no
+#   parameters, and its mistakes come from other words. Here they are only measured alone and in the simulated vote
+#   (voting over views at each step needs new code, written only if the table says it is worth it).
+# - Self-consistency: vote5 = it12's greedy action + 4 sampled ones per step (temperature 0.7). Round 8 measured it
+#   on soup70 as a tie with the old key, and found the better answer in the minority 11 times out of 12.
+# - Model soup: cell 32 (the two half models). When cell 32 has run, its two models join the candidates, each
+#   measured on the half it did not train on.
 # Each variant answers the 374 real requests and v4_gate with all rules, against it12 run by the same code (cell 30's
 # base_real). A variant gets a public file only when it is above the base on the real requests and within 1 point
-# on v4_gate. Time: a vote of N costs about N decodes per step; the final check (cell 10) measures the seconds per
-# request under the submission limits before anything is shipped.
+# on v4_gate (of the two ensemble variants, the one that gains more). Agent seconds per request are in the table (the limit is 30 s on an A30; it12 alone takes about 1.6).
 # ###################################################################################################################
 
 
 # ===================================================================================================================
-# CELL 33 · nb18_squeeze (H100 ~2.5-3 h, resumable per run; NOT while another cell uses the GPU; after cell 30).
-#   -> runs/round28/squeeze/eval.md (+ runs/submission/public_r28_<variant>.jsonl)  -> SEND eval.md, submit the files
+# CELL 33 · nb18_squeeze (H100 ~3.5-4.5 h, resumable per run; NOT while another cell uses the GPU; after cell 30, and
+#   after cell 32 if its models should be candidates).
+#   -> runs/round28/squeeze/eval.md (+ runs/submission/public_r29_<variant>.jsonl)  -> SEND eval.md, submit the files
 # ===================================================================================================================
-import json, shutil
+import glob, json, re, shlex, shutil, yaml
 R28, SQ, SUB = f'{OUT_ROOT}/round28', f'{OUT_ROOT}/round28/squeeze', f'{OUT_ROOT}/submission'
 restore('round28'); restore('submission'); os.makedirs(SQ, exist_ok=True); LOG = f'{SQ}/run.log'
 assert os.path.isfile(f'{R28}/base_real/report.md') and os.path.isfile(f'{R28}/asr_real.jsonl'), 'run cell 30 first'
-IT12 = f'{ADAPTERS}/grpo10_it12'
+assert os.path.isfile(f'{REPO}/eval/ensemble_pick.py'), 'run nb17 cell 1 (pull) first: the repo is older than r29b'
+CLOSE33 = 2.0     # a candidate more than this many points below it12 on the 374 real requests is left out (the
+                  # half-width of a paired difference there: closer than that is not measurably weaker)
+SIZE33 = 3        # members of the ensemble, it12 included
+CONTROL33 = True  # also run vote5 with the old vote key (the control of the round-29 fix)
+
+
+def adapter33(name):
+    """Local folder of a named adapter, fetched from Drive when missing; None when Drive does not have it."""
+    dest = f'{ADAPTERS}/' + {'it12': 'grpo10_it12'}.get(name, name)
+    if not os.path.isfile(f'{dest}/adapter_config.json'):
+        ensure_drive()
+        src = f'{DRIVE_RUNS}/adapters/{os.path.basename(dest)}'
+        m = re.fullmatch(r'grpo24_it(\d+)', name)
+        if m and not os.path.isdir(src):   # round 24 kept it12, so its iterations only live in the run folder
+            src = f'{DRIVE_RUNS}/round24/grpo_c/it{m.group(1)}/trained/adapter'
+        if not os.path.isfile(f'{src}/adapter_config.json'):
+            return None
+        os.makedirs(dest, exist_ok=True); subprocess.run(['rsync', '-a', src + '/', dest + '/'], check=True)
+    return dest
+
+
+IT12 = adapter33('it12')
+assert IT12, 'adapter grpo10_it12 not found on Drive'
+ensure_drive(); os.makedirs(f'{OUT_ROOT}/round4', exist_ok=True)
+for f in ('v4_gate_set.tgz', 'v4_gate_noisy_cache.jsonl'):
+    subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/round4/{f}', f'{OUT_ROOT}/round4/'], check=True)
+if not os.path.isdir(f'{SYN}/v4_gate'):
+    os.makedirs(SYN, exist_ok=True); subprocess.run(['tar', 'xzf', f'{OUT_ROOT}/round4/v4_gate_set.tgz', '-C', SYN], check=True)
+HALF33 = {h: f'{REPO}/eval/splits/real_half_{h}.txt' for h in 'ab'}
+EVAL33 = {'real': ('/content/data/train', f'--ids {R28}/real_ids.txt', f'{R28}/asr_real.jsonl'),
+          'half_a': ('/content/data/train', f'--ids {HALF33["a"]}', f'{R28}/asr_real.jsonl'),
+          'half_b': ('/content/data/train', f'--ids {HALF33["b"]}', f'{R28}/asr_real.jsonl'),
+          'v4_gate': (f'{SYN}/v4_gate', '', f'{OUT_ROOT}/round4/v4_gate_noisy_cache.jsonl')}
+import sys; sys.path.insert(0, f'{REPO}/eval'); import real_gain
+
+
+def score_of(run):
+    rows = [json.loads(l) for l in open(f'{run}/scores.jsonl') if l.strip()]
+    return 100 * sum(r['score'] for r in rows) / len(rows)
+
+
+def seconds_of(runs):
+    """(mean, max) agent seconds per request of finished runs, from their logs."""
+    s = [(json.load(open(f)).get('trace') or {}).get('seconds', 0.0) for run in runs for f in glob.glob(f'{run}/logs/*.json')]
+    return (sum(s) / len(s), max(s)) if s else (0.0, 0.0)
+
+
+def measure33(key, extra, out):
+    data, ids, cache = EVAL33[key]
+    if not os.path.isfile(f'{out}/report.md'):
+        sh(f'python eval/run_eval.py --data {data} --config {CFG} {ids} --out {out} --asr-cache {cache} '
+           f'--set {flags(extra)}', f'eval {key} {os.path.basename(out)}')
+        sync('round28')
+    return score_of(out)
+
+
+# ---- 0. the parameter limit: what is left for adapters next to it12
+def count33(folder, exclude=()):
+    cmd = ['python', 'scripts/param_count.py', folder] + (['--exclude', *exclude] if exclude else [])
+    out = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True).stdout
+    assert 'counted: ' in out, f'no parameter count for {folder}'
+    return int(out.split('counted: ')[1].split(' ')[0].replace(',', ''))
+
+
+ASR33 = os.path.basename(yaml.safe_load(open(CFG))['asr']['args']['model'].rstrip('/'))
+if not os.path.isfile(f'/content/models/{ASR33}/.download_complete'):
+    ensure_drive(); subprocess.run(['rsync', '-a', f'{MODELS}/{ASR33}', '/content/models/'], check=True)
+N_LLM33 = count33(LLM, ('visual.', 'model.visual.', 'vision'))
+N_ASR33 = count33(f'/content/models/{ASR33}')
+N_IT12 = count33(IT12)
+BUDGET33 = min(5_000_000_000 - N_LLM33 - N_IT12, 6_000_000_000 - N_LLM33 - N_ASR33 - N_IT12) - 1
+lines = ['# Squeeze stage (round 29): members chosen by measurement, vote on the matched action', '',
+         '## 0. Parameters', '',
+         f'LLM without the vision tower {N_LLM33 / 1e9:.3f}B, recogniser {N_ASR33 / 1e9:.3f}B, it12 adapter {N_IT12 / 1e6:.1f}M: '
+         f'the system today has {(N_LLM33 + N_ASR33 + N_IT12) / 1e9:.3f}B (limit < 6B; LLM + adapters < 5B). '
+         f'Left for more adapters: {BUDGET33 / 1e6:.1f}M.', '']
+print('\n'.join(lines[2:]), flush=True)
+assert BUDGET33 >= -1, 'the system that ships today is over the parameter limit: send this output'
+
+# ---- 1. every candidate alone on the 374 real requests (greedy, all rules, this code)
+V4_BASE33 = measure33('v4_gate', adapter_flags(IT12), f'{R28}/v4_gate_it12')
+BASE33 = real_gain.pooled([f'{R28}/base_real'])
+CAND33 = {}   # name -> {'runs': [solo run folders], 'dirs': {'real' | 'half_a' | 'half_b': adapter}, 'ship': adapter, 'view': flags}
+for name in ('grpo24_it12', 'grpo24_it8', 'soup70'):
+    d = adapter33(name)
+    if d is None:
+        print(f'{name}: not on Drive, left out'); continue
+    measure33('real', adapter_flags(d), f'{SQ}/solo_{name}')
+    CAND33[name] = {'runs': [f'{SQ}/solo_{name}'], 'dirs': {'real': d}, 'ship': d, 'params': count33(d)}
+kept32 = None   # cell 32's models: the model of half a answers half b and the other way round
+if os.path.isfile(f'{R28}/kept.json'):
+    kept32 = json.load(open(f'{R28}/kept.json'))['kept']
+elif os.path.isfile(f'{R28}/eval.md'):
+    m = re.search(r'kept: iteration (\d+)', open(f'{R28}/eval.md').read())
+    kept32 = int(m.group(1)) if m else None
+if kept32:
+    da, db, ds = adapter33(f'grpo28a_it{kept32}'), adapter33(f'grpo28b_it{kept32}'), adapter33(f'grpo28soup_it{kept32}')
+    runs = [f'{R28}/half_a/held_out_it{kept32}', f'{R28}/half_b/held_out_it{kept32}']   # cell 31's own runs
+    if da and db and ds and all(os.path.isfile(f'{r}/scores.jsonl') for r in runs):
+        CAND33[f'a3_it{kept32}'] = {'runs': runs, 'dirs': {'half_b': da, 'half_a': db}, 'ship': ds, 'params': count33(ds)}
+    else:
+        print('cell 32 models: not all found, left out')
+else:
+    print('cell 32 has not run: its models are not candidates')
+VIEW33 = {'view_1best': ['prompt.nbest=1'], 'view_2best': ['prompt.nbest=2']}
+for name, extra in VIEW33.items():
+    measure33('real', adapter_flags(IT12) + extra, f'{SQ}/solo_{name}')
+
+# ---- 2. the members: close scores, best simulated vote (CPU)
+def pick33(names, out, views=()):
+    cands = ' '.join(f"--cand {n}={'+'.join(CAND33[n]['runs'])}" for n in names) + ''.join(f' --cand {v}={SQ}/solo_{v}' for v in views)
+    params = ' '.join(f"{n}={CAND33[n]['params']}" for n in names) + ''.join(f' {v}=0' for v in views)
+    sh(f'python eval/ensemble_pick.py --data /content/data/train --base it12={R28}/base_real {cands} --size {SIZE33} '
+       f'--close {CLOSE33} --params {params} --budget {BUDGET33} --out {SQ}/{out}.json --report {SQ}/{out}.md', f'pick {out}')
+    return json.load(open(f'{SQ}/{out}.json'))
+
+
+PICK33 = pick33(list(CAND33), 'pick')
+lines += ['## 1. Adapters as members', ''] + open(f'{SQ}/pick.md').read().splitlines()[2:]
+VIEWPICK33 = pick33(list(CAND33), 'pick_views', views=list(VIEW33))
+lines += ['', '## 2. With the views of it12 as candidates (measured alone and simulated only)', '',
+          'view_1best / view_2best = it12 reading only the first / the first two recogniser hypotheses.', ''] \
+    + open(f'{SQ}/pick_views.md').read().splitlines()[2:]
+print('\n'.join(lines[6:]), flush=True)
+MEMBERS33 = PICK33['kept'][1:] if PICK33['kept'] else []
+
+
+# ---- 3. the votes at every step
+def ensemble_flags(dirs, plan_vote):
+    """vLLM flags for adapters that vote per step with their greedy actions (and plans); the first one is it12."""
+    ranks = [json.load(open(f'{p}/adapter_config.json'))['r'] for p in dirs]
+    allowed = (64, 128, 256, 320, 512)
+    names = [f'm{i}' for i in range(len(dirs))]
+    roles = '[' + ', '.join(names) + ']'
+    return ['llm.args.adapters={' + ', '.join(f'{k}: {p}' for k, p in zip(names, dirs)) + '}',
+            'llm.args.roles={executor: ' + roles + ', plan: ' + (roles if plan_vote else names[0]) + '}',
+            f'llm.args.max_lora_rank={min(r for r in allowed if r >= max(ranks))}', f'agent.candidates={len(dirs)}',
+            'agent.vote_key=match'] + ([f'plan.candidates={len(dirs)}'] if plan_vote else [])
+
+
+def member_dirs(key):
+    """it12 + the kept members' adapters for an evaluation set ('ship': the adapters the image would hold)."""
+    return [IT12] + [CAND33[m]['ship'] if key == 'ship' else CAND33[m]['dirs'].get(key) or CAND33[m]['dirs'].get('real')
+                     for m in MEMBERS33]
+
+
+CROSS33 = any('real' not in CAND33[m]['dirs'] for m in MEMBERS33)   # a member trained on a half: measured per half
+VARIANTS33 = {}   # name -> {'real': [(set key, flags)], 'ship': flags for v4_gate and the public test}
+if MEMBERS33:
+    for name, plan_vote in (('ens3', True), ('ens3_step', False)):
+        VARIANTS33[name] = {'real': [(k, ensemble_flags(member_dirs(k), plan_vote)) for k in (('half_a', 'half_b') if CROSS33 else ('real',))],
+                            'ship': ensemble_flags(member_dirs('ship'), plan_vote)}
+else:
+    lines += ['', 'No group of close candidates fits: no ensemble is run.']
+one = lambda extra: {'real': [('real', adapter_flags(IT12) + extra)], 'ship': adapter_flags(IT12) + extra}  # noqa: E731
+VARIANTS33['vote5'] = one(['agent.candidates=5', 'agent.vote_key=match'])
+if CONTROL33:
+    VARIANTS33['vote5x'] = one(['agent.candidates=5', 'agent.vote_key=exact'])
+lines += ['', '## 3. Votes at every step, against it12 with all rules run by the same code', '',
+          f'it12: real requests {100 * sum(BASE33.values()) / len(BASE33):.2f}, v4_gate {V4_BASE33:.2f}', '',
+          (f"ens3 = it12 + {' + '.join(MEMBERS33)}: their greedy plans and greedy actions are voted (ties: it12); ens3_step = "
+           'only the actions are voted, the plan is it12\'s. ' if MEMBERS33 else '')
+          + 'vote5 = it12\'s greedy action + 4 sampled ones per step; vote5x = the same with the vote key of before round 29.', '']
+lines += real_gain.HEADER
+GAIN33, V4D33, SEC33 = {}, {}, {}
+for name, v in VARIANTS33.items():
+    runs = [f'{SQ}/{key}_{name}' for key, _ in v['real']]
+    for (key, extra), run in zip(v['real'], runs):
+        measure33(key, extra, run)
+    GAIN33[name] = real_gain.gain(BASE33, real_gain.pooled(runs))
+    SEC33[name] = seconds_of(runs)
+    lines.append(real_gain.line(name, GAIN33[name]))
+    print(lines[-1], flush=True)
+# v4_gate only for what could be kept (vote5x is the control of the key and never ships)
+for name, v in VARIANTS33.items():
+    if name != 'vote5x' and GAIN33[name]['all']['gain'] > 0:
+        V4D33[name] = measure33('v4_gate', v['ship'], f'{SQ}/v4_gate_{name}') - V4_BASE33
+base_sec = seconds_of([f'{R28}/base_real'])
+lines += ['', '| variant | v4_gate | agent seconds per request (mean, max) |', '|---|---|---|',
+          f'| it12 | {V4_BASE33:.2f} | {base_sec[0]:.1f}, {base_sec[1]:.1f} |'] \
+    + [f"| {n} | {(format(V4D33[n], '+.2f') if n in V4D33 else 'not run (no gain on the real requests)')} | "
+       f"{SEC33[n][0]:.1f}, {SEC33[n][1]:.1f} |" for n in VARIANTS33]
+if CROSS33:
+    lines += ['', 'A member of the ensemble trained on half of the real requests: the real requests are answered per half with the '
+              'model that did not train on that half; v4_gate and the public file use the soup of the two.']
+
+# ---- 4. public files
+base_pub = f'{SUB}/public_r28_it12_base.jsonl'
+old = {r['id']: r for r in map(json.loads, open(base_pub))} if os.path.isfile(base_pub) else {}
+OUT33 = []
+lines += ['']
+PASS33 = [n for n in VARIANTS33 if n in V4D33 and V4D33[n] >= -1.0]
+ENS33 = max((n for n in PASS33 if n.startswith('ens3')), key=lambda n: GAIN33[n]['all']['gain'], default=None)
+for name, v in VARIANTS33.items():
+    if name == 'vote5x':
+        continue
+    if name not in PASS33:
+        lines += [f'{name}: not above it12 on the real requests or more than 1 point below on v4_gate: no public file']
+        continue
+    if name.startswith('ens3') and name != ENS33:   # one public file per technique: the better way to vote the plan
+        lines += [f'{name}: {ENS33} gains more on the real requests: no public file']
+        continue
+    out = f'{SUB}/public_r29_{name}.jsonl'
+    if not os.path.isfile(out):
+        sh(f'python -m lifemate.runtime.predict --data /content/data/public_test --config {CFG} '
+           f'--asr-cache {SUB}/public_asr_cache.jsonl --out {out}.partial --set {flags(v["ship"])}', f'public {name}')
+        os.replace(f'{out}.partial', out)
+        sync('submission')
+    OUT33.append(out)
+    new = {r['id']: r for r in map(json.loads, open(out))}
+    if old:
+        diff = sum(new[i]['tool_calls'] != old[i]['tool_calls'] or new[i]['state_hash'] != old[i]['state_hash'] for i in new if i in old)
+        lines += [f'public, {name}: {diff} of {len(new)} answers differ from {os.path.basename(base_pub)} (71.56)']
+lines += ['', 'A gain inside its interval is a tie; the public test judges. The members were chosen on the same 374 requests '
+          'the ensemble is measured on (a handful of groups: a small bias next to the interval); v4_gate and the public test do not share it.']
+open(f'{SQ}/eval.md', 'w').write('\n'.join(lines) + '\n')
+sync('round28')
+print('\n'.join(lines))
+from google.colab import files
+files.download(f'{SQ}/eval.md')
+for out in OUT33:
+    files.download(out)
+
+
+# ===================================================================================================================
+# CELL 34 · nb18_docker_bundle (A100 / H100 ~15-25 min; NOT while another cell uses the GPU; once the kept system is
+#   chosen): what the Docker image needs, and a check that it runs the same as the submissions.
+#   1. configs/system_final.yaml (scripts/make_final_config.py): the recogniser config of every submission
+#      (asr_choice/system_a_asr.yaml) + the notebook flags every run used (render incremental, plan, 3-best) + the
+#      kept adapter(s), with the folders the image uses (/app/models/...). Nothing is given by --set any more.
+#   2. Parameters of exactly what ships (LLM without the vision tower + adapters, recogniser): LLM < 5B, system < 6B.
+#   3. The same config, pointed at this runtime's folders, runs N34 public requests with LIVE recognition and no flag;
+#      their answers are compared with the submitted public file of that system (REF34). Different answers mean the
+#      config misses a setting (or live recognition differs from the cached transcripts: the report shows which).
+#   -> runs/docker_bundle/ (system_final.yaml, adapters/, MANIFEST.md, check.md)  -> SEND check.md
+# ===================================================================================================================
+import json, glob, shlex, shutil, yaml
+FINAL34 = ['it12']   # the kept adapter(s): one name, or several for an ensemble ('it12', 'grpo24_it12', 'grpo28soup_it8', ...)
+REF34 = 'public_r28_it12_base.jsonl'   # the submitted public file made by that system (in runs/submission)
+N34 = 40
+DB, SUB = f'{OUT_ROOT}/docker_bundle', f'{OUT_ROOT}/submission'
+restore('docker_bundle'); restore('submission'); restore('asr_choice'); os.makedirs(DB, exist_ok=True); LOG = f'{DB}/run.log'
+assert os.path.isfile(f'{REPO}/scripts/make_final_config.py'), 'run nb17 cell 1 (pull) first: the repo is older than r29'
+CFG34 = f'{OUT_ROOT}/asr_choice/system_a_asr.yaml'
+assert os.path.isfile(CFG34), 'asr_choice/system_a_asr.yaml not found on Drive'
+assert os.path.isfile(f'{SUB}/{REF34}'), f'{REF34} not found in runs/submission'
 
 
 def adapter28(name):
@@ -2815,100 +3073,101 @@ def adapter28(name):
     return dest
 
 
-MEMBERS33 = {'m0': adapter28('it12'), 'm1': adapter28('grpo24_it12'), 'm2': adapter28('soup70')}
+ASR34 = os.path.basename(yaml.safe_load(open(CFG34))['asr']['args']['model'].rstrip('/'))
+ASR_DIR34 = f'/content/models/{ASR34}'
+if not os.path.isfile(f'{ASR_DIR34}/.download_complete'):
+    ensure_drive(); subprocess.run(['rsync', '-a', f'{MODELS}/{ASR34}', '/content/models/'], check=True)
+assert os.path.isfile(f'{ASR_DIR34}/.download_complete'), f'models/{ASR34} not found on Drive'
+# the adapters inside the bundle, under the names the image uses
+os.makedirs(f'{DB}/adapters', exist_ok=True)
+NAMES34 = []
+for name in FINAL34:
+    src = adapter28(name)
+    dest = f'{DB}/adapters/{os.path.basename(src)}'
+    if not os.path.isfile(f'{dest}/adapter_config.json'):
+        shutil.copytree(src, dest, dirs_exist_ok=True)
+    NAMES34.append(f'adapters/{os.path.basename(src)}')
+SAME_AS_RUNS = [x for x in TRAIN if not x.startswith('llm.args.model=')]   # the flags every notebook run added
+ad_flags = ' '.join(f'--adapter {n}' for n in NAMES34)
+sets = ' '.join(shlex.quote(x) for x in SAME_AS_RUNS)
+sh(f'python scripts/make_final_config.py --base {CFG34} --root /app/models --llm Qwen3.5-4B --asr {ASR34} '
+   f'{ad_flags} --rank-from {DB} --set {sets} --out {DB}/system_final.yaml', 'final config (image)')
+# the same file with this runtime's folders, for the check below
+local34 = yaml.safe_load(open(f'{DB}/system_final.yaml'))
 
 
-def ensemble_flags(members):
-    """vLLM flags for several adapters voting per step under the executor role (the first also plans)."""
-    ranks = [json.load(open(f'{p}/adapter_config.json'))['r'] for p in members.values()]
-    allowed = (64, 128, 256, 320, 512)
-    return ['llm.args.adapters={' + ', '.join(f'{k}: {p}' for k, p in members.items()) + '}',
-            'llm.args.roles={executor: [' + ', '.join(members) + '], plan: ' + next(iter(members)) + '}',
-            f'llm.args.max_lora_rank={min(r for r in allowed if r >= max(ranks))}', f'agent.candidates={len(members)}']
+def stray_paths(node, key=''):
+    """Paths of this runtime ('/content/...') left in a config: files the image would not have."""
+    if isinstance(node, dict):
+        return [p for k, v in node.items() for p in stray_paths(v, f'{key}.{k}'.lstrip('.'))]
+    if isinstance(node, list):
+        return [p for v in node for p in stray_paths(v, key)]
+    return [f'{key} = {node}'] if isinstance(node, str) and node.startswith('/content') else []
 
 
-VARIANTS33 = {'vote5': adapter_flags(IT12) + ['agent.candidates=5'],
-              'adaptive8': adapter_flags(IT12) + ['agent.candidates=8', 'agent.adaptive=true'],
-              'ens3': ensemble_flags(MEMBERS33)}
-ensure_drive(); os.makedirs(f'{OUT_ROOT}/round4', exist_ok=True)
-for f in ('v4_gate_set.tgz', 'v4_gate_noisy_cache.jsonl'):
-    subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/round4/{f}', f'{OUT_ROOT}/round4/'], check=True)
-if not os.path.isdir(f'{SYN}/v4_gate'):
-    os.makedirs(SYN, exist_ok=True); subprocess.run(['tar', 'xzf', f'{OUT_ROOT}/round4/v4_gate_set.tgz', '-C', SYN], check=True)
-EVAL33 = {'real': ('/content/data/train', f'--ids {R28}/real_ids.txt', f'{R28}/asr_real.jsonl'),
-          'v4_gate': (f'{SYN}/v4_gate', '', f'{OUT_ROOT}/round4/v4_gate_noisy_cache.jsonl')}
-import sys; sys.path.insert(0, f'{REPO}/eval'); import real_gain
+assert not stray_paths(local34), f'the image config still names files of this runtime: {stray_paths(local34)}'
+local34['asr']['args']['model'] = ASR_DIR34
+local34['llm']['args']['model'] = LLM
+local34['llm']['args']['adapters'] = {k: v.replace('/app/models', DB) for k, v in local34['llm']['args'].get('adapters', {}).items()}
+open(f'{DB}/system_local.yaml', 'w').write(yaml.safe_dump(local34, allow_unicode=True, sort_keys=False))
+report = ['# Docker bundle check (cell 34)', '', f'kept adapters: {FINAL34}; reference file: {REF34}', '',
+          '## configs/system_final.yaml', '', '```yaml', open(f'{DB}/system_final.yaml').read().strip(), '```', '',
+          '## Parameters', '']
 
 
-def score_of(run):
-    rows = [json.loads(l) for l in open(f'{run}/scores.jsonl') if l.strip()]
-    return 100 * sum(r['score'] for r in rows) / len(rows)
+def count(folder, exclude=()):
+    cmd = ['python', 'scripts/param_count.py', folder] + (['--exclude', *exclude] if exclude else [])
+    out = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True)
+    report.append(f'### {folder}\n```\n{out.stdout.strip() or out.stderr.strip()}\n```')
+    return int(out.stdout.split('counted: ')[1].split(' ')[0].replace(',', '')) if 'counted: ' in out.stdout else 0
 
 
-def measure33(key, extra, out):
-    data, ids, cache = EVAL33[key]
-    if not os.path.isfile(f'{out}/report.md'):
-        sh(f'python eval/run_eval.py --data {data} --config {CFG} {ids} --out {out} --asr-cache {cache} '
-           f'--set {flags(extra)}', f'eval {key} {os.path.basename(out)}')
-        sync('round28')
-    return score_of(out)
-
-
-V4_BASE33 = measure33('v4_gate', adapter_flags(IT12), f'{R28}/v4_gate_it12')
-BASE33 = real_gain.pooled([f'{R28}/base_real'])
-lines = ['# Squeeze stage: voting per step, against it12 with all rules run by the same code', '',
-         f'it12: real requests {100 * sum(BASE33.values()) / len(BASE33):.2f}, v4_gate {V4_BASE33:.2f}', '',
-         'vote5 = greedy + 4 sampled actions per step; adaptive8 = 3 to 8 actions, more only while the vote is split; '
-         'ens3 = it12, grpo24_it12 and soup70 vote with their greedy actions (ties: it12).', ''] + real_gain.HEADER
-GAIN33, V4D33 = {}, {}
-for name, extra in VARIANTS33.items():
-    measure33('real', extra, f'{SQ}/real_{name}')
-    GAIN33[name] = real_gain.gain(BASE33, real_gain.pooled([f'{SQ}/real_{name}']))
-    V4D33[name] = measure33('v4_gate', extra, f'{SQ}/v4_gate_{name}') - V4_BASE33
-    lines.append(real_gain.line(name, GAIN33[name]))
-    print(lines[-1], f'v4_gate {V4D33[name]:+.2f}', flush=True)
-lines += ['', '| variant | v4_gate |', '|---|---|'] + [f'| {n} | {v:+.2f} |' for n, v in V4D33.items()]
-base_pub = f'{SUB}/public_r28_it12_base.jsonl'
-old = {r['id']: r for r in map(json.loads, open(base_pub))} if os.path.isfile(base_pub) else {}
-OUT33 = []
-for name, extra in VARIANTS33.items():
-    if GAIN33[name]['all']['gain'] <= 0 or V4D33[name] < -1.0:
-        lines += [f'{name}: not above it12 on the real requests or more than 1 point below on v4_gate: no public file']
-        continue
-    out = f'{SUB}/public_r28_{name}.jsonl'
-    if not os.path.isfile(out):
-        sh(f'python -m lifemate.runtime.predict --data /content/data/public_test --config {CFG} '
-           f'--asr-cache {SUB}/public_asr_cache.jsonl --out {out}.partial --set {flags(extra)}', f'public {name}')
-        os.replace(f'{out}.partial', out)
-        sync('submission')
-    OUT33.append(out)
-    new = {r['id']: r for r in map(json.loads, open(out))}
-    if old:
-        diff = sum(new[i]['tool_calls'] != old[i]['tool_calls'] or new[i]['state_hash'] != old[i]['state_hash'] for i in new if i in old)
-        lines += [f'public, {name}: {diff} of {len(new)} answers differ from {os.path.basename(base_pub)}']
-lines += ['', 'A gain inside its interval is a tie; the public test judges. Seconds per request are checked by cell 10 '
-          'before a variant is shipped.']
-# A2 once more (pseudo labels): cell 22 kept a request when 8 samples of ONE model agreed, and such answers were right
-# only 87.5% (dev) / 76.1% (unseen) of the time. Here: the requests on which three different adapters give the same
-# whole answer (same calls, same final state). At 95% or more the pseudo labels can be reopened.
-SOLO33 = {'m0': f'{R28}/base_real'}
-for key in ('m1', 'm2'):
-    SOLO33[key] = f'{SQ}/real_solo_{key}'
-    measure33('real', adapter_flags(MEMBERS33[key]), SOLO33[key])
-answers33 = {k: {r['id']: (json.dumps(r['tool_calls'], sort_keys=True, ensure_ascii=False), r['state_hash'])
-                 for r in map(json.loads, open(f'{run}/submission.jsonl'))} for k, run in SOLO33.items()}
-dev33 = {x.strip() for x in open(f'{REPO}/eval/splits/train_dev.txt') if x.strip()}
-lines += ['', '## Agreement of three adapters as a pseudo-label filter (A2)', '',
-          '| set | requests | all three give the same answer | of those, fully right | it12 alone on the set |', '|---|---|---|---|---|']
-for name, ids in (('dev', sorted(i for i in BASE33 if i in dev33)), ('unseen', sorted(i for i in BASE33 if i not in dev33))):
-    same = [i for i in ids if len({answers33[k][i] for k in SOLO33}) == 1]
-    right = sum(BASE33[i] >= 1.0 for i in same)
-    lines += [f"| {name} | {len(ids)} | {len(same)} ({len(same) / len(ids):.0%}) | {right / max(1, len(same)):.1%} | "
-              f"{sum(BASE33[i] >= 1.0 for i in ids) / len(ids):.1%} |"]
-open(f'{SQ}/eval.md', 'w').write('\n'.join(lines) + '\n')
-sync('round28')
-print('\n'.join(lines))
+n_llm = count(LLM, ('visual.', 'model.visual.', 'vision'))
+n_lora = sum(count(f'{DB}/{n}') for n in NAMES34)
+n_asr = count(ASR_DIR34)
+report += ['', f'LLM + LoRA: {(n_llm + n_lora) / 1e9:.3f}B (limit < 5B) · ASR: {n_asr / 1e9:.3f}B · whole system: '
+               f'{(n_llm + n_lora + n_asr) / 1e9:.3f}B (limit < 6B)', '']
+# 3. N34 public requests, live recognition, the config alone
+ref = {r['id']: r for r in map(json.loads, open(f'{SUB}/{REF34}'))}
+ids34 = sorted(ref)[:: max(1, len(ref) // N34)][:N34]
+open(f'{DB}/check_ids.txt', 'w').write('\n'.join(ids34) + '\n')
+live34, logs34 = f'{DB}/check_live.jsonl', f'{DB}/check_logs'
+if not os.path.isfile(live34):
+    shutil.rmtree(logs34, ignore_errors=True)
+    sh(f'python -m lifemate.runtime.predict --data /content/data/public_test --config {DB}/system_local.yaml '
+       f'--ids {DB}/check_ids.txt --out {live34}.partial --set runtime.log_dir={logs34}', 'check: config alone, live')
+    os.replace(f'{live34}.partial', live34)
+cached34 = f'{DB}/check_cached.jsonl'   # the same, with the cached transcripts: separates config from recognition
+if not os.path.isfile(cached34):
+    sh(f'python -m lifemate.runtime.predict --data /content/data/public_test --config {DB}/system_local.yaml '
+       f'--ids {DB}/check_ids.txt --asr-cache {SUB}/public_asr_cache.jsonl --out {cached34}.partial', 'check: config alone, cached')
+    os.replace(f'{cached34}.partial', cached34)
+same = lambda a, b: a['tool_calls'] == b['tool_calls'] and a['state_hash'] == b['state_hash']
+live = {r['id']: r for r in map(json.loads, open(live34))}
+cached = {r['id']: r for r in map(json.loads, open(cached34))}
+d_cached = [i for i in ids34 if not same(cached[i], ref[i])]
+d_live = [i for i in ids34 if not same(live[i], ref[i])]
+secs = []
+for f in glob.glob(f'{logs34}/*.json'):
+    d = json.load(open(f))
+    secs.append((d.get('transcripts') or {}).get('seconds', 0.0) + (d.get('trace') or {}).get('seconds', 0.0))
+report += ['## The config alone vs the submitted file', '',
+           f'- cached transcripts: {len(ids34) - len(d_cached)} of {len(ids34)} answers the same'
+           + (f' (differ: {" ".join(d_cached)})' if d_cached else ''),
+           f'- live recognition: {len(ids34) - len(d_live)} of {len(ids34)} the same'
+           + (f' (differ: {" ".join(d_live)})' if d_live else ''),
+           f'- seconds per request, live: mean {sum(secs) / max(1, len(secs)):.1f}, max {max(secs, default=0):.1f} '
+           '(limit 30 s on an A30, slower than this GPU: cell 10 measures the whole split)', '',
+           'More than a couple of differences with the cached transcripts means the config is missing a setting: '
+           'send this report before building the image.']
+open(f'{DB}/MANIFEST.md', 'w').write('\n'.join([
+    '# What the image needs (docker/Dockerfile)', '',
+    '- ./configs/system_final.yaml  <- runs/docker_bundle/system_final.yaml',
+    f'- ./models/{ASR34}/  <- Drive models/{ASR34}',
+    '- ./models/Qwen3.5-4B/  <- Drive models/Qwen3.5-4B',
+] + [f'- ./models/{n}/  <- runs/docker_bundle/{n}' for n in NAMES34]) + '\n')
+open(f'{DB}/check.md', 'w').write('\n'.join(report) + '\n')
+sync('docker_bundle')
+print('\n'.join(report[-12:]))
 from google.colab import files
-files.download(f'{SQ}/eval.md')
-for out in OUT33:
-    files.download(out)
+files.download(f'{DB}/check.md')
