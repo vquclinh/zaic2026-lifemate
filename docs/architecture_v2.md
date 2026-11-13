@@ -167,6 +167,13 @@ real lists are for their turn) and puts one proper phrase of its own label in as
 terms (`biasing.borrowed_terms`; the rate is measured from the training turns, 19.8% on train_fit). The rest of the
 run is cell 28's. It is judged on dev and, unless it12 loses more than half a point there, on the public test.
 
+Result (13/11): dev WER 8.13% to 7.40%, requests with a misheard exact argument 5 to 7, it12 on dev 81.02 to 79.71
+(-1.31 +-3.30, 9 better / 16 worse), public 71.18 against 71.38. Of the 25 dev requests that moved, 15 moved with a
+word that decides the answer (7 repaired, 8 broken, three of the broken ones on sentences the shipped recogniser
+heard without error) and 10 with punctuation or filler words only (2 better, 8 worse: a policy that is right four
+times in five loses more than it gains from any reshuffle of its input). The flaw is fixed and the idea is measured:
+TTS audio helps common words, not the words the answer depends on. The shipped recogniser stays.
+
 ## Round 28 (A3): GRPO on real requests the model never trained on, by a two-half swap
 
 The audit of 12/11 separated two things in the failed runs on top of it12. Supervised passes (sftR, sftA, the pass on
@@ -194,6 +201,9 @@ pool: generated requests and copies of train requests the policy already answers
   held-out half, then the public test. Cell 32 pools the two halves (374), keeps one iteration for both, and writes
   public files for both models and for their soup (it12 plus the mean of the two changes: a model that learned from
   all 374, which only v4_gate and the public test can judge).
+- `START28` at the top of cells 30 to 32 names the start ('it12' or 'grpo24_it12'). Another start keeps its own
+  folder (`runs/round28_<start>`), adapter names and public files, because the gate, the pools and the base runs all
+  depend on the start.
 
 The base of a comparison must be run by the same code. Cell 13's runs of it12 (r24_dev 80.59, r24_unseen 76.69)
 predate three rules of 11/11 (train_1210 and train_1347 are still wrong in them), so later runs compared with them

@@ -2365,19 +2365,32 @@ if PUBLIC29:
 #      too little signal); submit public_r28_it12_base.jsonl once if the cell says it differs from rules13
 # ===================================================================================================================
 import json, shutil
-R18, R28, SYN28 = f'{OUT_ROOT}/round18', f'{OUT_ROOT}/round28', '/content/synth28'
-restore('round28'); os.makedirs(R28, exist_ok=True); os.makedirs(SYN28, exist_ok=True)
+START28 = 'it12'   # the model GRPO starts from: 'it12' or 'grpo24_it12' (the same value in cells 30, 31 and 32)
+RN28 = 'round28' if START28 == 'it12' else f'round28_{START28}'   # each start keeps its own gate, pools and base runs
+R18, R28, SYN28 = f'{OUT_ROOT}/round18', f'{OUT_ROOT}/{RN28}', '/content/synth28'
+restore(RN28); os.makedirs(R28, exist_ok=True); os.makedirs(SYN28, exist_ok=True)
 LOG = f'{R28}/run.log'
-START28 = 'it12'
 assert os.path.isfile(f'{REPO}/eval/splits/real_half_a.txt'), 'run nb17 cell 1 (pull) first: the repo is older than r28a'
 r = subprocess.run('python -m pytest -q -p no:cacheprovider tests/test_real_halves.py', shell=True, stdout=subprocess.PIPE,
                    stderr=subprocess.STDOUT, text=True, cwd=REPO)
 print('\n'.join(r.stdout.splitlines()[-3:]))
 assert r.returncode == 0, 'the tests of the two halves failed on this runtime: send the output above'
-START_DIR28 = f'{ADAPTERS}/grpo10_it12' if START28 == 'it12' else f'{ADAPTERS}/{START28}'
-if not os.path.isfile(f'{START_DIR28}/adapter_config.json'):
-    ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/{os.path.basename(START_DIR28)}', ADAPTERS + '/'], check=True)
-assert os.path.isfile(f'{START_DIR28}/adapter_config.json'), f'{START_DIR28} not found'
+
+
+def adapter28(name):
+    """Local folder of a named adapter ('it12', 'grpo24_it12' or a folder of Drive's adapters/), fetched when missing."""
+    dest = f'{ADAPTERS}/' + {'it12': 'grpo10_it12'}.get(name, name)
+    if not os.path.isfile(f'{dest}/adapter_config.json'):
+        ensure_drive()
+        src = f'{DRIVE_RUNS}/adapters/{os.path.basename(dest)}'
+        if name == 'grpo24_it12' and not os.path.isdir(src):   # cell 17 kept it12: iteration 12 only lives in its run
+            src = f'{DRIVE_RUNS}/round24/grpo_c/it12/trained/adapter'
+        assert os.path.isfile(f'{src}/adapter_config.json'), f'adapter {name} not found on Drive ({src})'
+        os.makedirs(dest, exist_ok=True); subprocess.run(['rsync', '-a', src + '/', dest + '/'], check=True)
+    return dest
+
+
+START_DIR28 = adapter28(START28)
 json.dump({'start': START28, 'dir': START_DIR28}, open(f'{R28}/start.json', 'w'))
 for x in ('asr_base_dev.jsonl', 'asr_base_unseen.jsonl'):   # cell 13's transcripts of dev and unseen (shipped recogniser)
     if not os.path.exists(f'{R18}/{x}'):
@@ -2428,13 +2441,13 @@ if not os.path.isfile(GATE_REAL28):
        f"--k 8 --temperature 1.0 --seed 2801 --measure --out {GATE_REAL28}.partial "
        f"--set {flags(adapter_flags(START_DIR28) + POLICY_ONLY)}", f'gate real ({START28}, k=8)')
     os.replace(f'{GATE_REAL28}.partial', GATE_REAL28)
-    sync('round28')
+    sync(RN28)
 if not os.path.isfile(GATE_COPY28):
     sh(f"python scripts/rollouts.py --data {' '.join(COPY_DIRS28.values())} --ids {' '.join([f'{R28}/real_ids.txt'] * len(COPY_DIRS28))} "
        f"--config {CFG} --cache {MERGED28} --k 4 --temperature 1.0 --seed 2802 --measure --out {GATE_COPY28}.partial "
        f"--set {flags(adapter_flags(START_DIR28) + POLICY_ONLY)}", f'gate copies ({START28}, k=4)')
     os.replace(f'{GATE_COPY28}.partial', GATE_COPY28)
-    sync('round28')
+    sync(RN28)
 # 3. the base of every comparison of this round: START28 with all rules on the 374 real requests and on the public
 #    test, run by THIS code (cell 13's runs r24_dev / r24_unseen predate three rules added on 11/11, and
 #    public_r22_rules13 predates the rules of rounds 22 to 24)
@@ -2442,7 +2455,7 @@ BASE_RUN28 = f'{R28}/base_real'
 if not os.path.isfile(f'{BASE_RUN28}/report.md'):
     sh(f'python eval/run_eval.py --data /content/data/train --config {CFG} --ids {R28}/real_ids.txt --out {BASE_RUN28} '
        f'--asr-cache {REAL_CACHE28} --set {flags(adapter_flags(START_DIR28))}', f'eval real {START28} (this code)')
-    sync('round28')
+    sync(RN28)
 SUB = f'{OUT_ROOT}/submission'; restore('submission')
 BASE_PUB28 = f'{SUB}/public_r28_{START28}_base.jsonl'
 if not os.path.isfile(BASE_PUB28):
@@ -2476,7 +2489,7 @@ for h in 'ab':
     n_real, n_all = len(pool.get('train', [])), sum(len(v) for v in pool.values())
     if n_real < MIN_REAL28 or n_all < MIN_POOL28:
         short28.append(f'half {h}: {n_real} mixed real requests (need {MIN_REAL28}), pool {n_all} (need {MIN_POOL28})')
-sync('round28')
+sync(RN28)
 from google.colab import files
 for h in 'ab':
     files.download(f'{R28}/pool_{h}.md')
@@ -2497,14 +2510,32 @@ print('both halves have enough signal: cell 31 can run (HALF28 = "a", then "b"; 
 import glob, json, math, shutil
 from lifemate.training.grpo import iteration_prompts
 HALF28 = 'a'   # 'a', then 'b'
+START28 = 'it12'   # the same value as in cell 30
 assert HALF28 in ('a', 'b')
 OTHER28 = 'b' if HALF28 == 'a' else 'a'
-R28, SYN28 = f'{OUT_ROOT}/round28', '/content/synth28'
-restore('round28'); RH28 = f'{R28}/half_{HALF28}'; os.makedirs(RH28, exist_ok=True); LOG = f'{RH28}/run.log'
-assert os.path.isfile(f'{R28}/pool_{HALF28}.json') and os.path.isfile(f'{R28}/cache_real28.jsonl'), 'run cell 30 first'
-START28, START_DIR28 = (lambda s: (s['start'], s['dir']))(json.load(open(f'{R28}/start.json')))
-if not os.path.isfile(f'{START_DIR28}/adapter_config.json'):
-    ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/{os.path.basename(START_DIR28)}', ADAPTERS + '/'], check=True)
+RN28 = 'round28' if START28 == 'it12' else f'round28_{START28}'
+NAME28 = f'grpo28{HALF28}' if START28 == 'it12' else f'grpo28{HALF28}_from_{START28}'
+R28, SYN28 = f'{OUT_ROOT}/{RN28}', '/content/synth28'
+restore(RN28); RH28 = f'{R28}/half_{HALF28}'; os.makedirs(RH28, exist_ok=True); LOG = f'{RH28}/run.log'
+assert os.path.isfile(f'{R28}/pool_{HALF28}.json') and os.path.isfile(f'{R28}/cache_real28.jsonl'), \
+    f'run cell 30 with START28 = {START28!r} first'
+assert json.load(open(f'{R28}/start.json'))['start'] == START28, f'{R28} was made from another start'
+
+
+def adapter28(name):
+    """Local folder of a named adapter ('it12', 'grpo24_it12' or a folder of Drive's adapters/), fetched when missing."""
+    dest = f'{ADAPTERS}/' + {'it12': 'grpo10_it12'}.get(name, name)
+    if not os.path.isfile(f'{dest}/adapter_config.json'):
+        ensure_drive()
+        src = f'{DRIVE_RUNS}/adapters/{os.path.basename(dest)}'
+        if name == 'grpo24_it12' and not os.path.isdir(src):   # cell 17 kept it12: iteration 12 only lives in its run
+            src = f'{DRIVE_RUNS}/round24/grpo_c/it12/trained/adapter'
+        assert os.path.isfile(f'{src}/adapter_config.json'), f'adapter {name} not found on Drive ({src})'
+        os.makedirs(dest, exist_ok=True); subprocess.run(['rsync', '-a', src + '/', dest + '/'], check=True)
+    return dest
+
+
+START_DIR28 = adapter28(START28)
 if not glob.glob(f'{SYN28}/half{HALF28}*_w*'):   # another session made the copies: the same files from Drive
     os.makedirs(SYN28, exist_ok=True); subprocess.run(['tar', 'xzf', f'{R28}/synth28.tar.gz', '-C', SYN28], check=True)
 MERGED28 = f'{R28}/cache_real28.jsonl'
@@ -2544,7 +2575,7 @@ def measure28(key, adapter, out):
     if not os.path.isfile(f'{out}/report.md'):
         sh(f'python eval/run_eval.py --data {data} --config {CFG} {ids} --out {out} --asr-cache {cache} '
            f'--set {flags(adapter_flags(adapter))}', f'eval {key} {os.path.basename(out)}')
-        sync('round28')
+        sync(RN28)
     return score_of(out)
 
 
@@ -2580,11 +2611,11 @@ for it in range(1, ITERS28 + 1):
         sh(f'python scripts/grpo_train.py --model {LLM} --ref-adapter {START_DIR28} --rollouts {d}/rollouts.jsonl '
            f'--out {d}/trained --allowed-ids eval/splits/real_half_{HALF28}.txt --real-half {HALF28} --lr 5e-6 '
            f'--kl 0.04 --minibatches {MINIB28} --temperature 1.0 --seed {SEED28}{more}', f'it{it} GRPO update')
-        sync('round28')
+        sync(RN28)
         if it > 1 and os.path.isfile(state):   # keep only the latest optimizer state (local and Drive)
             os.remove(state)
             ensure_drive()
-            old = f'{DRIVE_RUNS}/round28/half_{HALF28}/it{it - 1}/trained/optimizer.pt'
+            old = f'{DRIVE_RUNS}/{RN28}/half_{HALF28}/it{it - 1}/trained/optimizer.pt'
             if os.path.isfile(old):
                 os.remove(old)
     info = json.load(open(f'{d}/trained/train_info.json'))
@@ -2598,7 +2629,7 @@ for it in range(1, ITERS28 + 1):
         measure28('held_out', adapter, f'{RH28}/held_out_it{it}')
         REAL28[it] = real_gain.gain(BASE_REAL28, real_gain.pooled([f'{RH28}/held_out_it{it}']))
         V4D28[it] = measure28('v4_gate', adapter, f'{RH28}/v4_gate_it{it}') - V4_SCORE28
-        dest = f'{ADAPTERS}/grpo28{HALF28}_it{it}'   # cell 32 reads both halves' adapters from Drive
+        dest = f'{ADAPTERS}/{NAME28}_it{it}'   # cell 32 reads both halves' adapters from Drive
         if not os.path.isfile(f'{dest}/adapter_config.json'):
             shutil.copytree(adapter, dest)
         ensure_drive(); subprocess.run(['rsync', '-a', dest, f'{DRIVE_RUNS}/adapters/'], check=True)
@@ -2618,7 +2649,7 @@ for it in range(1, ITERS28 + 1):
               f"{info['answers']} | {info['history'][-1]['kl']:.5f} |"]
 lines += ['', 'One half is 187 requests: a gain inside its interval is a tie. Cell 32 pools both halves (374) and decides.']
 open(f'{RH28}/eval.md', 'w').write('\n'.join(lines) + '\n')
-sync('round28')
+sync(RN28)
 print('\n'.join(lines))
 from google.colab import files; files.download(f'{RH28}/eval.md')
 
@@ -2633,9 +2664,29 @@ from google.colab import files; files.download(f'{RH28}/eval.md')
 #   -> runs/round28/eval.md, runs/submission/public_r28_{a,b,soup}_it<N>.jsonl  -> SEND eval.md, submit the files
 # ===================================================================================================================
 import json, shutil
-R28, SUB = f'{OUT_ROOT}/round28', f'{OUT_ROOT}/submission'
-restore('round28'); restore('submission'); LOG = f'{R28}/run.log'
-START28, START_DIR28 = (lambda s: (s['start'], s['dir']))(json.load(open(f'{R28}/start.json')))
+START28 = 'it12'   # the same value as in cells 30 and 31
+RN28 = 'round28' if START28 == 'it12' else f'round28_{START28}'
+FROM28 = '' if START28 == 'it12' else f'_from_{START28}'
+R28, SUB = f'{OUT_ROOT}/{RN28}', f'{OUT_ROOT}/submission'
+restore(RN28); restore('submission'); LOG = f'{R28}/run.log'
+assert os.path.isfile(f'{R28}/start.json') and json.load(open(f'{R28}/start.json'))['start'] == START28, \
+    f'run cells 30 and 31 with START28 = {START28!r} first'
+
+
+def adapter28(name):
+    """Local folder of a named adapter ('it12', 'grpo24_it12' or a folder of Drive's adapters/), fetched when missing."""
+    dest = f'{ADAPTERS}/' + {'it12': 'grpo10_it12'}.get(name, name)
+    if not os.path.isfile(f'{dest}/adapter_config.json'):
+        ensure_drive()
+        src = f'{DRIVE_RUNS}/adapters/{os.path.basename(dest)}'
+        if name == 'grpo24_it12' and not os.path.isdir(src):   # cell 17 kept it12: iteration 12 only lives in its run
+            src = f'{DRIVE_RUNS}/round24/grpo_c/it12/trained/adapter'
+        assert os.path.isfile(f'{src}/adapter_config.json'), f'adapter {name} not found on Drive ({src})'
+        os.makedirs(dest, exist_ok=True); subprocess.run(['rsync', '-a', src + '/', dest + '/'], check=True)
+    return dest
+
+
+START_DIR28 = adapter28(START28)
 import sys; sys.path.insert(0, f'{REPO}/eval'); import real_gain
 EVAL_AT28 = (4, 8, 12)
 for h in 'ab':
@@ -2665,19 +2716,19 @@ lines += [f"| {it} | {v['a']:+.2f} | {v['b']:+.2f} |" for it, v in V4D32.items()
 SAFE32 = [it for it in EVAL_AT28 if min(V4D32[it].values()) >= -1.0]
 if not SAFE32:
     lines += ['', 'No iteration keeps both models within 1 point of the start on v4_gate: nothing is kept, no public file.']
-    open(f'{R28}/eval.md', 'w').write('\n'.join(lines) + '\n'); sync('round28'); print('\n'.join(lines))
+    open(f'{R28}/eval.md', 'w').write('\n'.join(lines) + '\n'); sync(RN28); print('\n'.join(lines))
     raise SystemExit('A3 stops here: send eval.md')
 KEPT32 = max(SAFE32, key=lambda it: CROSS32[it]['all']['gain'])
 g32 = CROSS32[KEPT32]['all']
 lines += ['', f"kept: iteration {KEPT32} (pooled {g32['gain']:+.2f} +-{g32['half_ci']:.2f}, {g32['better']} better / {g32['worse']} worse)"]
 MODELS32 = {}
 for h in 'ab':
-    name = f'grpo28{h}_it{KEPT32}'
+    name = f'grpo28{h}{FROM28}_it{KEPT32}'
     if not os.path.isfile(f'{ADAPTERS}/{name}/adapter_config.json'):
         ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/{name}', ADAPTERS + '/'], check=True)
     assert os.path.isfile(f'{ADAPTERS}/{name}/adapter_config.json'), f'{name} not found (cell 31 of half {h})'
     MODELS32[h] = f'{ADAPTERS}/{name}'
-SOUP32 = f'{ADAPTERS}/grpo28soup_it{KEPT32}'
+SOUP32 = f'{ADAPTERS}/grpo28soup{FROM28}_it{KEPT32}'
 if not os.path.isfile(f'{SOUP32}/adapter_config.json'):
     sh(f'python scripts/soup_adapters.py --adapters {MODELS32["a"]} {MODELS32["b"]} --weights 0.5 0.5 --out {SOUP32}', 'soup of the two halves')
     ensure_drive(); subprocess.run(['rsync', '-a', SOUP32, f'{DRIVE_RUNS}/adapters/'], check=True)
@@ -2690,7 +2741,7 @@ if not os.path.isdir(f'{SYN}/v4_gate'):
 if not os.path.isfile(f'{R28}/v4_gate_soup_it{KEPT32}/report.md'):
     sh(f'python eval/run_eval.py --data {SYN}/v4_gate --config {CFG} --out {R28}/v4_gate_soup_it{KEPT32} '
        f'--asr-cache {OUT_ROOT}/round4/v4_gate_noisy_cache.jsonl --set {flags(adapter_flags(SOUP32))}', 'eval v4_gate soup')
-    sync('round28')
+    sync(RN28)
 v4_soup = score_of(f'{R28}/v4_gate_soup_it{KEPT32}') - V4_SCORE32
 lines += [f'soup of the two models at iteration {KEPT32}: v4_gate {v4_soup:+.2f}'
           + ('' if v4_soup >= -1.0 else ' (below -1.00: the soup gets no public file)'),
@@ -2701,7 +2752,7 @@ old = {r['id']: r for r in map(json.loads, open(base_pub))} if os.path.isfile(ba
 for key, path in MODELS32.items():
     if key == 'soup' and v4_soup < -1.0:
         continue
-    out = f'{SUB}/public_r28_{key}_it{KEPT32}.jsonl'
+    out = f'{SUB}/public_r28_{key}{FROM28}_it{KEPT32}.jsonl'
     if not os.path.isfile(out):
         sh(f'python -m lifemate.runtime.predict --data /content/data/public_test --config {CFG} '
            f'--asr-cache {SUB}/public_asr_cache.jsonl --out {out}.partial --set {flags(adapter_flags(path))}', f'public {key}')
@@ -2714,7 +2765,7 @@ for key, path in MODELS32.items():
         asks = sum(bool(r['tool_calls']) and r['tool_calls'][-1]['name'].startswith('sys.ask') for r in new.values())
         lines += [f'public, {key}: {diff} of {len(new)} answers differ from {os.path.basename(base_pub)}; {asks} end in an ask']
 open(f'{R28}/eval.md', 'w').write('\n'.join(lines) + '\n')
-sync('round28')
+sync(RN28)
 print('\n'.join(lines))
 from google.colab import files
 files.download(f'{R28}/eval.md')
@@ -2749,11 +2800,22 @@ R28, SQ, SUB = f'{OUT_ROOT}/round28', f'{OUT_ROOT}/round28/squeeze', f'{OUT_ROOT
 restore('round28'); restore('submission'); os.makedirs(SQ, exist_ok=True); LOG = f'{SQ}/run.log'
 assert os.path.isfile(f'{R28}/base_real/report.md') and os.path.isfile(f'{R28}/asr_real.jsonl'), 'run cell 30 first'
 IT12 = f'{ADAPTERS}/grpo10_it12'
-MEMBERS33 = {'m0': IT12, 'm1': f'{ADAPTERS}/grpo24_it12', 'm2': f'{ADAPTERS}/soup70'}
-for path in MEMBERS33.values():
-    if not os.path.isfile(f'{path}/adapter_config.json'):
-        ensure_drive(); subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/{os.path.basename(path)}', ADAPTERS + '/'], check=True)
-    assert os.path.isfile(f'{path}/adapter_config.json'), f'{path} not found on Drive'
+
+
+def adapter28(name):
+    """Local folder of a named adapter ('it12', 'grpo24_it12' or a folder of Drive's adapters/), fetched when missing."""
+    dest = f'{ADAPTERS}/' + {'it12': 'grpo10_it12'}.get(name, name)
+    if not os.path.isfile(f'{dest}/adapter_config.json'):
+        ensure_drive()
+        src = f'{DRIVE_RUNS}/adapters/{os.path.basename(dest)}'
+        if name == 'grpo24_it12' and not os.path.isdir(src):   # cell 17 kept it12: iteration 12 only lives in its run
+            src = f'{DRIVE_RUNS}/round24/grpo_c/it12/trained/adapter'
+        assert os.path.isfile(f'{src}/adapter_config.json'), f'adapter {name} not found on Drive ({src})'
+        os.makedirs(dest, exist_ok=True); subprocess.run(['rsync', '-a', src + '/', dest + '/'], check=True)
+    return dest
+
+
+MEMBERS33 = {'m0': adapter28('it12'), 'm1': adapter28('grpo24_it12'), 'm2': adapter28('soup70')}
 
 
 def ensemble_flags(members):
