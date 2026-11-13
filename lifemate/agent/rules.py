@@ -186,6 +186,12 @@ answer worse; public: 0 fires):
     goal_steps_ask    fitness.set_goal raised / lowered by no number: asked     gold: 4 / 4 ask, 13 others act
     reward_tie_ask    loyalty.redeem whose words fit two rewards of the program  gold: "voucher MinhMart" 2 / 2 ask,
                       and no amount or "nhất" picks one: asked last              22 redeems act; dev +1
+    transfer_source   banking.transfer from an ID no banking.get_balance result  gold: 82 / 82 transfers pay from an
+                      shows: the accounts are read first (insert), then the      account such a result shows (79 read
+                      call is turned down once with the account IDs              this turn, 3 in the history)
+
+Round 30 families (agent/rules30.py): day_filter, route_number, sell_held, wallet_short, id_kind, cart_only,
+servings_unsaid, near_seq, meeting_contacts, bus_not_train, flight_code.
 
 Measured and dropped in round 18: reading the wallet balance before the first write of a "ví đủ" request (gold does it
 in 36 of 37, but the model already does too: 0 fires on dev, unseen and public, 2 gold answers changed).
@@ -211,6 +217,7 @@ from .threshold import condition_of
 from .threshold import amounts_in
 from .threshold import branch_tools
 from .threshold import decide as threshold_decide
+from .rules30 import RULE_NAMES_30, Round30Rules
 
 RULE_NAMES = ("produce", "no_reread", "weather_branch", "superlative_tie", "span_minutes", "day_of_month",
               "unique_match", "origin_location", "no_repeat", "empty_relax", "weather_more", "event_end", "days_hours",
@@ -222,7 +229,7 @@ RULE_NAMES = ("produce", "no_reread", "weather_branch", "superlative_tie", "span
               "payment_unsaid", "contact_known", "meeting_list_ask", "meeting_time", "calc_clock",
               "note_list_first", "note_tie_ask", "arm_mode_ask", "lottery_number_ask", "unit_dimension",
               "package_tie_ask", "meeting_start_ask", "goal_steps_ask",
-              "reward_tie_ask")
+              "reward_tie_ask", "transfer_source") + RULE_NAMES_30
 
 
 # =====================================================================================================================
@@ -1291,7 +1298,7 @@ def _key(call: dict) -> str:
     return call.get("name", "") + json.dumps(call.get("arguments") or {}, sort_keys=True, ensure_ascii=False)
 
 
-class Rules:
+class Rules(Round30Rules):
     """The rule families of one sample. `before(call)` is asked about every call the model proposes; `record(call,
     result)` is told about every executed call."""
 
@@ -1384,7 +1391,14 @@ class Rules:
         self.weather_parts = weather_branches(self.text) if "weather_pick" in self.enabled else None
         self.weather_hinted = False
         self.note_listed = False  # note_list_first: once
+        self.account_ids: set[str] = set()  # transfer_source: IDs of the accounts banking.get_balance showed
+        for turn in history:
+            for c, r in zip(turn.get("tool_calls") or [], turn.get("tool_results") or []):
+                self._add_accounts(c.get("name", ""), r)
+        self.balance_inserted = False  # transfer_source: the read is added once
+        self.source_blocked = False  # transfer_source: told once
         self.ask_later: dict[str, tuple[str, str]] = {}  # tool -> (rule, param) turned down, to be asked
+        self._init30(sample)  # round 30 families (agent/rules30.py)
 
     # -- state -----------------------------------------------------------------------------------
     def _add_items(self, name: str, result) -> None:
@@ -1401,8 +1415,15 @@ class Rules:
             merged.update({str(i.get("id")): i for i in its})
             self.items[app] = merged
 
+    def _add_accounts(self, name: str, result) -> None:
+        if name == "banking.get_balance" and isinstance(result, dict):
+            self.account_ids |= {str(a["id"]) for a in result.get("accounts") or []
+                                 if isinstance(a, dict) and a.get("id") is not None}
+
     def record(self, call: dict, result) -> None:
         name = call.get("name", "")
+        self._add_accounts(name, result)
+        self._record30(name, call.get("arguments") or {}, result)
         if self._is(name, "read"):
             self.turn_keys.add(_key(call))
         self.turn_names.append(name)
@@ -1448,7 +1469,8 @@ class Rules:
                      self._payment_unsaid, self._contact_known, self._meeting_list_ask, self._meeting_time,
                      self._calc_clock, self._note_list_first, self._note_tie_ask, self._arm_mode_ask,
                      self._lottery_number_ask, self._unit_dimension, self._package_tie_ask,
-                     self._meeting_start_ask, self._goal_steps_ask, self._reward_tie_ask,
+                     self._meeting_start_ask, self._goal_steps_ask, self._reward_tie_ask, self._transfer_source,
+                     self.round30,
                      self._unique_match, self._fix_arguments):
             act = rule(call, name, args, is_ask, target)
             if act is not None:
@@ -2301,6 +2323,32 @@ class Rules:
         return self._ask_later("reward_tie_ask", name, "reward_id",
                                {"tied": [str(x.get("id")) for x in [chosen, *tied]]},
                                "the words naming the reward fit " + ", ".join(str(x.get("name")) for x in [chosen, *tied]))
+
+    # transfer_source: a bank transfer whose from_account_id is not an account a banking.get_balance result shows
+    # (the model took a beneficiary's ID, or read the wallet's balance instead). Gold train: all 82 transfers pay from
+    # an account of such a result, read in this turn (79) or in the history (3). When no result shows an account the
+    # read is added once and the model decides again; when accounts are shown and the ID is none of them the call is
+    # turned down once with their IDs. A second such call runs: the rule never picks the account itself.
+    def _transfer_source(self, call, name, args, is_ask, target):
+        if "transfer_source" not in self.enabled or is_ask or name != "banking.transfer" \
+                or "banking.get_balance" not in self.catalog.tools:
+            return None
+        source = args.get("from_account_id")
+        if isinstance(source, str) and source in self.account_ids:
+            return None
+        if not self.account_ids:
+            if self.balance_inserted or "banking.get_balance" in self.turn_names \
+                    or "banking.get_balance" in self.history_names:
+                return None  # a read that showed no account: nothing to check against
+            self.balance_inserted = True
+            return RuleAction("transfer_source", "insert", call={"name": "banking.get_balance", "arguments": {}},
+                              note={"before": name, "source": source})
+        if self.source_blocked:
+            return None
+        self.source_blocked = True
+        return RuleAction("transfer_source", "block", note={"source": source}, feedback=(
+            f"not executed: from_account_id {json.dumps(source, ensure_ascii=False)} is not an account of "
+            f"banking.get_balance ({', '.join(sorted(self.account_ids))}). Pay from one of those accounts."))
 
     # ask_later: note_tie_ask, arm_mode_ask, lottery_number_ask and package_tie_ask find a value the request leaves open. Gold asks
     # for it as the last step, after the other parts of the request (train_1476: the alerts are read and marked seen,

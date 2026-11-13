@@ -250,3 +250,23 @@ image's folders (`/app/models/...`), and `docker/entrypoint.sh` runs it with no 
 file alone, pointed at the runtime's folders, gives the submitted answers on 40 public requests (with the cached
 transcripts and with live recognition), counts the parameters of what ships, and lists what goes into `./models`.
 
+
+## Round 30: rules read from the organiser data
+
+A full read of train, the 374 held-out answers that are still wrong and the 634 public answers, with three sources
+the earlier rounds did not use: the history turns (the organisers' own calls with their results, 1,330 in public,
+including the 11 public-only apps), the released tool code (which calls an app turns down), and the generator batch of
+a sample, read from its context (`agent/rules30.py: data_batch`). Twelve families are added to `DEFAULT_RULES`
+(`transfer_source` from round 29 and eleven in `agent/rules30.py`); the table in that module gives the evidence of each.
+
+Offline replay against the round-29 rule set (scripts/rule_gates.py replay, CPU, no model):
+
+| set | answers changed | points |
+|---|---|---|
+| train gold (1,545) | 3 worse (`day_filter`: the day said was about something else) | -0.07 |
+| dev (232, it12) | 1 | +0.14 |
+| unseen (142, it12) | 5 (3 better, 2 still wrong for another reason) | +0.49 |
+| public (634, it12 base) | 17 (no labels) | - |
+
+Most families block a call the app would turn down anyway (the turned-down call would count as an extra call in the
+score) or fix an argument whose convention the history turns show; none is keyed to a sample.

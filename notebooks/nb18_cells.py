@@ -3037,6 +3037,113 @@ for out in OUT33:
 
 
 # ===================================================================================================================
+# CELL 33B · nb18_rules30 (A100 / H100 ~40-60 min, resumable; NOT while another cell uses the GPU; ONLY after cell 33 has
+#   finished: pulling this commit changes the default rules, so a cell 33 still running would mix two rule sets).
+#   it12 with the round-30 rules (agent/rules30.py + transfer_source) against the same model with the round-29 rules
+#   (cell 30's base_real, same transcripts): the 374 real requests (paired), the v4_gate set, and the public file.
+#   Then the same for vote5 (cell 33's best, 71.74 public): vote5 with the round-30 rules against cell 33's vote5 runs.
+#   -> runs/round30/eval.md, runs/submission/public_r30_it12_rules.jsonl + public_r30_vote5_rules.jsonl
+#   -> SEND eval.md, submit both files
+# ===================================================================================================================
+import collections, glob, json
+R28, R30, SUB = f'{OUT_ROOT}/round28', f'{OUT_ROOT}/round30', f'{OUT_ROOT}/submission'
+restore('round28'); restore('round30'); restore('submission'); os.makedirs(R30, exist_ok=True); LOG = f'{R30}/run.log'
+assert os.path.isfile(f'{REPO}/lifemate/agent/rules30.py'), 'run nb17 cell 1 (pull) first: the repo is older than r30'
+assert os.path.isfile(f'{R28}/base_real/report.md') and os.path.isfile(f'{R28}/asr_real.jsonl'), 'run cell 30 first'
+assert os.path.isfile(f'{R28}/v4_gate_it12/report.md'), 'run cell 33 first (its it12 v4_gate run is the base here)'
+ADAPTER30 = f'{ADAPTERS}/grpo10_it12'
+if not os.path.isfile(f'{ADAPTER30}/adapter_config.json'):
+    ensure_drive(); os.makedirs(ADAPTER30, exist_ok=True)
+    subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/grpo10_it12/', ADAPTER30 + '/'], check=True)
+if not os.path.isdir(f'{SYN}/v4_gate'):
+    os.makedirs(SYN, exist_ok=True); subprocess.run(['tar', 'xzf', f'{OUT_ROOT}/round4/v4_gate_set.tgz', '-C', SYN], check=True)
+import sys; sys.path.insert(0, f'{REPO}/eval'); import real_gain
+RUNS30 = {'real': ('/content/data/train', f'--ids {R28}/real_ids.txt', f'{R28}/asr_real.jsonl', f'{R30}/real_it12'),
+          'v4_gate': (f'{SYN}/v4_gate', '', f'{OUT_ROOT}/round4/v4_gate_noisy_cache.jsonl', f'{R30}/v4_gate_it12')}
+for key, (data, ids, cache, out) in RUNS30.items():
+    if not os.path.isfile(f'{out}/report.md'):
+        sh(f'python eval/run_eval.py --data {data} --config {CFG} {ids} --out {out} --asr-cache {cache} '
+           f'--set {flags(adapter_flags(ADAPTER30))}', f'eval {key} it12 (round-30 rules)')
+        sync('round30')
+PUB30 = f'{SUB}/public_r30_it12_rules.jsonl'
+if not os.path.isfile(PUB30):
+    sh(f'python -m lifemate.runtime.predict --data /content/data/public_test --config {CFG} '
+       f'--asr-cache {SUB}/public_asr_cache.jsonl --out {PUB30}.partial --set {flags(adapter_flags(ADAPTER30))}',
+       'public it12 (round-30 rules)')
+    os.replace(f'{PUB30}.partial', PUB30)
+    sync('submission')
+
+
+def fired30(run):
+    """Requests where each rule acted, from the run logs."""
+    c = collections.Counter()
+    for f in glob.glob(f'{run}/logs/*.json'):
+        steps = (json.load(open(f)).get('trace') or {}).get('steps') or []
+        for r in {x for s in steps if isinstance(s.get('rule'), dict) for x in str(s['rule'].get('rule', '')).split('+')}:
+            c[r] += 1
+    return c
+
+
+g = real_gain.gain(real_gain.pooled([f'{R28}/base_real']), real_gain.pooled([RUNS30['real'][3]]))
+v4_old = real_gain.pooled([f'{R28}/v4_gate_it12']); v4_new = real_gain.pooled([RUNS30['v4_gate'][3]])
+v4 = 100 * (sum(v4_new.values()) - sum(v4_old.values())) / len(v4_old)
+base_pub = {json.loads(l)['id']: json.loads(l) for l in open(f'{SUB}/public_r28_it12_base.jsonl')}
+new_pub = {json.loads(l)['id']: json.loads(l) for l in open(PUB30)}
+key = lambda r: json.dumps(r.get('tool_calls'), sort_keys=True, ensure_ascii=False)
+changed = sorted(i for i in new_pub if key(new_pub[i]) != key(base_pub.get(i, {})))
+lines = ['# Round 30 rules: it12 with the round-30 rules vs the round-29 rules (same model, same transcripts)', '',
+         *real_gain.HEADER, real_gain.line('it12, round-30 rules', g), '',
+         f'v4_gate: {v4:+.2f} points ({len(v4_old)} requests)', '',
+         f'public: {len(changed)} of {len(new_pub)} answers differ from public_r28_it12_base.jsonl: {", ".join(changed)}', '',
+         '| rule | real requests | public requests |', '|---|---|---|']
+f_real = fired30(RUNS30['real'][3])
+f_pub = collections.Counter(r for row in new_pub.values() for r in set(row.get('rules_fired') or []))
+for r in sorted(set(f_real) | set(f_pub)):
+    lines.append(f'| {r} | {f_real[r]} | {f_pub[r] if f_pub else "-"} |')
+# vote5 (greedy + 4 sampled actions per step) with the round-30 rules, against cell 33's vote5 (round-29 rules).
+SQ = f'{R28}/squeeze'
+VOTE5 = adapter_flags(ADAPTER30) + ['agent.candidates=5']
+for set_name, (data, ids, cache, _) in RUNS30.items():   # not `key`: that name holds the answer key above
+    out = f'{R30}/{set_name}_vote5'
+    if not os.path.isfile(f'{out}/report.md'):
+        sh(f'python eval/run_eval.py --data {data} --config {CFG} {ids} --out {out} --asr-cache {cache} '
+           f'--set {flags(VOTE5)}', f'eval {set_name} vote5 (round-30 rules)')
+        sync('round30')
+PUB30V = f'{SUB}/public_r30_vote5_rules.jsonl'
+if not os.path.isfile(PUB30V):
+    sh(f'python -m lifemate.runtime.predict --data /content/data/public_test --config {CFG} '
+       f'--asr-cache {SUB}/public_asr_cache.jsonl --out {PUB30V}.partial --set {flags(VOTE5)}',
+       'public vote5 (round-30 rules)')
+    os.replace(f'{PUB30V}.partial', PUB30V)
+    sync('submission')
+
+
+def v4_delta(old_run, new_run):
+    old, new = real_gain.pooled([old_run]), real_gain.pooled([new_run])
+    return 100 * (sum(new.values()) - sum(old.values())) / len(old)
+
+
+BASE_REAL = real_gain.pooled([f'{R28}/base_real'])
+V5_REAL = real_gain.pooled([f'{R30}/real_vote5'])
+lines += ['', '## vote5 with the round-30 rules', '', *real_gain.HEADER,
+          real_gain.line('vote5 r30 vs vote5 r29 (cell 33)', real_gain.gain(real_gain.pooled([f'{SQ}/real_vote5']), V5_REAL)),
+          real_gain.line('vote5 r30 vs it12 r29 (base)', real_gain.gain(BASE_REAL, V5_REAL)),
+          real_gain.line('vote5 r30 vs it12 r30', real_gain.gain(real_gain.pooled([RUNS30['real'][3]]), V5_REAL)), '',
+          f'v4_gate: vote5 r30 {v4_delta(f"{SQ}/v4_gate_vote5", f"{R30}/v4_gate_vote5"):+.2f} vs vote5 r29, '
+          f'{v4_delta(f"{R28}/v4_gate_it12", f"{R30}/v4_gate_vote5"):+.2f} vs it12 r29', '']
+v5_old = {json.loads(l)['id']: json.loads(l) for l in open(f'{SUB}/public_r28_vote5.jsonl')}
+v5_new = {json.loads(l)['id']: json.loads(l) for l in open(PUB30V)}
+lines += [f'public: {sum(key(v5_new[i]) != key(v5_old.get(i, {})) for i in v5_new)} of {len(v5_new)} answers differ '
+          f'from public_r28_vote5.jsonl (71.74), {sum(key(v5_new[i]) != key(new_pub.get(i, {})) for i in v5_new)} '
+          f'from public_r30_it12_rules.jsonl']
+lines += ['', 'Keep the rules when the real gain is not negative and v4_gate is above -1: submit public_r30_it12_rules.jsonl '
+          'and public_r30_vote5_rules.jsonl.']
+open(f'{R30}/eval.md', 'w').write('\n'.join(lines) + '\n'); sync('round30')
+print('\n'.join(lines))
+from google.colab import files; files.download(f'{R30}/eval.md')
+
+
+# ===================================================================================================================
 # CELL 34 · nb18_docker_bundle (A100 / H100 ~15-25 min; NOT while another cell uses the GPU; once the kept system is
 #   chosen): what the Docker image needs, and a check that it runs the same as the submissions.
 #   1. configs/system_final.yaml (scripts/make_final_config.py): the recogniser config of every submission
