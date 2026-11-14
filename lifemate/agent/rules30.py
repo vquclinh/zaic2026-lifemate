@@ -20,10 +20,13 @@ The data comes from three generator batches with their own argument habits. The 
     route_number      public_transit.next_departures with route "Tuyến 32" ->    catalog: "Tên hoặc số tuyến, ví dụ
                       "32" (run)                                                 32"; history: route '32'
     sell_held         stocks.place_order selling a symbol the portfolio shown    the app turns it down ("không đủ cổ
-                      so far does not hold: not run, once, with the held         phiếu"); public: 1
-                      symbols (block)
+                      so far does not hold: not run, once, with the held         phiếu"); public: 1. OFF by default
+                      symbols (block)                                            since round 32 (the model then sold
+                                                                                 another wrong symbol)
     wallet_short      an e-wallet payment / transfer / top-up above the wallet   the app turns it down ("số dư ví không
-                      balance a result showed: not run, once, with the balance   đủ"); public: 1
+                      balance a result showed: not run, once, with the balance   đủ"); public: 1. OFF by default since
+                                                                                 round 32 (the model then paid
+                                                                                 another wrong amount)
     id_kind           an ID argument whose collection (catalog x-ref) has IDs    the app turns it down; public: 2
                       of another kind (acc_ vs ben_, mail_ vs draft_): not run,  (a beneficiary as account_id, a draft
                       once, with the IDs of the right kind (block)               read as an email)
@@ -136,22 +139,49 @@ def one_named_day(text: str, today: date, days_of_month, resolve_day) -> date | 
     """The one day the request names, None when it names none, several, or a span ("mỗi ngày", "cuối tuần")."""
     if _DAY_WORDS_OFF.search(text) or (_WEEK_SAID.search(text) and not _WEEKDAY_SAID.search(text.lower())):
         return None  # a span ("tuần này", "mỗi ngày"), not one day
+    if len(_WEEKDAY_SAID.findall(text.lower())) > 1:
+        return None  # round 32: "chủ nhật này hay chủ nhật sau", "thứ hai hoặc thứ ba": a choice, not one day
     days = named_days(text, today, days_of_month, resolve_day)
     return next(iter(days)) if len(days) == 1 else None
 
 
 # --- other helpers --------------------------------------------------------------------------------------------------
 _ROUTE_PREFIX = re.compile(r"^\s*(?:tuyến|tuyen|xe buýt|xe bus|buýt|bus|số)\s+(?:số\s+)?", re.I)
+_COUNT = r"(?:\d+|một|hai|ba|bốn|tư|năm|sáu|bảy|tám|chín|mười|mười\s+\w+|chục|vài|mấy)"
 _PEOPLE = re.compile(r"\bngười\b|\bsuất\b|\bphần ăn\b|cả nhà|gia đình|nhà (?:mình|tôi|em|anh|chị)\s+(?:có\s+)?\S+\s+đứa|"
-                     r"\bkhẩu phần\b", re.I)
+                     r"\bkhẩu phần\b|"
+                     # round 32: a count of people said another way ("hai vợ chồng", "ba mẹ con", "hai đứa nhỏ",
+                     # "3 khách", "nấu cho bốn")
+                     rf"\b{_COUNT}\s+(?:vợ chồng|mẹ con|bố con|ba con|cha con|anh em|chị em|bà cháu|ông cháu|đứa|bé|cháu|"
+                     r"khách|mạng|miệng ăn|thành viên)\b|"
+                     rf"\b(?:cho|đủ|đãi)\s+{_COUNT}\s*(?:$|[,.!?]|\b(?:ăn|thôi|nhé|nha|nhá|ạ)\b)", re.I)
 _ORDER_SAID = re.compile(r"\bđặt\b|\bchốt\b|\bmua\b|thanh toán|\bgiao\b|order|check ?out|\bship\b", re.I)
 _MEET_PERSON = re.compile(r"(?:họp|gặp|nói chuyện|meeting|gọi video|call)\s+(?:online\s+|trực tuyến\s+|trên mạng\s+)?"
                           r"với\s+(?:(?:thầy|cô|chị|anh|em|con|bạn|ông|bà|chú|bác|sếp|mr\.?|mrs\.?|ms\.?)\s+)?[A-ZĐ]\w*"
                           r"|(?:phòng|cuộc họp|họp)\s+có\s+(?:(?:thầy|cô|chị|anh|em|con|bạn|ông|bà|chú|bác)\s+)?[A-ZĐ]\w*"
                           r"|\bhẹn\s+(?:(?:thầy|cô|chị|anh|em|con|bạn|ông|bà|chú|bác)\s+)?[A-ZĐ]\w*\s+(?:họp|gặp)")
-_TRAIN_WORD = re.compile(r"\btàu\b|\btầu\b|hoả|hỏa|\bga\b|\bSE\d|\bSJ\d|\bLP\d|\bSC\d", re.I)
+_TRAIN_WORD = re.compile(r"\btàu\b|\btầu\b|hoả|hỏa|\bga\b|\bSE\d|\bSJ\d|\bLP\d|\bSC\d|xe lửa|đường sắt", re.I)
+# round 32: a ride to or from the station is not the coach ("gọi xe ra bến", "bắt xe tới bến")
+_RIDE_WORDS = re.compile(r"\b(?:gọi|bắt|book|đặt)\s+(?:một\s+|cái\s+|chiếc\s+)?xe\b(?!\s+(?:khách|giường|limousine|"
+                         r"đi\s+(?!ra|tới|đến)))|\bxe\s+(?:ra|tới|đến|lên|về)\s+(?:bến|ga|trạm)\b", re.I)
 _COACH_WORD = re.compile(r"\bxe\b(?!\s+(?:máy|ôm|đạp|hơi|bốn|4|bảy|7|ô tô|taxi|công nghệ))", re.I)
 _ID_VALUE = re.compile(r"^([a-z]+(?:_[a-z]+)*)_\d+$")
+# round 32: capitalised words after "họp với" that name no contact: groups, companies, family members, apps
+_NOT_A_CONTACT = re.compile(r"(?:Ban|Phòng|Bộ|Công|Cty|Team|Nhóm|Khối|Sở|Trung|Đội|Lớp|Tổ|Hội|Khách|Đối|Đoàn|Viện|Trường|"
+                            r"Mẹ|Má|Bố|Ba|Cha|Tía|Ông|Bà|Vợ|Chồng|Con|Zalo|Zoom|Google|Teams|Meet|Skype|Messenger|"
+                            r"Facebook|Viber)\b")
+_TITLE_NAME = re.compile(r"((?:thầy|cô|chị|anh|em|con|bạn|ông|bà|chú|bác|sếp|mr\.?|mrs\.?|ms\.?)\s+)?([A-ZĐ]\w*)\s*$")
+
+
+def meet_person_said(text: str) -> bool:
+    """A person met is named ("họp với chị Lan", "phòng có anh Tuấn"); not "họp với Ban giám đốc", "nói chuyện với
+    Mẹ", "họp với Phòng Kế toán", "gọi video với Zalo". A title before the name keeps it ("chị Ba", "bác Tư")."""
+    for m in _MEET_PERSON.finditer(text):
+        head = re.sub(r"\s+(?:họp|gặp)$", "", m.group(0))
+        tn = _TITLE_NAME.search(head)
+        if tn is None or tn.group(1) or not _NOT_A_CONTACT.match(tn.group(2)):
+            return True
+    return False
 
 
 # Vietnamese airports (IATA) and how their cities are said
@@ -296,7 +326,7 @@ class Round30Rules:
             return None
         if target == "video_meeting.join" and self.meetings_listed:
             return None
-        if not _MEET_PERSON.search(self.text) or not self._once30("meeting_contacts"):
+        if not meet_person_said(self.text) or not self._once30("meeting_contacts"):
             return None
         from .rules import RuleAction
         return RuleAction("meeting_contacts", "insert", call={"name": "contacts.search", "arguments": {}},
@@ -330,7 +360,7 @@ class Round30Rules:
             new.pop("near")
             families.append("near_seq")
         if "bus_not_train" in self.enabled and name == "train_bus_tickets.search" and args.get("type") == "train" \
-                and _COACH_WORD.search(self.text) and not _TRAIN_WORD.search(self.text):
+                and _COACH_WORD.search(_RIDE_WORDS.sub(" ", self.text)) and not _TRAIN_WORD.search(self.text):
             new["type"] = "bus"
             families.append("bus_not_train")
         if "flight_code" in self.enabled and name == "flights.search":

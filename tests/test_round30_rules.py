@@ -183,3 +183,42 @@ def test_flight_code():
     # two cities said besides the origin: no guess
     assert _rules("Đi Quy Nhơn hay Nha Trang cũng được").before(
         _call("flights.search", origin="HAN", destination="QNX", date="2026-12-10")) is None
+
+
+# --- round 32: near misses the round-30 rules used to get wrong --------------------------------------------------------
+def test_day_filter_two_weekdays_is_a_choice():
+    today = date(2026, 12, 8)  # Tuesday
+
+    def day(text):
+        return one_named_day(text, today, days_of_month, resolve_day)
+    assert day("chủ nhật này hay chủ nhật sau mới có đám cưới") is None
+    assert day("thứ tư hoặc thứ năm em rảnh hơn") is None
+    assert day("sáng mai hay chiều mai cũng được") == date(2026, 12, 9)  # one day, two parts of it
+
+
+def test_servings_kept_when_people_are_counted_another_way():
+    call = _call("recipes.search", query="bún bò", servings=2)
+    for text in ("Nấu bún bò cho hai vợ chồng", "Bún bò cho ba mẹ con ăn tối", "Nấu bún bò cho hai đứa nhỏ",
+                 "Làm bún bò đãi 6 khách", "Nấu bún bò cho bốn thôi", "Bún bò đủ cho năm, nhé"):
+        assert _rules(text).before(call) is None, text
+    assert _rules("Nấu bún bò thật ngon").before(call).call["arguments"] == {"query": "bún bò"}
+    assert _rules("Nấu bún bò cho bé ăn dặm").before(call) is not None  # no count said
+
+
+def test_bus_not_train_leaves_trains_and_rides_to_the_station():
+    call = _call("train_bus_tickets.search", origin="Huế", destination="Vinh", date="2026-12-09", type="train")
+    for text in ("Vé xe lửa đi Vinh sáng mai", "Mua vé đường sắt đi Vinh", "Đặt vé đi Vinh rồi gọi xe ra bến giúp mình",
+                 "Mua vé đi Vinh, nhớ bắt xe tới bến sớm"):
+        assert _rules(text).before(call) is None, text
+    assert _rules("Đặt vé xe giường nằm đi Vinh").before(call).call["arguments"]["type"] == "bus"
+
+
+def test_meeting_contacts_not_for_groups_family_or_apps():
+    meetings = _call("video_meeting.list_meetings")
+    for text in ("Mai họp với Ban điều hành lúc mấy giờ", "Chiều nay họp với Phòng Nhân sự lúc nào",
+                 "Tối nay gọi video với Mẹ lúc mấy giờ", "Mai họp với Zoom bên kia mấy giờ",
+                 "Mai họp với Nhóm Sao Mai lúc nào"):
+        assert _rules(text).before(meetings) is None, text
+    assert _rules("Mai họp với chị Ba lúc mấy giờ").before(meetings).kind == "insert"  # a title keeps the name
+    assert _rules("Mai gặp anh Khôi Nguyên lúc mấy giờ").before(meetings) is None  # no "với": as before
+    assert _rules("Mai họp với Khôi Nguyên lúc mấy giờ").before(meetings).kind == "insert"

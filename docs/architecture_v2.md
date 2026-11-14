@@ -270,3 +270,60 @@ Offline replay against the round-29 rule set (scripts/rule_gates.py replay, CPU,
 
 Most families block a call the app would turn down anyway (the turned-down call would count as an extra call in the
 score) or fix an argument whose convention the history turns show; none is keyed to a sample.
+
+## Round 31: the organisers' history turns as a measuring set
+
+Every assistant turn of a conversation history is an organiser answer: the calls made for the user turn before it,
+with their results. Training learns the final request only, so these turns (public 1,299, train 3,491) are labelled
+real requests that nothing was tuned on. `eval/history_check.py` answers each one as a request of its own (same
+context, the earlier turns as history) with the full agent. The app state of a history turn is not shipped, so a
+replay environment checks the schema with the split's own zaic_tools and returns the recorded result of the answer
+call a call matches (scoring rules); a call that matches nothing gets a stand-in and counts as wrong. Score: F1
+without the hash.
+
+Gold check (oracle model, the answer calls replayed through guard and rules, no GPU): public 98.2 %, train 99.0 %
+exact before round 31. The misses were rules disagreeing with the organisers on these simpler turns, plus two
+labels whose arguments the catalog does not have and three asks naming two parameters (ask_max_params = 1, every
+one of the 217 final-request asks names one). Each rule that acted was checked against all organiser answers
+(final requests and history turns):
+
+| rule | organiser answers that agree / disagree | decision |
+|---|---|---|
+| empty_relax | 0 / 14 (empty filtered read, then stop); on the 1,545 finals it lowers train_0640 and lifts train_1031 (it rescues a day_filter miss) | off by default; public decides (cell 33C) |
+| day_filter (rand batch) | 78 / 13 | kept |
+| near_seq (seq batch) | 12 / 2 | kept |
+| produce before robot_vacuum.start | finals 17 / 2, history 13 / 11 | kept |
+| produce before an ID ask with no read anywhere | history asks directly 10 times | kept (finals read first) |
+| symbol_first | history quotes the symbol at once 10 times (the symbol is not in anything the agent sees) | kept |
+
+After round 31: public 98.6 %, train 99.1 % exact under the oracle. Nb18 cell 33C runs it12 on the public turns and
+on the turns of the 374 dev and unseen requests, and vote5 with the round-31 rules on v4_gate and public.
+
+## Round 32: rules that block and let the model pick again are off; four rules narrowed
+
+Public patches isolated the round-30 rules from run-to-run drift (about 17 to 21 answers move between two runs of the
+same code): the answers the rules changed were swapped into an already scored file, nothing else.
+
+| public file | score |
+|---|---|
+| vote5, round-29 rules | 71.74 |
+| + 16 round-30 rule answers | 71.52 |
+| + 14 of them, without the sell_held and the wallet_short answer | **71.82** |
+
+Both left-out answers come from a block: the rule stopped a call the app would turn down, and the model's next pick
+was wrong in another way (another symbol sold, another amount paid). sell_held and wallet_short are off by default
+(code kept, `agent.rules` can name them), like empty_relax since round 31.
+
+Near misses (invented sentences close to what each rule looks for) showed four rules acting where they should not:
+
+| rule | wrong fire | change |
+|---|---|---|
+| day_filter | "chủ nhật này hay chủ nhật sau" gave one day | two weekday mentions are a choice: no date |
+| servings_unsaid | dropped servings after "hai vợ chồng", "ba mẹ con", "hai đứa nhỏ", "3 khách", "nấu cho bốn" | a count before a family / guest word, or "cho / đủ / đãi" + a count, keeps servings |
+| bus_not_train | "xe lửa", "đường sắt" (trains) and "gọi xe ra bến" (a ride) set type=bus | train words added; a ride to the station is not a coach |
+| meeting_contacts | "họp với Ban giám đốc", "Phòng Kế toán", "nói chuyện với Mẹ", "Zalo" | groups, family words and apps after "với" are not contacts unless a title precedes ("chị Ba") |
+
+Checks: the oracle run on the organisers' history turns is unchanged turn by turn (public 98.6 %, train 99.1 %
+exact); the replay of the gold, dev and unseen runs and of the vote5 public answers changes no answer except
+public_0516 (sell_held). Nb18 cell 33C (round 32) runs the history turns and vote5 with the r32 rules on real, v4_gate
+and public; public_r32_vote5.jsonl is the Docker candidate.

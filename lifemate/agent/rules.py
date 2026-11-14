@@ -42,8 +42,10 @@ by default until measured):
     no_repeat         a read made again with the same arguments in this turn     gold: 0 repeats in all turns
                       is not executed (block)
     empty_relax       a read whose lists all came back empty, called with        gold: reads almost never come
-                      optional filters only, is run once more with no argument   back empty (4 in all gold)
-                      (it lists everything) right after it (after)
+                      optional filters only, is run once more with no argument   back empty (4 in all gold).
+                      (it lists everything) right after it (after)               OFF by default since round 31: the
+                                                                                 14 history answers with an empty
+                                                                                 filtered read never read again
     weather_more      weather_branch also accepts a one-word "giữ ..." branch    -
                       (ASR: "giữ nghiêm" for "giữ nguyên") and also blocks reads
                       once the weather picked the empty branch

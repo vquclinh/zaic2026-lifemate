@@ -67,7 +67,7 @@ class GuardSection:
 
 
 DEFAULT_RULES = ("produce", "no_reread", "weather_branch", "superlative_tie", "span_minutes", "day_of_month",
-                 "unique_match", "origin_location", "no_repeat", "empty_relax", "weather_more", "event_end",
+                 "unique_match", "origin_location", "no_repeat", "weather_more", "event_end",
                  "days_hours", "wallet_branch", "meeting_no_join",
                  "known_email", "threshold_hint", "weather_pick", "failed_relist", "capacity_check",
                  "already_done", "checkout_empty", "alert_offset", "stop_retry", "order_checkout",
@@ -78,10 +78,18 @@ DEFAULT_RULES = ("produce", "no_reread", "weather_branch", "superlative_tie", "s
                  "meeting_list_ask", "meeting_time", "calc_clock", "note_list_first", "note_tie_ask",
                  "arm_mode_ask", "lottery_number_ask", "unit_dimension",
                  "package_tie_ask", "meeting_start_ask", "goal_steps_ask", "reward_tie_ask",
-                 "transfer_source", "day_filter", "route_number", "sell_held", "wallet_short", "id_kind", "cart_only",
+                 "transfer_source", "day_filter", "route_number", "id_kind", "cart_only",
                  "servings_unsaid", "near_seq", "meeting_contacts", "bus_not_train",
                  "flight_code")
-# = all of agent/rules.py RULE_NAMES (tests/test_round13.py checks it): the seven of round 12 (public 67.70), the
+# Round 32: sell_held and wallet_short are OFF by default too (code kept). Both block a call and let the model pick
+# again, and on public the new pick was worse in the one answer each changed: sell_held made the model sell another
+# symbol after the block, wallet_short made it pay a different amount. A public patch with all round-30 answers but
+# those two scored 71.82, the same patch with them 71.52 (vote5 base 71.74).
+# Round 31: empty_relax is OFF by default (the code stays, agent.rules can name it). On the organisers' answers it never
+# holds: 14 history turns (train 8, public 6) read with a filter, got nothing and stopped, none read again without the
+# filter. On the 1,545 train answers it lowers train_0640 and lifts train_1031 (a day_filter miss it rescues), net 0
+# (eval/history_check.py, oracle run; nb18 cell 33C measures it on public).
+# Otherwise = all of agent/rules.py RULE_NAMES (tests/test_round13.py checks it): the seven of round 12 (public 67.70), the
 # four of round 14 (public 68.85; dev/unseen losses were run-to-run drift with no rule in the trace) and event_end of
 # round 16 (end = start + 1 h on calendar events of the "seq2" data batch) and days_hours of round 17 (a stay said in
 # days, sent as hours = the number of days), wallet_branch (the follow-up of the bill branch that was paid),

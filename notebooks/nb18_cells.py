@@ -3055,6 +3055,9 @@ ADAPTER30 = f'{ADAPTERS}/grpo10_it12'
 if not os.path.isfile(f'{ADAPTER30}/adapter_config.json'):
     ensure_drive(); os.makedirs(ADAPTER30, exist_ok=True)
     subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/grpo10_it12/', ADAPTER30 + '/'], check=True)
+ensure_drive(); os.makedirs(f'{OUT_ROOT}/round4', exist_ok=True)   # a fresh runtime has no round4 copy
+for f in ('v4_gate_set.tgz', 'v4_gate_noisy_cache.jsonl'):
+    subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/round4/{f}', f'{OUT_ROOT}/round4/'], check=True)
 if not os.path.isdir(f'{SYN}/v4_gate'):
     os.makedirs(SYN, exist_ok=True); subprocess.run(['tar', 'xzf', f'{OUT_ROOT}/round4/v4_gate_set.tgz', '-C', SYN], check=True)
 import sys; sys.path.insert(0, f'{REPO}/eval'); import real_gain
@@ -3141,6 +3144,114 @@ lines += ['', 'Keep the rules when the real gain is not negative and v4_gate is 
 open(f'{R30}/eval.md', 'w').write('\n'.join(lines) + '\n'); sync('round30')
 print('\n'.join(lines))
 from google.colab import files; files.download(f'{R30}/eval.md')
+
+
+# ===================================================================================================================
+# CELL 33C · nb18_history (H100 / A100 ~70-100 min, resumable; NOT while another cell uses the GPU; ONLY after cell 33B)
+#   Round 32 system = vote5 + the default rules of r32: empty_relax, sell_held and wallet_short OFF (public patches:
+#   the two block rules lowered the one answer each changed; D = vote5 r28 + the other round-30 answers = 71.82), and
+#   day_filter / servings_unsaid / bus_not_train / meeting_contacts narrowed (near misses, no change on any replay).
+#   Part 1: the organisers' history turns answered as requests (eval/history_check.py), it12 greedy with the r32
+#   rules, on the 1,299 public turns and the 895 turns of the 374 real (dev + unseen) requests. Diagnosis only.
+#   Part 2: vote5 with the r32 rules on real, v4_gate and public, against cell 33 (vote5, round-29 rules: public 71.74)
+#   and cell 33B (vote5, round-30 rules).
+#   -> runs/round32/eval.md (SEND), runs/round32/history_rows.zip (SEND: per-turn rows, organiser text, keep private),
+#      runs/submission/public_r32_vote5.jsonl (the Docker candidate: submit it)
+# ===================================================================================================================
+import collections, glob, json, zipfile
+R28, R30, R32, SUB = f'{OUT_ROOT}/round28', f'{OUT_ROOT}/round30', f'{OUT_ROOT}/round32', f'{OUT_ROOT}/submission'
+SQ = f'{R28}/squeeze'
+for name in ('round28', 'round30', 'round32', 'submission'):
+    restore(name)
+os.makedirs(R32, exist_ok=True); LOG = f'{R32}/run.log'
+assert os.path.isfile(f'{REPO}/eval/history_check.py'), 'run nb17 cell 1 (pull) first: the repo is older than r31'
+assert '"route_number", "sell_held"' not in open(f'{REPO}/lifemate/config.py').read(), \
+    'run nb17 cell 1 (pull) first: the repo is older than r32 (sell_held still on by default)'
+assert os.path.isfile(f'{R28}/asr_real.jsonl') and os.path.isfile(f'{SUB}/public_asr_cache.jsonl'), 'run cells 30 and 33 first'
+assert os.path.isfile(f'{R30}/v4_gate_vote5/report.md') and os.path.isfile(f'{R30}/real_vote5/report.md'), \
+    'run cell 33B first (its vote5 runs are a base of part 2)'
+ADAPTER32 = f'{ADAPTERS}/grpo10_it12'
+if not os.path.isfile(f'{ADAPTER32}/adapter_config.json'):
+    ensure_drive(); os.makedirs(ADAPTER32, exist_ok=True)
+    subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/grpo10_it12/', ADAPTER32 + '/'], check=True)
+ensure_drive(); os.makedirs(f'{OUT_ROOT}/round4', exist_ok=True)   # a fresh runtime has no round4 copy
+for f in ('v4_gate_set.tgz', 'v4_gate_noisy_cache.jsonl'):
+    subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/round4/{f}', f'{OUT_ROOT}/round4/'], check=True)
+if not os.path.isdir(f'{SYN}/v4_gate'):
+    os.makedirs(SYN, exist_ok=True); subprocess.run(['tar', 'xzf', f'{OUT_ROOT}/round4/v4_gate_set.tgz', '-C', SYN], check=True)
+
+# -- part 1: history turns ------------------------------------------------------------------------------------------
+HIST32 = {'public': ('/content/data/public_test', '', f'{SUB}/public_asr_cache.jsonl',
+                     '/content/data/train/train_tools_catalog.json', 'public history turns (it12 greedy, r32 rules)'),
+          'real': ('/content/data/train', f'--ids {R28}/real_ids.txt', f'{R28}/asr_real.jsonl',
+                   '/content/data/public_test/public_test_tools_catalog.json',
+                   'history turns of the 374 dev + unseen requests (it12 greedy, r32 rules)')}
+for key, (data, ids, cache, other, title) in HIST32.items():
+    out = f'{R32}/hist_{key}'
+    if not os.path.isfile(f'{out}/report.md'):
+        sh(f'python eval/history_check.py --data {data} --config {CFG} {ids} --asr-cache {cache} --out {out} '
+           f'--other-catalog {other} --traces --title "{title}" --set {flags(adapter_flags(ADAPTER32))}',
+           f'history turns {key}')
+        sync('round32')
+
+# -- part 2: vote5 with the r32 rules ---------------------------------------------------------------------------------
+import sys; sys.path.insert(0, f'{REPO}/eval'); import real_gain
+VOTE32 = adapter_flags(ADAPTER32) + ['agent.candidates=5']
+RUN32 = {'real': ('/content/data/train', f'--ids {R28}/real_ids.txt', f'{R28}/asr_real.jsonl'),
+         'v4_gate': (f'{SYN}/v4_gate', '', f'{OUT_ROOT}/round4/v4_gate_noisy_cache.jsonl')}
+for set_name, (data, ids, cache) in RUN32.items():
+    out = f'{R32}/{set_name}_vote5'
+    if not os.path.isfile(f'{out}/report.md'):
+        sh(f'python eval/run_eval.py --data {data} --config {CFG} {ids} --out {out} --asr-cache {cache} '
+           f'--set {flags(VOTE32)}', f'eval {set_name} vote5 (r32 rules)')
+        sync('round32')
+PUB32 = f'{SUB}/public_r32_vote5.jsonl'
+if not os.path.isfile(PUB32):
+    sh(f'python -m lifemate.runtime.predict --data /content/data/public_test --config {CFG} '
+       f'--asr-cache {SUB}/public_asr_cache.jsonl --out {PUB32}.partial --set {flags(VOTE32)}', 'public vote5 (r32 rules)')
+    os.replace(f'{PUB32}.partial', PUB32)
+    sync('submission')
+
+
+def v4_delta32(old_run, new_run):
+    old, new = real_gain.pooled([old_run]), real_gain.pooled([new_run])
+    return 100 * (sum(new.values()) - sum(old.values())) / len(old)
+
+
+def fires32(run):
+    n = collections.Counter()
+    for f in glob.glob(f'{run}/logs/*.json'):
+        steps = (json.load(open(f)).get('trace') or {}).get('steps') or []
+        n.update({r for s in steps if isinstance(s.get('rule'), dict) for r in str(s['rule'].get('rule', '')).split('+')})
+    return dict(sorted(n.items()))
+
+
+key32 = lambda r: json.dumps(r.get('tool_calls'), sort_keys=True, ensure_ascii=False)  # noqa: E731
+v5_32 = {json.loads(l)['id']: json.loads(l) for l in open(PUB32)}
+lines = ['# Round 32: history turns as requests, and vote5 with the r32 rules', '']
+for key in HIST32:
+    lines += [open(f'{R32}/hist_{key}/report.md').read().replace('\n# ', '\n## ').replace('# ', '## ', 1), '']
+V5_32 = real_gain.pooled([f'{R32}/real_vote5'])
+lines += ['## vote5 with the r32 rules', '', *real_gain.HEADER,
+          real_gain.line('vote5 r32 vs vote5 r29 rules (cell 33)', real_gain.gain(real_gain.pooled([f'{SQ}/real_vote5']), V5_32)),
+          real_gain.line('vote5 r32 vs vote5 r30 rules (cell 33B)', real_gain.gain(real_gain.pooled([f'{R30}/real_vote5']), V5_32)),
+          '', f'v4_gate: vote5 r32 {v4_delta32(f"{SQ}/v4_gate_vote5", f"{R32}/v4_gate_vote5"):+.2f} vs vote5 r29 rules, '
+          f'{v4_delta32(f"{R30}/v4_gate_vote5", f"{R32}/v4_gate_vote5"):+.2f} vs vote5 r30 rules', '',
+          f'rules that acted, real: {fires32(f"{R32}/real_vote5")}', f'rules that acted, v4_gate: {fires32(f"{R32}/v4_gate_vote5")}', '']
+for ref in ('public_r28_vote5.jsonl', 'public_r30_vote5_rules.jsonl'):
+    if os.path.isfile(f'{SUB}/{ref}'):
+        old = {json.loads(l)['id']: json.loads(l) for l in open(f'{SUB}/{ref}')}
+        changed = sorted(i for i in v5_32 if key32(v5_32[i]) != key32(old.get(i, {})))
+        lines += [f'public: {len(changed)} of {len(v5_32)} answers differ from {ref}: {", ".join(changed)}']
+open(f'{R32}/eval.md', 'w').write('\n'.join(lines) + '\n')
+with zipfile.ZipFile(f'{R32}/history_rows.zip', 'w', zipfile.ZIP_DEFLATED) as z:
+    for key in HIST32:
+        for f in ('rows.jsonl', 'traces.jsonl'):
+            if os.path.isfile(f'{R32}/hist_{key}/{f}'):
+                z.write(f'{R32}/hist_{key}/{f}', f'{key}_{f}')
+sync('round32')
+print('\n'.join(lines))
+from google.colab import files; files.download(f'{R32}/eval.md'); files.download(f'{R32}/history_rows.zip')
 
 
 # ===================================================================================================================
