@@ -67,7 +67,7 @@ class GuardSection:
 
 
 DEFAULT_RULES = ("produce", "no_reread", "weather_branch", "superlative_tie", "span_minutes", "day_of_month",
-                 "unique_match", "origin_location", "no_repeat", "weather_more", "event_end",
+                 "unique_match", "origin_location", "no_repeat", "empty_relax", "weather_more", "event_end",
                  "days_hours", "wallet_branch", "meeting_no_join",
                  "known_email", "threshold_hint", "weather_pick", "failed_relist", "capacity_check",
                  "already_done", "checkout_empty", "alert_offset", "stop_retry", "order_checkout",
@@ -85,10 +85,12 @@ DEFAULT_RULES = ("produce", "no_reread", "weather_branch", "superlative_tie", "s
 # again, and on public the new pick was worse in the one answer each changed: sell_held made the model sell another
 # symbol after the block, wallet_short made it pay a different amount. A public patch with all round-30 answers but
 # those two scored 71.82, the same patch with them 71.52 (vote5 base 71.74).
-# Round 31: empty_relax is OFF by default (the code stays, agent.rules can name it). On the organisers' answers it never
-# holds: 14 history turns (train 8, public 6) read with a filter, got nothing and stopped, none read again without the
-# filter. On the 1,545 train answers it lowers train_0640 and lifts train_1031 (a day_filter miss it rescues), net 0
-# (eval/history_check.py, oracle run; nb18 cell 33C measures it on public).
+# Round 33: empty_relax is ON again. Round 31 turned it off because 14 history turns never read again without the
+# filter, but the history turns follow other conventions than the final answers (cell 33C: e.g. contacts.search in the
+# early batch is empty in 55 of 55 history turns and has a query in 143 of 143 final answers), so they cannot judge a
+# rule. On public the r32 run (off) changed 15 answers that empty_relax had made: without the full list the model
+# shortens the misheard name and searches again, gives up, or invents a value; the run lost 0.57 against the patch with
+# the same rules and empty_relax on. On the 1,545 train answers: net 0 (train_0640 lower, train_1031 higher).
 # Otherwise = all of agent/rules.py RULE_NAMES (tests/test_round13.py checks it): the seven of round 12 (public 67.70), the
 # four of round 14 (public 68.85; dev/unseen losses were run-to-run drift with no rule in the trace) and event_end of
 # round 16 (end = start + 1 h on calendar events of the "seq2" data batch) and days_hours of round 17 (a stay said in

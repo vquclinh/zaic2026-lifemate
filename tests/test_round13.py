@@ -29,7 +29,7 @@ from lifemate.prompt import IdIndex, PromptBuilder
 # rules are the default
 # =====================================================================================================================
 def test_rules_on_by_default_and_can_be_switched_off():
-    off = {"empty_relax", "sell_held", "wallet_short"}  # rounds 31-32: off by default (config.py says why)
+    off = {"sell_held", "wallet_short"}  # round 32: off by default (config.py says why)
     assert tuple(DEFAULT_RULES) == tuple(r for r in RULE_NAMES if r not in off)
     assert load_config(None).agent.rules == [r for r in RULE_NAMES if r not in off]
     assert load_config(None, ["agent.rules=[]"]).agent.rules == []

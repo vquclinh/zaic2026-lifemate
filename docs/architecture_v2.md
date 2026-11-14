@@ -327,3 +327,27 @@ Checks: the oracle run on the organisers' history turns is unchanged turn by tur
 exact); the replay of the gold, dev and unseen runs and of the vote5 public answers changes no answer except
 public_0516 (sell_held). Nb18 cell 33C (round 32) runs the history turns and vote5 with the r32 rules on real, v4_gate
 and public; public_r32_vote5.jsonl is the Docker candidate.
+
+## Round 33: empty_relax on again; the history turns cannot judge a rule
+
+Cell 33C answered the organisers' history turns with it12: 70.4 % exact on public, 71.2 % on the turns of the 374 real
+requests. Most of the misses are conventions, not errors: the history turns are written with other argument habits
+than the final answers, which are what is scored. Counted on train:
+
+| tool (batch) | final answers | history turns |
+|---|---|---|
+| contacts.search (early) | query in 143 of 143 | empty in 55 of 55 |
+| smart_home.get_status (early) | no argument in 69 of 69 | room in 101 of 102 |
+| tasks.list (rand) | no argument in 14 of 14 | status in 34 of 57 |
+| alarm.create (rand) | label in 1 of 21 | label in 25 of 36 |
+| banking.transfer (rand) | note in 1 of 12 | note in 18 of 24 |
+
+The history assistant also asks for a confirmation in words before acting ("em đặt luôn nhé?"), which the final
+answers never do. Two consequences: training on the history turns would teach conventions that contradict the
+scored answers (closed), and the round-31 evidence against empty_relax (14 history turns) does not hold.
+
+The r32 public run (empty_relax off) scored 71.25, against 71.82 for the patch with the same rules and empty_relax on.
+Of its answers that differ from the vote5 run of round 28, 15 are reads empty_relax had relaxed: without the full
+list the model shortens a misheard event or contact name and searches again, stops before booking, or invents a phone
+number. empty_relax is on again (sell_held and wallet_short stay off). Nb18 cell 33D runs vote5 with the r33 rules on
+real and public; public_r33_vote5.jsonl is the Docker candidate.

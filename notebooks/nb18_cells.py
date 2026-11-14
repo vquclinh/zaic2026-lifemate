@@ -3255,6 +3255,82 @@ from google.colab import files; files.download(f'{R32}/eval.md'); files.download
 
 
 # ===================================================================================================================
+# CELL 33D · nb18_relax (H100 / A100 ~40-60 min, resumable; NOT while another cell uses the GPU; ONLY after cell 33C)
+#   Round 33 system = round 32 with empty_relax ON again (config.py says why: the history turns that turned it off follow
+#   other conventions than the final answers, and the r32 public run lost 0.57 without it). vote5 on real (and v4_gate
+#   when the rule acted there in cell 33B) and public, against cell 33C (r32, off) and cell 33B (r30 rules, on).
+#   -> runs/round33/eval.md (SEND), runs/submission/public_r33_vote5.jsonl (the Docker candidate: submit it)
+# ===================================================================================================================
+import collections, glob, json
+R28, R30, R32, R33, SUB = (f'{OUT_ROOT}/{d}' for d in ('round28', 'round30', 'round32', 'round33', 'submission'))
+for name in ('round28', 'round30', 'round32', 'round33', 'submission'):
+    restore(name)
+os.makedirs(R33, exist_ok=True); LOG = f'{R33}/run.log'
+assert '"no_repeat", "empty_relax"' in open(f'{REPO}/lifemate/config.py').read(), \
+    'run nb17 cell 1 (pull) first: the repo is older than r33 (empty_relax still off by default)'
+assert os.path.isfile(f'{R32}/real_vote5/report.md'), 'run cell 33C first (its vote5 runs are the base here)'
+ADAPTER33 = f'{ADAPTERS}/grpo10_it12'
+if not os.path.isfile(f'{ADAPTER33}/adapter_config.json'):
+    ensure_drive(); os.makedirs(ADAPTER33, exist_ok=True)
+    subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/adapters/grpo10_it12/', ADAPTER33 + '/'], check=True)
+ensure_drive(); os.makedirs(f'{OUT_ROOT}/round4', exist_ok=True)
+for f in ('v4_gate_set.tgz', 'v4_gate_noisy_cache.jsonl'):
+    subprocess.run(['rsync', '-a', f'{DRIVE_RUNS}/round4/{f}', f'{OUT_ROOT}/round4/'], check=True)
+if not os.path.isdir(f'{SYN}/v4_gate'):
+    os.makedirs(SYN, exist_ok=True); subprocess.run(['tar', 'xzf', f'{OUT_ROOT}/round4/v4_gate_set.tgz', '-C', SYN], check=True)
+import sys; sys.path.insert(0, f'{REPO}/eval'); import real_gain
+VOTE33 = adapter_flags(ADAPTER33) + ['agent.candidates=5']
+
+
+def fires33(run, rule):
+    n = 0
+    for f in glob.glob(f'{run}/logs/*.json'):
+        steps = (json.load(open(f)).get('trace') or {}).get('steps') or []
+        n += any(isinstance(s.get('rule'), dict) and rule in str(s['rule'].get('rule', '')).split('+') for s in steps)
+    return n
+
+
+ER_V4 = fires33(f'{R30}/v4_gate_vote5', 'empty_relax')
+RUN33 = {'real': ('/content/data/train', f'--ids {R28}/real_ids.txt', f'{R28}/asr_real.jsonl')}
+if ER_V4:  # the rule acted on v4_gate in cell 33B: measure it there too
+    RUN33['v4_gate'] = (f'{SYN}/v4_gate', '', f'{OUT_ROOT}/round4/v4_gate_noisy_cache.jsonl')
+for set_name, (data, ids, cache) in RUN33.items():
+    out = f'{R33}/{set_name}_vote5'
+    if not os.path.isfile(f'{out}/report.md'):
+        sh(f'python eval/run_eval.py --data {data} --config {CFG} {ids} --out {out} --asr-cache {cache} '
+           f'--set {flags(VOTE33)}', f'eval {set_name} vote5 (r33 rules)')
+        sync('round33')
+PUB33 = f'{SUB}/public_r33_vote5.jsonl'
+if not os.path.isfile(PUB33):
+    sh(f'python -m lifemate.runtime.predict --data /content/data/public_test --config {CFG} '
+       f'--asr-cache {SUB}/public_asr_cache.jsonl --out {PUB33}.partial --set {flags(VOTE33)}', 'public vote5 (r33 rules)')
+    os.replace(f'{PUB33}.partial', PUB33)
+    sync('submission')
+
+key33 = lambda r: json.dumps(r.get('tool_calls'), sort_keys=True, ensure_ascii=False)  # noqa: E731
+V5_33 = real_gain.pooled([f'{R33}/real_vote5'])
+lines = ['# Round 33: vote5 with empty_relax on again', '', *real_gain.HEADER,
+         real_gain.line('vote5 r33 vs vote5 r32 (cell 33C, empty_relax off)',
+                        real_gain.gain(real_gain.pooled([f'{R32}/real_vote5']), V5_33)),
+         real_gain.line('vote5 r33 vs vote5 r30 rules (cell 33B)', real_gain.gain(real_gain.pooled([f'{R30}/real_vote5']), V5_33)),
+         '', f'empty_relax acted on {fires33(f"{R33}/real_vote5", "empty_relax")} real requests; '
+         f'on {ER_V4} v4_gate requests in cell 33B']
+if 'v4_gate' in RUN33:
+    old, new = real_gain.pooled([f'{R32}/v4_gate_vote5']), real_gain.pooled([f'{R33}/v4_gate_vote5'])
+    lines += [f'v4_gate: vote5 r33 {100 * (sum(new.values()) - sum(old.values())) / len(old):+.2f} vs vote5 r32']
+v5_33 = {json.loads(l)['id']: json.loads(l) for l in open(PUB33)}
+for ref in ('public_r28_vote5.jsonl', 'public_r32_vote5.jsonl'):
+    if os.path.isfile(f'{SUB}/{ref}'):
+        old = {json.loads(l)['id']: json.loads(l) for l in open(f'{SUB}/{ref}')}
+        changed = sorted(i for i in v5_33 if key33(v5_33[i]) != key33(old.get(i, {})))
+        lines += [f'public: {len(changed)} of {len(v5_33)} answers differ from {ref}: {", ".join(changed)}']
+open(f'{R33}/eval.md', 'w').write('\n'.join(lines) + '\n')
+sync('round33')
+print('\n'.join(lines))
+from google.colab import files; files.download(f'{R33}/eval.md'); files.download(PUB33)
+
+
+# ===================================================================================================================
 # CELL 34 · nb18_docker_bundle (A100 / H100 ~15-25 min; NOT while another cell uses the GPU; once the kept system is
 #   chosen): what the Docker image needs, and a check that it runs the same as the submissions.
 #   1. configs/system_final.yaml (scripts/make_final_config.py): the recogniser config of every submission
