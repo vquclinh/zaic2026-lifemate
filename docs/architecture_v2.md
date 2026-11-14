@@ -351,3 +351,12 @@ Of its answers that differ from the vote5 run of round 28, 15 are reads empty_re
 list the model shortens a misheard event or contact name and searches again, stops before booking, or invents a phone
 number. empty_relax is on again (sell_held and wallet_short stay off). Nb18 cell 33D runs vote5 with the r33 rules on
 real and public; public_r33_vote5.jsonl is the Docker candidate.
+
+## Round 34: routing requests by kind (a check before any build)
+
+`eval/route_check.py` asks whether sending one kind of request to another finished run would beat r33. Kinds are
+known at inference: the data batch, the history length, the heard request's length, the planner's mode, the number
+of apps it planned and the first one. Routes are chosen on one half of the 374 real requests and scored on the other,
+then the halves swap, one feature at a time; a route needs a 3-point lead over at least 15 requests of the choosing
+half. Nb18 cell 33E runs it on every real run folder of cells 30 to 33D (CPU only). A routed system is built only if a
+feature's cross-checked gain is clearly above zero.

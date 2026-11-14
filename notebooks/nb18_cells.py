@@ -3331,6 +3331,35 @@ from google.colab import files; files.download(f'{R33}/eval.md'); files.download
 
 
 # ===================================================================================================================
+# CELL 33E · nb18_route (CPU, a few minutes; no GPU, can run beside anything): would routing requests by kind to another
+#   finished run beat r33? eval/route_check.py takes every run folder of cells 30-33D that answered all 374 real
+#   requests, chooses per kind (data batch, history length, request length, planner mode, planned apps, first planned
+#   app) the run that is clearly better on one half, scores that choice on the other half, and swaps the halves.
+#   A feature is worth building only if its cross-checked gain is clearly above 0 on both halves.
+#   -> runs/round34/route.md (SEND)
+# ===================================================================================================================
+import glob, os
+R34 = f'{OUT_ROOT}/round34'
+for name in ('round28', 'round30', 'round32', 'round33'):
+    restore(name)
+os.makedirs(R34, exist_ok=True); LOG = f'{R34}/run.log'
+BASE34 = f'{OUT_ROOT}/round33/real_vote5'
+assert os.path.isfile(f'{BASE34}/scores.jsonl'), 'run cell 33D first (r33 is the base)'
+runs34 = []
+for d in sorted(glob.glob(f'{OUT_ROOT}/round*/**/scores.jsonl', recursive=True)):
+    d = os.path.dirname(d)
+    if d == BASE34 or 'v4_gate' in d or sum(1 for _ in open(f'{d}/scores.jsonl')) < 374:
+        continue
+    runs34.append(f'--run {os.path.relpath(d, OUT_ROOT).replace("/", ":")}={d}')
+print(len(runs34), 'candidate runs')
+sh(f'python eval/route_check.py --data /content/data/train --base r33={BASE34} {" ".join(runs34)} --out {R34}/route.md',
+   'route check')
+sync('round34')
+print(open(f'{R34}/route.md').read())
+from google.colab import files; files.download(f'{R34}/route.md')
+
+
+# ===================================================================================================================
 # CELL 34 · nb18_docker_bundle (A100 / H100 ~15-25 min; NOT while another cell uses the GPU; once the kept system is
 #   chosen): what the Docker image needs, and a check that it runs the same as the submissions.
 #   1. configs/system_final.yaml (scripts/make_final_config.py): the recogniser config of every submission
