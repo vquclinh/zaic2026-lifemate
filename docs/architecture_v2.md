@@ -360,3 +360,16 @@ of apps it planned and the first one. Routes are chosen on one half of the 374 r
 then the halves swap, one feature at a time; a route needs a 3-point lead over at least 15 requests of the choosing
 half. Nb18 cell 33E runs it on every real run folder of cells 30 to 33D (CPU only). A routed system is built only if a
 feature's cross-checked gain is clearly above zero.
+
+Result: no feature gained on both halves (the nine runs score 78.8 to 80.5 on real), so no routed system was built.
+
+## Round 35: the final system on a 24 GB GPU, and the Docker bundle
+
+The kept system is r33: it12, vote5 (`agent.candidates=5`) and the default rules of `lifemate/config.py` (public
+71.85 for its own run). It had only run on A100 and H100 cards; the scoring GPU is an A30 with 24 GB. Nb18 cell 34S
+replaces notebook 12's config cell (which asks for more than 30 GB) on an L4, cell 34 writes the image's config with
+vote5 baked in and checks 40 public requests against public_r33_vote5.jsonl, and cell 35 runs the whole public split
+with that config alone, live recognition and the submission time limits, in four resumable parts. It reports peak GPU
+memory, seconds per request (mean, p99, max, deadline stops, margin to 30 s) and the answers that differ from the
+submitted file. An L4 has less memory than an A30 and about a third of its memory bandwidth, so passing there is a
+pessimistic check.

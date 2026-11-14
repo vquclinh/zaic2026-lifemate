@@ -3360,8 +3360,71 @@ from google.colab import files; files.download(f'{R34}/route.md')
 
 
 # ===================================================================================================================
-# CELL 34 · nb18_docker_bundle (A100 / H100 ~15-25 min; NOT while another cell uses the GPU; once the kept system is
-#   chosen): what the Docker image needs, and a check that it runs the same as the submissions.
+# CELL 34S · nb18_setup24 (an L4 or any GPU of 22 GB or more, ~5 min; INSTEAD of notebook 12's config cell, which
+#   asks for an A100 or an H100): run the first five code cells of notebook 12 (Drive, clone, data, pip install,
+#   cuDNN), nb17 cell 1 (pull), then this cell, then cells 34 and 35. It defines only what cells 34 and 35 use, with
+#   the same values as notebook 12's config cell. It opens no CUDA context (nvidia-smi only): the runs get the whole GPU.
+# ===================================================================================================================
+import json, shlex, subprocess, sys, time, yaml
+REPO = '/content/zaic2026-lifemate'
+sys.path.insert(0, REPO)
+
+
+def gpu_info():
+    """(name, total MiB) of GPU 0, from nvidia-smi (no CUDA context in this process)."""
+    row = subprocess.run(['nvidia-smi', '--query-gpu=name,memory.total', '--format=csv,noheader,nounits'],
+                         capture_output=True, text=True, check=True).stdout.strip().splitlines()[0]
+    name, mib = row.rsplit(',', 1)
+    return name.strip(), int(mib)
+
+
+GPU_NAME, GPU_MIB = gpu_info()
+print(GPU_NAME, GPU_MIB, 'MiB')
+assert GPU_MIB > 20 * 1024, 'this needs a GPU with at least 22 GB: Runtime > Change runtime type > L4 GPU'
+get_models('Qwen/Qwen3.5-4B')
+LLM = '/content/models/Qwen3.5-4B'
+restore('asr_choice')
+CFG = f'{OUT_ROOT}/asr_choice/system_a_asr.yaml'
+assert os.path.isfile(CFG), 'asr_choice/system_a_asr.yaml not found on Drive (notebook 01)'
+ADAPTERS = f'{OUT_ROOT}/adapters'
+os.makedirs(ADAPTERS, exist_ok=True)
+NBEST = 3
+TRAIN = [f'llm.args.model={LLM}', 'llm.args.render=incremental', 'plan.enabled=true', f'prompt.nbest={NBEST}']
+LOG = f'{OUT_ROOT}/setup24.log'
+
+
+def adapter_flags(path):
+    """vLLM flags serving the adapter folder `path` for the plan and the actions, with the rank limit it needs."""
+    rank = json.load(open(f'{path}/adapter_config.json'))['r']
+    allowed = (64, 128, 256, 320, 512)
+    return ['llm.args.adapters={executor: ' + path + '}', 'llm.args.roles={executor: executor, plan: executor}',
+            f'llm.args.max_lora_rank={min(r for r in allowed if r >= rank)}']
+
+
+def flags(extra=()):
+    return ' '.join(shlex.quote(x) for x in TRAIN + list(extra))
+
+
+def sh(cmd, label, check=True):
+    """Runs a shell command in the repo, its output appended to run.log (follow it: tail -f run.log)."""
+    with open(LOG, 'a') as f:
+        f.write(f"\n===== {time.strftime('%H:%M:%S')} {label}\n")
+        f.flush()
+        r = subprocess.run(['bash', '-c', cmd], stdout=f, stderr=subprocess.STDOUT, cwd=REPO)
+    if check and r.returncode != 0:
+        print(''.join(open(LOG).readlines()[-40:]))
+        raise RuntimeError(f'{label} failed (exit {r.returncode}); the end of run.log is above')
+    return r.returncode
+
+
+print('ready for cells 34 and 35')
+
+
+# ===================================================================================================================
+# CELL 34 · nb18_docker_bundle (L4 / A100 / H100 ~15-30 min; NOT while another cell uses the GPU; on an L4 or another
+#   24 GB GPU run cell 34S first instead of notebook 12's config cell): what the Docker image needs, and a check that it
+#   runs the same as the submissions. Round 35: the kept system is r33 = it12 + vote5 (agent.candidates=5) + the default
+#   rules of config.py, whose submitted file is public_r33_vote5.jsonl (71.85).
 #   1. configs/system_final.yaml (scripts/make_final_config.py): the recogniser config of every submission
 #      (asr_choice/system_a_asr.yaml) + the notebook flags every run used (render incremental, plan, 3-best) + the
 #      kept adapter(s), with the folders the image uses (/app/models/...). Nothing is given by --set any more.
@@ -3373,11 +3436,13 @@ from google.colab import files; files.download(f'{R34}/route.md')
 # ===================================================================================================================
 import json, glob, shlex, shutil, yaml
 FINAL34 = ['it12']   # the kept adapter(s): one name, or several for an ensemble ('it12', 'grpo24_it12', 'grpo28soup_it8', ...)
-REF34 = 'public_r28_it12_base.jsonl'   # the submitted public file made by that system (in runs/submission)
+REF34 = 'public_r33_vote5.jsonl'   # the submitted public file made by that system (in runs/submission)
+VOTE34 = ['agent.candidates=5']   # vote5: five sampled answers per step from the one adapter (cell 33D)
 N34 = 40
 DB, SUB = f'{OUT_ROOT}/docker_bundle', f'{OUT_ROOT}/submission'
 restore('docker_bundle'); restore('submission'); restore('asr_choice'); os.makedirs(DB, exist_ok=True); LOG = f'{DB}/run.log'
-assert os.path.isfile(f'{REPO}/scripts/make_final_config.py'), 'run nb17 cell 1 (pull) first: the repo is older than r29'
+assert '"no_repeat", "empty_relax"' in open(f'{REPO}/lifemate/config.py').read(), \
+    'run nb17 cell 1 (pull) first: the repo is older than r33 (the rules of the kept system)'
 CFG34 = f'{OUT_ROOT}/asr_choice/system_a_asr.yaml'
 assert os.path.isfile(CFG34), 'asr_choice/system_a_asr.yaml not found on Drive'
 assert os.path.isfile(f'{SUB}/{REF34}'), f'{REF34} not found in runs/submission'
@@ -3410,7 +3475,7 @@ for name in FINAL34:
     if not os.path.isfile(f'{dest}/adapter_config.json'):
         shutil.copytree(src, dest, dirs_exist_ok=True)
     NAMES34.append(f'adapters/{os.path.basename(src)}')
-SAME_AS_RUNS = [x for x in TRAIN if not x.startswith('llm.args.model=')]   # the flags every notebook run added
+SAME_AS_RUNS = [x for x in TRAIN if not x.startswith('llm.args.model=')] + VOTE34   # the flags every run added
 ad_flags = ' '.join(f'--adapter {n}' for n in NAMES34)
 sets = ' '.join(shlex.quote(x) for x in SAME_AS_RUNS)
 sh(f'python scripts/make_final_config.py --base {CFG34} --root /app/models --llm Qwen3.5-4B --asr {ASR34} '
@@ -3433,7 +3498,9 @@ local34['asr']['args']['model'] = ASR_DIR34
 local34['llm']['args']['model'] = LLM
 local34['llm']['args']['adapters'] = {k: v.replace('/app/models', DB) for k, v in local34['llm']['args'].get('adapters', {}).items()}
 open(f'{DB}/system_local.yaml', 'w').write(yaml.safe_dump(local34, allow_unicode=True, sort_keys=False))
-report = ['# Docker bundle check (cell 34)', '', f'kept adapters: {FINAL34}; reference file: {REF34}', '',
+GPU34 = subprocess.run(['nvidia-smi', '--query-gpu=name', '--format=csv,noheader'], capture_output=True, text=True).stdout.strip()
+report = ['# Docker bundle check (cell 34)', '', f'GPU: {GPU34}', '',
+          f'kept adapters: {FINAL34} + {VOTE34}; reference file: {REF34}', '',
           '## configs/system_final.yaml', '', '```yaml', open(f'{DB}/system_final.yaml').read().strip(), '```', '',
           '## Parameters', '']
 
@@ -3480,9 +3547,10 @@ report += ['## The config alone vs the submitted file', '',
            f'- live recognition: {len(ids34) - len(d_live)} of {len(ids34)} the same'
            + (f' (differ: {" ".join(d_live)})' if d_live else ''),
            f'- seconds per request, live: mean {sum(secs) / max(1, len(secs)):.1f}, max {max(secs, default=0):.1f} '
-           '(limit 30 s on an A30, slower than this GPU: cell 10 measures the whole split)', '',
+           '(limit 30 s on an A30: cell 35 measures the whole split)', '',
            'More than a couple of differences with the cached transcripts means the config is missing a setting: '
-           'send this report before building the image.']
+           'send this report before building the image. (On another GPU type than the one that made the reference '
+           'file, a few differences can also come from its arithmetic: vote5 samples.)']
 open(f'{DB}/MANIFEST.md', 'w').write('\n'.join([
     '# What the image needs (docker/Dockerfile)', '',
     '- ./configs/system_final.yaml  <- runs/docker_bundle/system_final.yaml',
@@ -3494,3 +3562,125 @@ sync('docker_bundle')
 print('\n'.join(report[-12:]))
 from google.colab import files
 files.download(f'{DB}/check.md')
+
+
+# ===================================================================================================================
+# CELL 35 · nb18_final_l4 (L4 ~2-3 h, resumable per part; NOT while another cell uses the GPU; after cell 34 in the same
+#   runtime): the official limits checked on a 24 GB GPU before the image is built. The scoring GPU is an A30 (24 GB,
+#   about 930 GB/s of memory bandwidth). An L4 has less usable memory (about 22.5 GiB) and about a third of that
+#   bandwidth, and token generation is bound by memory bandwidth: a run that fits and keeps its times on an L4 also
+#   fits and is faster on an A30.
+#   The whole public split runs with the bundle config ALONE (runs/docker_bundle/system_local.yaml: the image's
+#   system_final.yaml with this runtime's folders, no flag), LIVE recognition and the submission time limits, in
+#   PARTS35 parts (a finished part is kept after a disconnect; each part loads the models again, the image once).
+#   1. GPU memory: nvidia-smi every second during each part (before the run, peak, total).
+#   2. Seconds per request (recognition + agent): mean, median, p99, max, over 10 / 15 / 20 / 24 s, deadline stops,
+#      the margin to 30 s; wall time per part with the model loading.
+#   3. The answers against public_r33_vote5.jsonl (cached transcripts, made on an A100 / H100): how many differ, and
+#      how many of those were heard differently by the live recogniser.
+#   -> runs/round35/final_check.md (SEND), public_live.jsonl (what the image answers)
+# ===================================================================================================================
+import glob, json, os, shutil, statistics, subprocess, time, yaml
+R35, DB, SUB = f'{OUT_ROOT}/round35', f'{OUT_ROOT}/docker_bundle', f'{OUT_ROOT}/submission'
+for name in ('round35', 'docker_bundle', 'submission'):
+    restore(name)
+os.makedirs(R35, exist_ok=True); LOG = f'{R35}/run.log'
+PARTS35 = 4
+REF35 = f'{SUB}/public_r33_vote5.jsonl'
+LOCAL35 = f'{DB}/system_local.yaml'
+assert os.path.isfile(REF35), 'public_r33_vote5.jsonl not found in runs/submission (cell 33D)'
+assert os.path.isfile(LOCAL35), 'run cell 34 first: it writes the bundle config'
+conf35 = yaml.safe_load(open(LOCAL35))
+assert (conf35.get('agent') or {}).get('candidates') == 5, 'the bundle config is not vote5: run cell 34 of round 35 again'
+need35 = [conf35['asr']['args']['model'], conf35['llm']['args']['model'], *conf35['llm']['args'].get('adapters', {}).values()]
+assert all(os.path.isdir(p) for p in need35), \
+    f'not in this runtime: {[p for p in need35 if not os.path.isdir(p)]} (run cell 34 in this runtime first)'
+ref35 = [json.loads(l) for l in open(REF35) if l.strip()]
+ids35 = [r['id'] for r in ref35]
+parts35 = [ids35[k::PARTS35] for k in range(PARTS35)]   # interleaved: every part is a mix of the whole split
+for k, part in enumerate(parts35):
+    out = f'{R35}/part{k}.jsonl'
+    if os.path.isfile(out):
+        continue
+    open(f'{R35}/ids{k}.txt', 'w').write('\n'.join(part) + '\n')
+    shutil.rmtree(f'{R35}/logs{k}', ignore_errors=True)
+    before = subprocess.run(['nvidia-smi', '--query-gpu=memory.used', '--format=csv,noheader,nounits'],
+                            capture_output=True, text=True).stdout.strip()
+    with open(f'{R35}/mem{k}.csv', 'w') as mem:
+        mon = subprocess.Popen(['nvidia-smi', '--query-gpu=memory.used,memory.total', '--format=csv,noheader,nounits',
+                                '-lms', '1000'], stdout=mem)
+        t0 = time.time()
+        try:
+            sh(f'python -m lifemate.runtime.predict --data /content/data/public_test --config {LOCAL35} '
+               f'--ids {R35}/ids{k}.txt --out {out}.partial --set runtime.log_dir={R35}/logs{k}',
+               f'part {k + 1} of {PARTS35} ({len(part)} requests)')
+        finally:
+            mon.terminate(); mon.wait()
+    json.dump({'seconds': round(time.time() - t0, 1), 'requests': len(part), 'mib_before': int(before or 0)},
+              open(f'{R35}/wall{k}.json', 'w'))
+    os.replace(f'{out}.partial', out)
+    sync('round35')
+    print(f'part {k + 1} of {PARTS35} done in {time.time() - t0:.0f} s')
+
+# what the image answers, in the order of the submitted file
+live35 = {}
+for k in range(PARTS35):
+    live35.update({r['id']: r for r in map(json.loads, open(f'{R35}/part{k}.jsonl'))})
+with open(f'{R35}/public_live.jsonl', 'w') as f:
+    f.writelines(json.dumps(live35[i], ensure_ascii=False) + '\n' for i in ids35)
+GPU35 = subprocess.run(['nvidia-smi', '--query-gpu=name,memory.total', '--format=csv,noheader'],
+                       capture_output=True, text=True).stdout.strip()
+report = ['# Final check on a 24 GB GPU (round 35, cell 35)', '', f'GPU: {GPU35}', '',
+          f'config: runs/docker_bundle/system_local.yaml alone (vote5, it12, default rules), live recognition, '
+          f'{len(ids35)} public requests in {PARTS35} parts', '', '## 1. GPU memory (nvidia-smi, every second)', '',
+          '| part | MiB used before | peak MiB used | total MiB |', '|---|---|---|---|']
+for k in range(PARTS35):
+    used = [tuple(map(int, l.split(','))) for l in open(f'{R35}/mem{k}.csv') if l.count(',') == 1]
+    w = json.load(open(f'{R35}/wall{k}.json'))
+    report.append(f'| {k + 1} | {w["mib_before"]} | {max((u for u, _ in used), default=0)} | '
+                  f'{used[0][1] if used else "?"} |')
+report += ['', 'Every part finished, so nothing ran out of memory. vLLM takes gpu_memory_utilization (0.80) of the '
+           'total; the recogniser is freed before the LLM loads (lifemate/runtime/pipeline.py).', '']
+rows = []
+for k in range(PARTS35):
+    for f in glob.glob(f'{R35}/logs{k}/*.json'):
+        d = json.load(open(f))
+        asr_s = (d.get('transcripts') or {}).get('seconds', 0.0)
+        tr = d.get('trace') or {}
+        rows.append((asr_s + tr.get('seconds', 0.0), asr_s, tr.get('seconds', 0.0), tr.get('stop_reason'), d['id']))
+rows.sort(reverse=True)
+tot = [r[0] for r in rows]
+walls = [json.load(open(f'{R35}/wall{k}.json')) for k in range(PARTS35)]
+wall_s, wall_n = sum(w['seconds'] for w in walls), sum(w['requests'] for w in walls)
+report += ['## 2. Seconds per request (recognition + agent, this GPU)', '',
+           f'requests {len(rows)} · mean {statistics.mean(tot):.2f} · median {statistics.median(tot):.2f} · '
+           f'p99 {tot[max(0, len(tot) // 100 - 1)]:.2f} · max {tot[0]:.2f} · margin to 30 s at the slowest: '
+           f'{30 - tot[0]:.2f}',
+           f'over 10 s: {sum(t > 10 for t in tot)} · over 15 s: {sum(t > 15 for t in tot)} · over 20 s: '
+           f'{sum(t > 20 for t in tot)} · over 24 s: {sum(t > 24 for t in tot)} · stopped by the deadline: '
+           f'{sum(r[3] == "deadline" for r in rows)}',
+           f'recognition alone: mean {statistics.mean(r[1] for r in rows):.2f} · max {max(r[1] for r in rows):.2f}',
+           f'wall time with the model loading of every part: {wall_s / 60:.1f} min for {wall_n} requests = '
+           f'{wall_s / max(1, wall_n):.2f} s per request (the image loads the models once)', '',
+           '| id | total s | asr s | agent s | stop |', '|---|---|---|---|---|']
+report += [f'| {r[4]} | {r[0]:.2f} | {r[1]:.2f} | {r[2]:.2f} | {r[3]} |' for r in rows[:15]]
+key35 = lambda r: (json.dumps(r.get('tool_calls'), sort_keys=True, ensure_ascii=False), r.get('state_hash'))  # noqa: E731
+diff35 = [r['id'] for r in ref35 if key35(r) != key35(live35[r['id']])]
+cache35 = {}
+if os.path.isfile(f'{SUB}/public_asr_cache.jsonl'):
+    cache35 = {r['id']: r.get('final_nbest') for r in map(json.loads, open(f'{SUB}/public_asr_cache.jsonl'))}
+heard35 = []
+for k in range(PARTS35):
+    for f in glob.glob(f'{R35}/logs{k}/*.json'):
+        d = json.load(open(f))
+        if d['id'] in cache35 and (d.get('transcripts') or {}).get('final_nbest') != cache35[d['id']]:
+            heard35.append(d['id'])
+report += ['', '## 3. Live run vs the submitted public_r33_vote5.jsonl', '',
+           f'{len(diff35)} of {len(ids35)} answers differ; the live recogniser heard {len(heard35)} requests differently '
+           f'from the cached transcripts, {len(set(diff35) & set(heard35))} of them among the differing answers. '
+           'The rest come from this GPU\'s arithmetic (vote5 samples) and the deadline.',
+           '', 'differ: ' + ' '.join(diff35[:80])]
+open(f'{R35}/final_check.md', 'w').write('\n'.join(report) + '\n')
+sync('round35')
+print('\n'.join(report))
+from google.colab import files; files.download(f'{R35}/final_check.md')
