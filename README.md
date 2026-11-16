@@ -55,11 +55,23 @@ seed is `runtime.seed: 2026`.
 
 | What | Where | Put it in the notebooks' Drive folder |
 |---|---|---|
-| organisers' data (train, public_test) | the challenge portal | `ZAIC-LifeMate/data/` (the notebooks copy it to `/content/data/`) |
+| organisers' data (train, public_test) | the challenge portal, or `data/organiser/*.tar` of the release folder | `ZAIC-LifeMate/data/` (the notebooks copy it to `/content/data/`) |
 | base models | https://huggingface.co/Qwen/Qwen3.5-4B, https://huggingface.co/vinai/PhoWhisper-large | downloaded by the notebooks (`scripts/download_models.py`) |
 | our training data and trained weights | Drive folder `release_wokeupat3am` (link below; `MANIFEST.md` lists every file with its md5) | `weights/*` -> `models/`, `weights/adapters/*` -> `runs/adapters/`, `data/*` -> `runs/*`, `data/synth.tar.gz` extracted in `/content` (gives `/content/synth`) |
 
 Link of the training data and weights (not changed after 16/11/2026 23:59): TODO
+
+**Which organiser samples were used.** The release folder holds the organisers' train and public_test folders as
+given (`data/organiser/`); the id lists in `eval/splits/` say exactly which train samples each step used:
+
+| Id list | Samples | Used for |
+|---|---|---|
+| `train_fit.txt` | 1,313 | PhoWhisper fine-tuning (`scripts/train_asr.py` default), gold-replay SFT (`scripts/build_sft.py --ids`) |
+| `train_fit_seen.txt` | 1,171 | `train_fit.txt` without the samples of the 4 apps of `holdout_apps.txt`: base of the renamed worlds (`make_synth.py`), of the noisy-transcript model (`noisy_cache.py`) and the real requests of GRPO |
+| `train_dev.txt`, `train_dev_unseen.txt` | 232, 142 | measurement only, never trained on |
+
+public_test was never labelled or trained on; only its tool catalog and zaic_tools (no samples, no labels) were read by
+`scripts/make_scenarios.py --public-tools` to write synthetic scenarios for its apps. private_test is not used.
 
 **Order** (each notebook starts with the same setup cells: Drive, clone, data, packages, cuDNN; its outputs go to
 `ZAIC-LifeMate/runs`, checkpoints to `ZAIC-LifeMate/models`).

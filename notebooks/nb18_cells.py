@@ -3,8 +3,8 @@
 # LoRA adapter grpo10_it12 (notebooks 03 -> 05 -> 09 -> 11 -> 12), the rule families of config.py (DEFAULT_RULES),
 # the plan step, five candidates per step voted (agent.candidates=5) and the incremental renderer.
 # Run the first five code cells of notebook 12 (Drive, clone, data, pip install, cuDNN), then cell 0 (pull), cell 34S
-# (instead of notebook 12's config cell), then cells 34, 35 and 36, one at a time. Progress: tail -f the run.log the
-# cell names.
+# (instead of notebook 12's config cell), then cells 34, 35 and 36, one at a time; then cell 37 (the training data
+# and weights for the organisers) and cell 38 (the image rebuilt on Colab). Progress: tail -f the run.log the cell names.
 
 
 # ===================================================================================================================
@@ -442,8 +442,8 @@ print('report:', f'{DB}/strip.md', '(Drive: runs/docker_bundle/strip.md)')
 # ===================================================================================================================
 # CELL 37 · nb18_release (any runtime, no GPU needed; after the first five code cells of notebook 12): the training
 #   data and the trained weights for the organisers (Docker guide, section 6.2), copied into one Drive folder that is
-#   then shared with "Anyone with the link"; that link goes into README.md. The organisers' own files (train and public
-#   audio, labels, catalogs, zaic_tools) are not copied: they have them.
+#   then shared with "Anyone with the link"; that link goes into README.md. The organisers' train and public_test
+#   folders (as notebook 12's setup cells unpacked them in /content/data) go in too, as two archives.
 #   RUN37 = 'plan': lists what would be copied (files, sizes, missing items) and the folders of runs/ and models/
 #     -> SEND release_plan.md
 #   RUN37 = 'copy': copies (files already there with the same size are skipped, so it can be run again), then writes
@@ -476,6 +476,7 @@ ITEMS37 = [   # (folder in REL, source, patterns kept or None for every file, wh
 # because they are thousands of small files (environment states), which Drive copies slowly
 SYN37 = '/content/synth' if os.path.isdir('/content/synth') else None
 TAR37 = '/content/synth.tar.gz'
+ORG37 = {f'data/organiser/{n}.tar': f'/content/data/{n}' for n in ('train', 'public_test')}   # archive -> folder
 
 
 def files37(src, patterns):
@@ -507,6 +508,13 @@ for dest, src, patterns, what in ITEMS37:
 plan37.append(f'| data/synth.tar.gz | {SYN37} | archive | - | synthetic splits (lifemate/synth, scripts/make_*.py; '
               'audio links to the train audio left out) |' if SYN37 else
               '| data/synth.tar.gz | /content/synth | MISSING in this runtime | - | rebuilt by notebooks 03, 05, 11, 12 |')
+for dest, src in ORG37.items():
+    if os.path.isdir(src):
+        n = int(subprocess.run(['du', '-sbL', src], capture_output=True, text=True).stdout.split()[0])
+        total37 += n
+        plan37.append(f'| {dest} | {src} | archive | {gb(n)} | the organisers\' {os.path.basename(src)} split as given |')
+    else:
+        plan37.append(f'| {dest} | {src} | MISSING (run the setup cells of notebook 12) | - | |')
 usage = shutil.disk_usage(DRIVE)
 plan37 += ['', f'total to copy: {gb(total37)} · Drive free: {gb(usage.free)}', '', '## Folders on Drive (for the check)', '']
 for top in (DRIVE_RUNS, MODELS):
@@ -520,9 +528,11 @@ if RUN37 == 'copy':
     assert total37 < usage.free, 'not enough free space on Drive for the copy'
     manifest = ['# Training data and weights of team wokeupat3am (Zalo AI Challenge 2026, LifeMate)', '',
                 'Made by notebooks/nb18_cells.py cell 37 from the Drive folders the training notebooks wrote. '
-                'Base models (not included): Qwen/Qwen3.5-4B and vinai/PhoWhisper-large on Hugging Face. The '
-                "organisers' train split is not included.", '',
+                'Base models (not included): Qwen/Qwen3.5-4B and vinai/PhoWhisper-large on Hugging Face. '
+                "data/organiser/ holds the organisers' train and public_test folders as given (eval/splits/ of the "
+                'repository lists which train samples each step used).', '',
                 '| folder | what |', '|---|---|', *[f'| {d} | {w} |' for d, s, _, w in ITEMS37 if os.path.isdir(s)],
+                *[f"| {d} | the organisers' {os.path.basename(s)} folder |" for d, s in ORG37.items() if os.path.isdir(s)],
                 '', '## Files', '', '| file | bytes | md5 |', '|---|---|---|']
     t0 = time.time()
     for dest, src, patterns, what in ITEMS37:
@@ -547,6 +557,124 @@ if RUN37 == 'copy':
         h = hashlib.md5(open(TAR37, 'rb').read()).hexdigest()
         manifest.append(f'| data/synth.tar.gz | {os.path.getsize(TAR37)} | {h} |')
         print('data/synth.tar.gz: done')
+    for dest, src in ORG37.items():   # tar -h: the files themselves, also where the setup cells linked them
+        if not os.path.isdir(src):
+            continue
+        local = f'/content/{os.path.basename(dest)}'
+        if not (os.path.isfile(f'{REL}/{dest}') and os.path.isfile(local)
+                and os.path.getsize(f'{REL}/{dest}') == os.path.getsize(local)):
+            subprocess.run(['tar', '-chf', local, '-C', os.path.dirname(src), os.path.basename(src)], check=True)
+            os.makedirs(os.path.dirname(f'{REL}/{dest}'), exist_ok=True)
+            shutil.copy2(local, f'{REL}/{dest}')
+        h = hashlib.md5()
+        with open(local, 'rb') as f:
+            for block in iter(lambda: f.read(1 << 24), b''):
+                h.update(block)
+        manifest.append(f'| {dest} | {os.path.getsize(local)} | {h.hexdigest()} |')
+        print(f'{dest}: done')
     open(f'{REL}/MANIFEST.md', 'w').write('\n'.join(manifest) + '\n')
     print(f'copied {gb(total37)} to {REL}; MANIFEST.md written. Share the folder: right click > Share > '
           '"Anyone with the link" (Viewer), and send the link.')
+
+
+# ===================================================================================================================
+# CELL 38 · nb18_image_sim (L4, ~30-40 min for 40 requests; after cells 34 and 36; NOT while another cell uses the GPU):
+#   Colab cannot run Docker, so this cell rebuilds what the image holds and runs it the way the organisers will:
+#   Python 3.10 with the image's pip packages (requirements.txt + jupyterlab), the /code layout of docker/Dockerfile,
+#   the image's environment variables, the split mounted as /data/public_test (N38 requests of cell 34), then
+#     1. bash /code/predict.sh                      -> /result/submission.jsonl
+#     2. predict_notebook.ipynb run cell by cell    -> /result/jupyter_submission.jsonl
+#   and compares both with each other, with the submitted public file (REF34) and with cell 34's live run.
+#   -> runs/docker_bundle/image_sim.md (SEND)
+# ===================================================================================================================
+import json, os, shutil, subprocess, yaml
+DB, SUB = f'{OUT_ROOT}/docker_bundle', f'{OUT_ROOT}/submission'
+restore('docker_bundle'); restore('submission'); LOG = f'{DB}/run.log'
+REF34 = 'public_r33_vote5.jsonl'
+N38 = 40   # None: the whole public test (about 2-3 hours on an L4)
+PY310 = '/content/py310'
+final38 = yaml.safe_load(open(f'{DB}/system_final.yaml'))
+assert final38['llm']['args']['model'] == '/code/saved_models/Qwen3.5-4B-text', 'run cells 34 and 36 of round 37 first'
+
+# 1. Python 3.10 with the image's packages (the image: Ubuntu 22.04 python3 + pip install -r requirements.txt)
+if not os.path.isfile(f'{PY310}/.ready'):
+    sh('pip install -q uv && uv venv -q -p 3.10 ' + PY310 + ' && uv pip install -q --python ' + PY310 + '/bin/python '
+       '-r requirements.txt jupyterlab==4.4.10 nbconvert ipykernel', 'python 3.10 with the image packages')
+    open(f'{PY310}/.ready', 'w').write('ok')
+print(subprocess.run([f'{PY310}/bin/python', '-c', 'import sys, numpy, torch, vllm, transformers; print(sys.version.split()[0], '
+                      '"numpy", numpy.__version__, "torch", torch.__version__, "vllm", vllm.__version__, '
+                      '"transformers", transformers.__version__)'], capture_output=True, text=True).stdout.strip())
+
+# 2. the /code layout of docker/Dockerfile (models linked, not copied)
+for name in ('Qwen3.5-4B-text', yaml.safe_load(open(f'{DB}/system_final.yaml'))['asr']['args']['model'].rstrip('/').split('/')[-1]):
+    if not os.path.isdir(f'/content/models/{name}'):
+        ensure_drive(); subprocess.run(['rsync', '-a', f'{MODELS}/{name}', '/content/models/'], check=True)
+shutil.rmtree('/code', ignore_errors=True)
+os.makedirs('/code/configs'); os.makedirs('/code/saved_models')
+for f in ('predict.sh', 'predict.py', 'start_jupyter.sh', 'predict_notebook.ipynb'):
+    shutil.copy(f'{REPO}/docker/{f}', f'/code/{f}')
+shutil.copytree(f'{REPO}/lifemate', '/code/lifemate')
+shutil.copy(f'{DB}/system_final.yaml', '/code/configs/system_final.yaml')
+os.symlink('/content/models/Qwen3.5-4B-text', '/code/saved_models/Qwen3.5-4B-text')
+asr38 = final38['asr']['args']['model'].rstrip('/').split('/')[-1]
+os.symlink(f'/content/models/{asr38}', f'/code/saved_models/{asr38}')
+os.symlink(f'{DB}/adapters', '/code/saved_models/adapters')
+
+# 3. /data/public_test with the N38 requests (the other files linked), /result empty
+ids38 = [x.strip() for x in open(f'{DB}/check_ids.txt') if x.strip()]
+if N38 is None:
+    ids38 = [json.loads(l)['id'] for l in open('/content/data/public_test/public_test.jsonl')]
+ids38 = ids38[:N38] if N38 else ids38
+shutil.rmtree('/data', ignore_errors=True); shutil.rmtree('/result', ignore_errors=True)
+os.makedirs('/data/public_test')
+for n in os.listdir('/content/data/public_test'):
+    if n != 'public_test.jsonl':
+        os.symlink(f'/content/data/public_test/{n}', f'/data/public_test/{n}')
+keep = set(ids38)
+with open('/data/public_test/public_test.jsonl', 'w') as f:
+    f.writelines(l for l in open('/content/data/public_test/public_test.jsonl') if json.loads(l)['id'] in keep)
+
+# 4. the image's environment, then the organisers' two runs
+env38 = dict(os.environ, PATH=f'{PY310}/bin:' + os.environ['PATH'], PYTHONUNBUFFERED='1', PYTHONHASHSEED='2026',
+             HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1', VLLM_ENABLE_V1_MULTIPROCESSING='0', VLLM_NO_USAGE_STATS='1',
+             DO_NOT_TRACK='1', TZ='Asia/Ho_Chi_Minh', VIRTUAL_ENV=PY310)
+env38.pop('PYTHONPATH', None)
+
+
+def run38(cmd, label):
+    with open(LOG, 'a') as f:
+        f.write(f'\n===== {label}\n'); f.flush()
+        r = subprocess.run(['bash', '-c', cmd], stdout=f, stderr=subprocess.STDOUT, cwd='/', env=env38)
+    return r.returncode
+
+
+rc_predict = run38('bash /code/predict.sh', 'image sim: bash /code/predict.sh')
+rc_nb = run38('cd /code && jupyter nbconvert --to notebook --execute predict_notebook.ipynb --output-dir /result '
+              '--output predict_notebook_run.ipynb --ExecutePreprocessor.timeout=-1', 'image sim: predict_notebook.ipynb')
+
+# 5. report
+key38 = lambda r: (json.dumps(r['tool_calls'], sort_keys=True, ensure_ascii=False), r['state_hash'])  # noqa: E731
+read38 = lambda p: {r['id']: r for r in map(json.loads, open(p))} if os.path.isfile(p) else {}  # noqa: E731
+sub = read38('/result/submission.jsonl'); jup = read38('/result/jupyter_submission.jsonl')
+ref = read38(f'{SUB}/{REF34}'); live = read38(f'{DB}/check_live_r37.jsonl')
+times = sorted(r.get('time', -1) for r in sub.values())
+diff = lambda a, b: [i for i in ids38 if i in a and i in b and key38(a[i]) != key38(b[i])]  # noqa: E731
+out_lines = open(LOG).read().split('===== image sim: bash /code/predict.sh')[-1].split('=====')[0].strip().splitlines()
+report = ['# The image rebuilt on Colab (cell 38)', '', f'GPU: {GPU_NAME}', '',
+          subprocess.run([f'{PY310}/bin/python', '-c', 'import sys, numpy, torch, vllm; print("python", sys.version.split()[0], '
+                          '"numpy", numpy.__version__, "torch", torch.__version__, "vllm", vllm.__version__)'],
+                         capture_output=True, text=True).stdout.strip(), '',
+          f'requests: {len(ids38)} · predict.sh exit {rc_predict} · notebook exit {rc_nb}', '',
+          f'- submission.jsonl lines: {len(sub)}; keys of a line: {sorted(next(iter(sub.values()), {}))}',
+          f'- jupyter_submission.jsonl lines: {len(jup)}; answers different from submission.jsonl: {diff(sub, jup) or "none"}',
+          f'- different from the submitted public file {REF34}: {diff(sub, ref) or "none"}',
+          f'- different from cell 34 (live, Python 3.12 runtime): {diff(sub, live) or "none"}',
+          f'- time per request (ms): median {times[len(times) // 2] if times else "-"}, max {times[-1] if times else "-"}, '
+          f'over 30000: {sum(t > 30000 for t in times)}', '',
+          'predict.sh stdout (end):', '```', *[l for l in out_lines if not l.startswith(('INFO', 'WARNING', '(', '[')) and
+                                              ('load model' in l or 'predict:' in l or 'output' in l or 'split:' in l)], '```']
+open(f'{DB}/image_sim.md', 'w').write('\n'.join(report) + '\n')
+shutil.copy('/result/submission.jsonl', f'{DB}/image_sim_submission.jsonl') if sub else None
+sync('docker_bundle')
+print('\n'.join(report))
+print('report:', f'{DB}/image_sim.md', '(Drive: runs/docker_bundle/image_sim.md)')
