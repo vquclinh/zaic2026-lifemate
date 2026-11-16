@@ -1,4 +1,4 @@
-"""Where an eval run loses points, by kind of request (notebook 04, G3): what the gold does (act / ask / none), how
+"""Where an eval run loses points, by kind of request: what the gold does (act / ask / none), how
 many calls it makes, the new app and the scenario template (synthetic sets) and the error category
 (scoring/taxonomy.py).
 

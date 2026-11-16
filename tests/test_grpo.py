@@ -211,12 +211,12 @@ class _Backend:
         self.llm = _Engine()
         self.asked = []
 
-    def prepare(self, messages, schema, n=1, start=0, role="executor", seed=None, top_logprobs=None):
-        self.asked.append(top_logprobs)
+    def prepare(self, messages, schema, n=1, start=0, role="executor", seed=None, logprobs=None):
+        self.asked.append(logprobs)
         return [messages[-1]["content"]] * n, [seed] * n, [None] * n
 
     @staticmethod
-    def collect(outputs, top=False):
+    def collect(outputs):
         from lifemate.llm.base import Candidate
         return [Candidate(o.outputs[0].text) for o in outputs]
 
@@ -231,7 +231,7 @@ def test_thread_llm_records_decode_calls():
         batcher.enter()
         try:
             llm.candidates([{"role": "user", "content": "q"}], None)
-            llm.candidates([{"role": "user", "content": "r"}], None, top_logprobs=20)
+            llm.candidates([{"role": "user", "content": "r"}], None)
         finally:
             batcher.leave()
         out["samples"] = llm.samples
@@ -240,7 +240,7 @@ def test_thread_llm_records_decode_calls():
     t.start()
     t.join()
     batcher.close()
-    assert backend.asked == [0, 20]  # log-probabilities requested for the record; a caller's top-k kept
+    assert backend.asked == [0, 0]  # log-probabilities requested for the record
     assert out["samples"] == [{"text": "q", "ids": [7, 8, 2], "logprob": -0.25, "finish": "stop"},
                               {"text": "r", "ids": [7, 8, 2], "logprob": -0.25, "finish": "stop"}]
 
@@ -417,9 +417,9 @@ class Engine:
 class Fake:
     loras = {{}}
     llm = Engine()
-    def prepare(self, messages, schema, n=1, start=0, role="executor", seed=None, top_logprobs=None):
+    def prepare(self, messages, schema, n=1, start=0, role="executor", seed=None, logprobs=None):
         return [None] * max(n, 1), [seed + i for i in range(max(n, 1))], [None] * max(n, 1)
-    def collect(self, outputs, top=False):
+    def collect(self, outputs):
         return [Candidate(o.outputs[0].text) for o in outputs]
     def count_tokens(self, messages):
         return sum(len(m.get("content") or "") for m in messages) // 4

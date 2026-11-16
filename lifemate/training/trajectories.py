@@ -8,7 +8,7 @@ result annotation and guard feedback are byte for byte those of inference:
 - gold replay (SFT): the gold calls are replayed through the agent by an oracle model, on the transcripts of the
   cross-fitted recogniser (eval/cache_asr.py) or on the reference transcripts, and the plan's request is the
   reference transcript of the final turn (generative error correction target);
-- rollouts (RSFT, DPO, verifier): the model's own sampled trajectories, each scored with the competition metric.
+- rollouts (GRPO): the model's own sampled trajectories, each scored with the competition metric.
 
 Row format (JSONL):
 
@@ -28,7 +28,7 @@ from ..io.catalog import ASK_TOOL
 from ..llm.base import OracleLLM
 from ..prompt.builder import action_text
 
-COMPLETE = {"stop", "ask", "plan_none"}
+COMPLETE = {"stop", "ask"}
 
 
 class GoldLLM(OracleLLM):
@@ -42,8 +42,8 @@ class GoldLLM(OracleLLM):
     def count_tokens(self, messages: list[dict]) -> int:
         return self.counter(messages) if self.counter else super().count_tokens(messages)
 
-    def plan(self, modes: list[str] | None = None) -> str:
-        plan = json.loads(super().plan(modes))
+    def plan(self) -> str:
+        plan = json.loads(super().plan())
         return plan_text(self.request, plan["mode"], plan["calls"])
 
 
@@ -76,11 +76,8 @@ def final_messages(record: dict) -> list[dict] | None:
     if not messages:
         return None
     reason = trace.get("stop_reason")
-    steps = trace.get("steps") or []
     if reason == "stop":
-        last = steps[-1] if steps else {}
-        thought = parse_action(last.get("raw") or "").thought
-        messages.append({"role": "assistant", "content": action_text(STOP, {}, thought)})
+        messages.append({"role": "assistant", "content": action_text(STOP, {})})
     while messages and messages[-1].get("role") != "assistant":
         messages.pop()
     return messages if len(messages) > 2 else None

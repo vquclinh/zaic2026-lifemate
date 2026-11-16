@@ -2,8 +2,6 @@
 
 - SFT: one sequence per trajectory in incremental mode, with labels on every target action and its end-of-turn
   token; in template mode one sequence per target action (the context of each step is rendered separately).
-- DPO: a prompt (messages) with a chosen and a rejected action; each side is the prompt ids followed by the action
-  and the end-of-turn token, and only the action tokens count in the log-probability.
 
 Mixtures: `--data file[:weight]` repeats a file `weight` times (a fraction keeps a seeded random part of it).
 """
@@ -43,17 +41,6 @@ def sft_sequences(renderer: ChatRenderer, row: dict) -> list[Sequence]:
         ids, labels = renderer.training_ids(messages[: i + 1])
         out.append(Sequence(ids, labels, meta))
     return out
-
-
-def action_sequence(renderer: ChatRenderer, prompt_ids: list[int], action: str) -> Sequence:
-    tokens = renderer.encode(action) + renderer.eos_ids()
-    return Sequence(prompt_ids + tokens, [-100] * len(prompt_ids) + tokens)
-
-
-def pair_sequences(renderer: ChatRenderer, row: dict) -> tuple[Sequence, Sequence]:
-    """Chosen and rejected sequences of a preference row {"messages", "chosen", "rejected"}."""
-    prompt = renderer.prompt_ids(row["messages"])
-    return action_sequence(renderer, prompt, row["chosen"]), action_sequence(renderer, prompt, row["rejected"])
 
 
 def read_mixture(specs: list[str], seed: int = 0) -> list[dict]:

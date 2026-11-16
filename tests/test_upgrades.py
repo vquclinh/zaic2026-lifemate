@@ -1,4 +1,4 @@
-"""Architecture review upgrades: candidate selection (U1), plan step (U2 + U5), grounding check (U4c)."""
+"""Candidate selection (agent.candidates, the vote) and the plan step (plan.enabled)."""
 import json
 from pathlib import Path
 
@@ -6,10 +6,9 @@ from conftest import needs_data
 
 from lifemate.agent.loop import AgentConfig, run_agent
 from lifemate.agent.plan import choose_plan, parse_plan, plan_schema, plan_text
-from lifemate.agent.select import SelectConfig, select
+from lifemate.agent.select import select
 from lifemate.config import load_config
 from lifemate.guard import Guard, GuardConfig
-from lifemate.guard.grounding import Grounding, fold
 from lifemate.llm.base import Candidate, ScriptedLLM
 from lifemate.prompt import IdIndex, PromptBuilder
 from lifemate.runtime.pipeline import run_split
@@ -26,8 +25,8 @@ def test_vote_majority_and_tie_breaks():
     assert chosen.text == b and info["votes"] == 2
     chosen, _ = select([Candidate(a, -1.0), Candidate(b, -0.1), Candidate("garbage")])
     assert chosen.text == a  # tie: greedy first
-    chosen, _ = select([Candidate(a, -1.0), Candidate(b, -0.1)], config=SelectConfig(tie_break="logprob"))
-    assert chosen.text == b
+    chosen, info = select([Candidate("garbage"), Candidate(b), Candidate(a), Candidate(a), Candidate(b)])
+    assert chosen.text == b and info["votes"] == 2  # tie: the first valid candidate's action wins
     chosen, info = select([Candidate("garbage"), Candidate("nope")])
     assert chosen.text == "garbage" and info["valid"] == 0
 
@@ -40,15 +39,6 @@ def test_plan_parse_and_vote():
     other = plan_text("gọi mẹ", "act", ["phone.call"])
     plan, _, info = choose_plan([Candidate(none), Candidate(act), Candidate(other)])
     assert plan["mode"] == "act" and plan["request"] == "gọi cho mẹ" and info["votes"] == 2
-
-
-def test_grounding_folds_marks():
-    g = Grounding(["Gọi cho Nguyễn Văn Đức nhé"])
-    assert fold("Đức") == "duc"
-    assert g.missing("nguyen van duc") == [] and g.missing("Trần Đức") == ["tran"]
-    assert g.missing("USD") == [] and g.missing("0912 345 678") == []  # codes and numbers are not checked
-    g.add({"name": "Lê Thị Hoa"})
-    assert g.missing("Hoa") == []
 
 
 @needs_data
@@ -85,8 +75,7 @@ def test_guard_filter_drops_hard_failures(train):
 def test_oracle_pipeline_with_all_switches(train, dev_ids, tmp_path):
     split, _, _ = train
     path = Path(__file__).resolve().parents[1] / "configs" / "oracle.yaml"
-    config = load_config(path, ["plan.enabled=true", "agent.candidates=3", "guard.check_grounding=true",
-                                "plan.stop_on_none=true", "agent.adaptive=true", "guard.snap=true",
-                                "verifier.enabled=true", "agent.rules=[]"])  # plumbing bound: no rule layer
+    config = load_config(path, ["plan.enabled=true", "agent.candidates=5",
+                                "agent.rules=[]"])  # plumbing bound: no rule layer
     lines = run_split(config, split.split_dir, tmp_path / "sub.jsonl", dev_ids)
     assert evaluate(split, lines, dev_ids)["summary"]["score"] == 1.0

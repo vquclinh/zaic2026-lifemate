@@ -1,5 +1,5 @@
 """Round 4: the held-out invented apps (lifemate/synth/v4_catalog.py), their templates (scenarios/v4_heldout.py), the label
-checker (scripts/lint_labels.py) and the habit classifier of the gate (eval/habits.py)."""
+checker (scripts/lint_labels.py)."""
 import ast
 import importlib.util
 import json
@@ -72,39 +72,6 @@ def test_spoken_names_are_found_by_the_app_searches():
         assert fold(spoken) in fold(name), name
     for name, _, spoken in m.CAKES:
         assert fold(spoken) in fold(name), name
-
-
-def test_habit_classifier_sorts_the_four_habits(tmp_path):
-    from lifemate.io.catalog import Catalog
-    from lifemate.synth.v4_catalog import v4_catalog
-    habits = _module(ROOT / "eval/habits.py")
-    data = v4_catalog()
-    data["apps"].append({"id": "sys", "tools": [{"name": ASK, "kind": "meta", "parameters": {"type": "object", "properties": {
-        "tool_name": {"type": "string"}, "params": {"type": "array"}}}}]})
-    catalog = Catalog(data)
-    find = {"name": "ev_charging.find_chargers", "arguments": {"near": "Gigamall"}}
-    found = {"ok": True, "chargers": [{"id": "ev_1"}, {"id": "ev_2"}]}
-    ask = {"name": ASK, "arguments": {"tool_name": "ev_charging.reserve", "params": ["charger_id"]}}
-    reserve = {"name": "ev_charging.reserve", "arguments": {"charger_id": "ev_1", "start": "2026-10-01T18:00:00+07:00"}}
-
-    def sample(template, gold, history=()):
-        return {"synth": {"template": template}, "label": {"tool_calls": gold}, "history": list(history)}
-
-    assert habits.classify(sample("ev_reserve_which", [find, ask]), [find, reserve], [found, {}], catalog) == "ask"
-    assert habits.classify(sample("ev_reserve", [find, reserve]), [find, ask], [found, {}], catalog) == "ask"
-    guessed = dict(reserve, arguments=dict(reserve["arguments"], charger_id="ev_9"))
-    assert habits.classify(sample("ev_reserve", [find, reserve]), [find, guessed], [found, {}], catalog) == "read_first"
-    near_home = dict(find, arguments={"near": "Láng Hạ"})
-    assert habits.classify(sample("ev_near_home", [near_home, reserve]), [find, reserve], [found, {}], catalog) == "source"
-    start = {"name": "ev_charging.start_charging", "arguments": {"charger_id": "ev_1", "target_percent": 80}}
-    hist = [{"role": "user", "audio_text": "giữ trụ"}, {"role": "assistant", "text": "Đã giữ.", "tool_calls": [find, reserve],
-                                                      "tool_results": [found, {"ok": True}]}]
-    assert habits.classify(sample("ev_charge_kept", [start], hist), [find, start], [found, {}], catalog) == "reuse"
-    assert habits.classify(sample("ev_charge_kept", [start], hist), [dict(start, arguments={"charger_id": "ev_1"})], [{}],
-                           catalog) == "reuse"
-    assert habits.classify(sample("ev_reserve", [find, reserve]),
-                           [find, dict(reserve, arguments=dict(reserve["arguments"], start="2026-10-01T19:00:00+07:00"))],
-                           [found, {}], catalog) == "other"
 
 
 def _make(split_dir, out, n, seed):

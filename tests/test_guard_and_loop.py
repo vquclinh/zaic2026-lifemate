@@ -3,7 +3,7 @@ import json
 from conftest import needs_data
 
 from lifemate.agent.loop import AgentConfig, run_agent
-from lifemate.guard import Guard, GuardConfig, calibrate
+from lifemate.guard import Guard, GuardConfig
 from lifemate.io.catalog import ASK_TOOL
 from lifemate.llm.base import ScriptedLLM
 from lifemate.prompt import IdIndex, PromptBuilder
@@ -15,9 +15,21 @@ def _sample_with(split, predicate):
 
 @needs_data
 def test_hard_checks_never_block_gold(train):
+    """Every gold call of train, replayed in order through the guard: no hard check fires."""
     split, catalog, zaic = train
-    result = calibrate(split.samples, catalog, zaic)
-    assert not [k for k in result["fired"] if k.startswith("hard:")]
+    blocked = []
+    for sample in split.samples:
+        env = zaic.tool_env(sample["id"])
+        guard = Guard(catalog, sample["context"].get("installed_apps") or {}, env.validate,
+                      IdIndex.from_history(sample.get("history") or []), GuardConfig())
+        for call in (sample.get("label") or {}).get("tool_calls") or []:
+            verdict = guard.check(call)
+            if not verdict.ok and not verdict.soft:
+                blocked.append((sample["id"], verdict.check))
+            elif not verdict.ok:  # the model would insist; the second try passes
+                guard.check(call)
+            guard.record(call, env.call(call["name"], call.get("arguments") or {}))
+    assert not blocked, blocked[:5]
 
 
 @needs_data

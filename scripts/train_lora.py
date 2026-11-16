@@ -1,20 +1,12 @@
-"""LoRA fine-tuning of the agent model on trajectories (SFT, RSFT, verifier) or step-level preferences (DPO).
+"""LoRA fine-tuning (SFT) of the agent model on trajectories: gold replays and synthetic requests.
 
-    # SFT on gold replays (and, later, synthetic and rollout data), one adapter
-    python scripts/train_lora.py --model /content/models/Qwen3.5-4B --objective sft \
+    python scripts/train_lora.py --model /content/models/Qwen3.5-4B \
         --data runs/sft/gold_asr.jsonl runs/sft/gold_ref.jsonl:0.5 --out /content/adapters/executor_sft
-
-    # DPO from that adapter on our own errors (scripts/build_preferences.py)
-    python scripts/train_lora.py --model /content/models/Qwen3.5-4B --objective dpo \
-        --init-adapter /content/adapters/executor_sft --data runs/pref/dpo.jsonl --out /content/adapters/executor_dpo
 
 Sequences are built by the renderer the serving backend uses (llm/chat.py, --render must match llm.args.render;
 incremental by default: one sequence per trajectory with a loss on every action). The loss covers the action tokens
 and the end-of-turn token only, averaged over the target tokens of an accumulation group. Logits are computed only
 at target positions (logits_to_keep), which keeps a 12k-token prompt within an A100's memory.
-
-DPO (Rafailov et al., NeurIPS 2023): reference log-probabilities are those of the starting model (base or
---init-adapter), computed in a first pass; --sft-weight adds the chosen side's NLL (RPO, Pang et al., NeurIPS 2024).
 
 Export: the adapter is saved with peft, then its weight names are renamed to the base checkpoint's names (Qwen3.5
 checkpoints are multimodal: model.language_model.layers.N...; transformers loads the text model as model.layers.N),
@@ -38,7 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from lifemate.llm.chat import ChatRenderer  # noqa: E402
-from lifemate.training.sequences import groups, pair_sequences, read_mixture, sft_sequences  # noqa: E402
+from lifemate.training.sequences import groups, read_mixture, sft_sequences  # noqa: E402
 
 ATTENTION = ["q_proj", "k_proj", "v_proj", "o_proj"]
 MLP = ["gate_proj", "up_proj", "down_proj"]
@@ -175,7 +167,6 @@ def log_probs(model, torch, seq, device):
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", required=True)
-    parser.add_argument("--objective", choices=["sft", "dpo"], default="sft")
     parser.add_argument("--data", nargs="+", required=True, help="JSONL files, each optionally file:weight")
     parser.add_argument("--out", required=True)
     parser.add_argument("--init-adapter", default=None)
@@ -185,17 +176,15 @@ def main() -> None:
     parser.add_argument("--alpha", type=int, default=64)
     parser.add_argument("--dropout", type=float, default=0.05)
     parser.add_argument("--gdn", action="store_true", help="adapt the linear-attention projections as well")
-    parser.add_argument("--lr", type=float, default=None, help="default 2e-4 (sft) or 2e-5 (dpo)")
+    parser.add_argument("--lr", type=float, default=None, help="default 2e-4")
     parser.add_argument("--epochs", type=float, default=2.0)
     parser.add_argument("--accum", type=int, default=16, help="sequences per optimizer step")
     parser.add_argument("--micro-tokens", type=int, default=0,
-                        help="SFT: padded tokens per forward pass (several sequences at once; 0 = one sequence per "
+                        help="padded tokens per forward pass (several sequences at once; 0 = one sequence per "
                              "pass, as before). Same loss and optimizer steps; checked against the one-sequence "
                              "path on the first step")
     parser.add_argument("--warmup", type=float, default=0.03)
     parser.add_argument("--max-len", type=int, default=14336)
-    parser.add_argument("--beta", type=float, default=0.1)
-    parser.add_argument("--sft-weight", type=float, default=0.0)
     parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument("--limit", type=int, default=None, help="first N rows only (smoke test)")
     parser.add_argument("--device", default="cuda")
@@ -220,16 +209,10 @@ def main() -> None:
 
     rows = read_mixture(args.data, args.seed)[: args.limit]
     t0 = time.monotonic()
-    if args.objective == "sft":
-        items = [s for row in rows for s in sft_sequences(renderer, row)]
-        too_long = [s for s in items if len(s.ids) > args.max_len]
-        items = [s for s in items if len(s.ids) <= args.max_len and s.n_targets]
-        n_tokens = sum(len(s.ids) for s in items)
-    else:
-        items = [pair_sequences(renderer, row) for row in rows]
-        too_long = [p for p in items if max(len(p[0].ids), len(p[1].ids)) > args.max_len]
-        items = [p for p in items if max(len(p[0].ids), len(p[1].ids)) <= args.max_len]
-        n_tokens = sum(len(p[0].ids) + len(p[1].ids) for p in items)
+    items = [s for row in rows for s in sft_sequences(renderer, row)]
+    too_long = [s for s in items if len(s.ids) > args.max_len]
+    items = [s for s in items if len(s.ids) <= args.max_len and s.n_targets]
+    n_tokens = sum(len(s.ids) for s in items)
     print(f"{len(rows)} rows -> {len(items)} training items ({len(too_long)} over {args.max_len} tokens dropped), "
           f"{n_tokens / 1e6:.1f}M tokens per epoch, built in {time.monotonic() - t0:.0f}s", flush=True)
     assert items, "nothing to train on"
@@ -247,17 +230,7 @@ def main() -> None:
     model.enable_input_require_grads()
     device = next(model.parameters()).device
 
-    reference = None
-    if args.objective == "dpo":  # the starting model is the reference
-        model.eval()
-        reference = []
-        with torch.no_grad():
-            for chosen, rejected_seq in items:
-                reference.append((log_probs(model, torch, chosen, device)[0].item(),
-                                  log_probs(model, torch, rejected_seq, device)[0].item()))
-        print(f"reference log-probabilities in {time.monotonic() - t0:.0f}s", flush=True)
-
-    lr = args.lr or (2e-4 if args.objective == "sft" else 2e-5)
+    lr = args.lr or 2e-4
     params = [p for p in model.parameters() if p.requires_grad]
     optimizer = torch.optim.AdamW(params, lr=lr, weight_decay=0.0, betas=(0.9, 0.999))
     indices = list(range(len(items)))
@@ -292,7 +265,7 @@ def main() -> None:
         tmp.rename(resume)
 
     pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else renderer.eos_ids()[0]
-    if args.objective == "sft" and args.micro_tokens > 0:
+    if args.micro_tokens > 0:
         # the batched path must give the same log-probabilities as one sequence per pass, or it is not used
         model.eval()
         probe = sorted(range(len(items)), key=lambda k: len(items[k].ids))[: 4]
@@ -317,36 +290,18 @@ def main() -> None:
                 continue
             for g in optimizer.param_groups:
                 g["lr"] = lr_at(step)
-            loss_sum, stats = 0.0, {}
-            if args.objective == "sft":
-                n_group = sum(items[i].n_targets for i in group)
-                for batch in micro_batches(group, items, args.micro_tokens):
-                    if len(batch) == 1:
-                        lps = [log_probs(model, torch, items[batch[0]], device)]
-                    else:
-                        lps = batch_log_probs(model, torch, [items[i] for i in batch], device, pad_id)
-                    loss = -sum(lp for lp, _ in lps) / n_group
-                    loss.backward()
-                    loss_sum += loss.item()
-                    seen += sum(len(items[i].ids) for i in batch)
-                stats = {"nll": loss_sum}
-            else:
-                margins, wins = [], 0
-                for i in group:
-                    chosen, rejected_seq = items[i]
-                    lp_c, n_c = log_probs(model, torch, chosen, device)
-                    lp_r, _ = log_probs(model, torch, rejected_seq, device)
-                    ref_c, ref_r = reference[i]
-                    margin = args.beta * ((lp_c - ref_c) - (lp_r - ref_r))
-                    loss = -torch.nn.functional.logsigmoid(margin)
-                    if args.sft_weight:
-                        loss = loss + args.sft_weight * (-lp_c / n_c)
-                    (loss / len(group)).backward()
-                    loss_sum += loss.item() / len(group)
-                    margins.append(margin.item())
-                    wins += margin.item() > 0
-                    seen += len(chosen.ids) + len(rejected_seq.ids)
-                stats = {"loss": loss_sum, "margin": sum(margins) / len(margins), "accuracy": wins / len(group)}
+            loss_sum = 0.0
+            n_group = sum(items[i].n_targets for i in group)
+            for batch in micro_batches(group, items, args.micro_tokens):
+                if len(batch) == 1:
+                    lps = [log_probs(model, torch, items[batch[0]], device)]
+                else:
+                    lps = batch_log_probs(model, torch, [items[i] for i in batch], device, pad_id)
+                loss = -sum(lp for lp, _ in lps) / n_group
+                loss.backward()
+                loss_sum += loss.item()
+                seen += sum(len(items[i].ids) for i in batch)
+            stats = {"nll": loss_sum}
             torch.nn.utils.clip_grad_norm_(params, 1.0)
             optimizer.step()
             optimizer.zero_grad(set_to_none=True)
@@ -369,10 +324,10 @@ def main() -> None:
 
     model.save_pretrained(out)
     report = export_for_vllm(out, model_dir)
-    info = {"objective": args.objective, "data": args.data, "rows": len(rows), "items": len(items),
+    info = {"objective": "sft", "data": args.data, "rows": len(rows), "items": len(items),
             "dropped_too_long": len(too_long), "render": args.render, "rank": args.rank, "alpha": args.alpha,
             "gdn": args.gdn, "lr": lr, "epochs": args.epochs, "accum": args.accum, "steps": step,
-            "init_adapter": args.init_adapter, "beta": args.beta, "sft_weight": args.sft_weight,
+            "init_adapter": args.init_adapter,
             "seconds": round(time.monotonic() - t0), "export": report, "history": history}
     (out / "train_info.json").write_text(json.dumps(info, indent=1))
     print("export:", report)

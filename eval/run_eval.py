@@ -33,7 +33,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     out = Path(args.out)
     config = load_config(args.config, args.set + [f"runtime.log_dir={out / 'logs'}"])
-    set_determinism(config.runtime.seed, config.runtime.batch_invariant)
+    set_determinism(config.runtime.seed)
     ids = [x.strip() for x in Path(args.ids).read_text().splitlines() if x.strip()] if args.ids else None
     lines = run_split(config, args.data, out / "submission.jsonl", ids, args.asr_cache or out / "transcripts.jsonl")
     split = Split.load(args.data)

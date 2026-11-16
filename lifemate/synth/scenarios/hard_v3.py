@@ -1,5 +1,5 @@
 """Round-3 contrastive templates (`--set hard`) for the train apps, aimed at the four error classes of the 161 dev and
-unseen samples sft2 got wrong (notebook 04):
+unseen samples sft2 got wrong (round 3 analysis):
 
 * ask or act: the same words lead to an action when the reads find one candidate (or the value is said) and to
   sys.ask_missing_info when they find several (or the value is missing);

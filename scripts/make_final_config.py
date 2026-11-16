@@ -1,7 +1,7 @@
 """Writes the configuration the Docker image runs: the chosen recogniser config (runs/asr_choice/system_a_asr.yaml)
 with the model folders of the image and the kept LoRA adapters baked in, so the image needs no --set flags.
 
-    python scripts/make_final_config.py --base runs/asr_choice/system_a_asr.yaml --root /app/models \
+    python scripts/make_final_config.py --base runs/asr_choice/system_a_asr.yaml --root /code/saved_models \
         --llm Qwen3.5-4B --asr PhoWhisper-large-ft --adapter adapters/grpo10_it12 --out configs/system_final.yaml
 
 One adapter serves the plan and the actions (as every submission so far). Several adapters (--adapter given more
@@ -50,7 +50,7 @@ def final_config(base: dict, root: str, llm: str, asr: str, adapters: list[str],
 def main(argv=None) -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--base", required=True, help="the recogniser config the submissions ran with")
-    p.add_argument("--root", default="/app/models", help="folder of the models inside the image")
+    p.add_argument("--root", default="/code/saved_models", help="folder of the models inside the image")
     p.add_argument("--llm", default="Qwen3.5-4B")
     p.add_argument("--asr", default="PhoWhisper-large-ft")
     p.add_argument("--adapter", action="append", default=[], help="adapter folder relative to --root")

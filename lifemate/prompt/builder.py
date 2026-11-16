@@ -45,14 +45,10 @@ PLAN_RULES = """Before the first action, write a plan as JSON:
 Then output the actions one by one."""
 
 
-THOUGHT_RULES = """Thought: before a write call, sys.ask_missing_info, local.calc / local.time, or a stop that follows reads, put a short "thought" field first: the facts from the request and the results that decide the action (a condition and its value, how many items match, the computed time or amount), e.g. {"thought": "...", "name": "<app.tool>", "arguments": {...}}. Plain reads need no thought."""
-
-
 @dataclass
 class PromptConfig:
     nbest: int = 3
     internal_tools: bool = True
-    thought: bool = False  # round 16: explain the "thought" field (THOUGHT_RULES); pair with grammar.thought > 0
     plan: bool = False  # explain the plan step (agent/plan.py) in the rules
     rules: str = RULES
     tool_role: str = "tool"  # "tool" or "user", depending on the model's chat template
@@ -113,8 +109,7 @@ class PromptBuilder:
         prof_lines = [f"{k}: {v}" for k, v in profile.items() if v not in (None, "")]
         tools = render_tools(self.catalog, ctx.get("installed_apps") or {}, trim.short_apps, self.config.internal_tools)
         parts = [
-            self.config.rules + ("\n\n" + PLAN_RULES if self.config.plan else "")
-            + ("\n\n" + THOUGHT_RULES if self.config.thought else ""),
+            self.config.rules + ("\n\n" + PLAN_RULES if self.config.plan else ""),
             "# Tools\n" + tools,
             "# Context\n"
             + f"Now: {render_now(ctx['current_time'], ctx.get('timezone'))}\n"
@@ -125,7 +120,7 @@ class PromptBuilder:
         return "\n\n".join(parts)
 
     def user_text(self, sample: dict, history_transcripts: dict[int, str], final_nbest: list[str],
-                  trim: TrimState, examples: str = "") -> str:
+                  trim: TrimState) -> str:
         nbest = final_nbest[: (trim.nbest or self.config.nbest)] or [""]
         history = render_history(sample.get("history") or [], history_transcripts, trim.drop_text_before,
                                  trim.shrink_before)
@@ -134,31 +129,29 @@ class PromptBuilder:
         else:
             request = "\n".join(f"{i + 1}. {h}" for i, h in enumerate(nbest))
             request = "(speech recognition hypotheses, most likely first)\n" + request
-        shown = f"{examples}\n\n" if examples else ""  # round 13: retrieved examples (agent/layers.py)
-        return f"# History (oldest first)\n{history}\n\n{shown}# Final request\n{request}"
+        return f"# History (oldest first)\n{history}\n\n# Final request\n{request}"
 
     def build(self, sample: dict, history_transcripts: dict[int, str], final_nbest: list[str],
-              trim: TrimState | None = None, examples: str = "") -> Conversation:
+              trim: TrimState | None = None) -> Conversation:
         trim = trim or TrimState()
         head = [
             {"role": "system", "content": self.system_text(sample, trim)},
-            {"role": "user", "content": self.user_text(sample, history_transcripts, final_nbest, trim, examples)},
+            {"role": "user", "content": self.user_text(sample, history_transcripts, final_nbest, trim)},
         ]
         return Conversation(head, self.config.tool_role)
 
     # -- token budget ---------------------------------------------------------------------------
     def build_within_budget(self, sample: dict, history_transcripts: dict[int, str], final_nbest: list[str],
-                            count_tokens, max_prompt_tokens: int, examples: str = "") \
+                            count_tokens, max_prompt_tokens: int) \
             -> tuple[Conversation, TrimState]:
         """Build the prompt and apply the trimming steps in order until it fits:
         1. short descriptions for apps not mentioned in the request or the history,
         2. shortened results in the older half of the history,
         3. no assistant text in the older half of the history,
         4. 1-best only for the final request,
-        5. shortened results and no assistant text in the whole history,
-        6. no retrieved examples (round 13)."""
+        5. shortened results and no assistant text in the whole history."""
         trim = TrimState()
-        conv = self.build(sample, history_transcripts, final_nbest, trim, examples)
+        conv = self.build(sample, history_transcripts, final_nbest, trim)
         if count_tokens(conv.messages()) <= max_prompt_tokens:
             return conv, trim
         mentioned = self._mentioned_apps(sample, history_transcripts, final_nbest)
@@ -173,11 +166,9 @@ class PromptBuilder:
         ]
         for step in steps:
             step(trim)
-            conv = self.build(sample, history_transcripts, final_nbest, trim, examples)
+            conv = self.build(sample, history_transcripts, final_nbest, trim)
             if count_tokens(conv.messages()) <= max_prompt_tokens:
                 return conv, trim
-        if examples:
-            conv = self.build(sample, history_transcripts, final_nbest, trim)
         return conv, trim
 
     def _mentioned_apps(self, sample, history_transcripts, final_nbest) -> set[str]:
@@ -193,8 +184,6 @@ class PromptBuilder:
         return apps
 
 
-def action_text(name: str, arguments: dict, thought: str | None = None) -> str:
+def action_text(name: str, arguments: dict) -> str:
     """Canonical JSON text of an action, as the model must produce it (used for SFT targets as well)."""
-    obj = {"thought": thought} if thought else {}
-    obj.update({"name": name, "arguments": arguments})
-    return json.dumps(obj, ensure_ascii=False)
+    return json.dumps({"name": name, "arguments": arguments}, ensure_ascii=False)

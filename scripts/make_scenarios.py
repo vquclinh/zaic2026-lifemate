@@ -12,7 +12,7 @@ apps' simulator code, loaded by the split's zaic_tools shim). `--set invented` u
 `--exclude-apps` keeps some apps for an evaluation set, and `--eval --apps ...` writes that set on dev carriers. make_synth.py can then take it as --base to make
 renamed worlds of it. `--set v4` uses the round-4 apps (lifemate/synth/v4_catalog.py: hand-written multi-app
 scenarios with their own history, and templates) except the held-out ones; `--set v4eval --eval` uses only the held-out
-round-4 apps (the gate and evaluation set of notebook 06). The final requests have no recording: build_sft uses their text
+round-4 apps (the gate and evaluation set of round 4). The final requests have no recording: build_sft uses their text
 (and noisy versions, step D).
 """
 from __future__ import annotations

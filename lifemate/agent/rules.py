@@ -192,7 +192,7 @@ answer worse; public: 0 fires):
                       shows: the accounts are read first (insert), then the      account such a result shows (79 read
                       call is turned down once with the account IDs              this turn, 3 in the history)
 
-Round 30 families (agent/rules30.py): day_filter, route_number, sell_held, wallet_short, id_kind, cart_only,
+Round 30 families (agent/rules30.py): day_filter, route_number, id_kind, cart_only,
 servings_unsaid, near_seq, meeting_contacts, bus_not_train, flight_code.
 
 Measured and dropped in round 18: reading the wallet balance before the first write of a "ví đủ" request (gold does it
@@ -208,10 +208,10 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
-from ..guard.grounding import words
 from ..io.catalog import ASK_TOOL, Catalog
 from ..prompt.id_index import IdIndex
 from .threshold import candidates as threshold_candidates
@@ -220,6 +220,18 @@ from .threshold import amounts_in
 from .threshold import branch_tools
 from .threshold import decide as threshold_decide
 from .rules30 import RULE_NAMES_30, Round30Rules
+
+_WORD = re.compile(r"\w+", re.UNICODE)
+
+
+def fold(text: str) -> str:
+    """Lowercase, without Vietnamese tone and vowel marks (đ -> d)."""
+    text = unicodedata.normalize("NFD", text.lower().replace("đ", "d"))
+    return "".join(ch for ch in text if unicodedata.category(ch) != "Mn")
+
+
+def words(text: str) -> list[str]:
+    return _WORD.findall(fold(text))
 
 RULE_NAMES = ("produce", "no_reread", "weather_branch", "superlative_tie", "span_minutes", "day_of_month",
               "unique_match", "origin_location", "no_repeat", "empty_relax", "weather_more", "event_end", "days_hours",

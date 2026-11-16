@@ -1,148 +1,150 @@
 # zaic2026-lifemate
 
 Zalo AI Challenge 2026, track **LifeMate**: a spoken Vietnamese request (with conversation history) is turned into
-the tool calls a phone assistant must make. Cascade system: speech recognition (N-best) → a small LLM agent that
-emits one JSON action per step under a grammar, with a guard layer in front of the organisers' tool runtime.
-
-The full design is in [docs/proposal/system_proposal.pdf](docs/proposal/system_proposal.pdf); facts measured while
-building Phase 1 are in [docs/phase1_findings.md](docs/phase1_findings.md). The upgrades chosen from the two literature
-reviews (best-of-N per step, plan step, grounding check; adaptive voting, LoRA roles and executor ensemble, verifier,
-name snapping), each a config switch, are listed in [docs/architecture_v2.md](docs/architecture_v2.md).
+the tool calls a phone assistant must make. Cascade system: speech recognition (3-best) → a small LLM agent that
+emits one JSON action per step under a grammar, with a guard and hand-written rule families in front of the
+organisers' tool runtime.
 
 > The organiser data must not be shared outside the team. It is never committed (see `.gitignore`).
+
+## The submitted system
+
+| Part | What | Where |
+|---|---|---|
+| Recogniser | PhoWhisper-large fine-tuned on the train audio (dev never used), 5 beams, 3-best, a 10-term bias prompt (names from the history and the profile) on every turn | `lifemate/asr`, `scripts/train_asr.py`, notebook 01 |
+| Language model | Qwen3.5-4B, language model only (vision tower and mtp head stripped from the image's copy), served by vLLM with the incremental renderer | `lifemate/llm`, `scripts/strip_model.py` |
+| Adapter | LoRA `grpo10_it12`: SFT (`sft2`, notebook 03) → SFT on hard requests (`sft3`, notebook 05) → weight soup 70/30 (`soup70`, notebook 09) → GRPO, 12 iterations (notebooks 11 and 12) | `scripts/train_lora.py`, `scripts/soup_adapters.py`, `scripts/grpo_train.py`, `lifemate/training` |
+| Agent | a plan step, then one action per step decoded under a JSON grammar; 5 candidates per step (greedy + 4 seeded samples), the guard drops those that fail a hard check, then a vote on the whole call (earliest candidate on a tie) | `lifemate/agent/loop.py`, `plan.py`, `select.py`, `lifemate/llm/grammar.py` |
+| Guard and rules | pre-execution checks (keys, ask, repeats, IDs) and the rule families of `DEFAULT_RULES` | `lifemate/guard`, `lifemate/agent/rules.py`, `rules30.py`, `lifemate/config.py` |
+| Limits | 24 s per sample for the agent, at most 28 s for recognition and agent together (the limit is 30 s on an A30); about 5.83B parameters in the image by the estimate before cell 36 counts it (limit 6B, LLM + LoRA under 5B) | `lifemate/config.py`, `lifemate/runtime` |
+
+Public test score: 71.85. The image's config (`configs/system_final.yaml`) is written by
+`scripts/make_final_config.py` from `configs/system_a.yaml`, the chosen recogniser, the adapter and the settings above
+(`llm.args.render=incremental`, `plan.enabled=true`, `agent.candidates=5`).
 
 ## Layout
 
 | Path | Content |
 |---|---|
 | `lifemate/io` | split detection, sample reading, tool catalog, loading the split's own `zaic_tools` |
-| `lifemate/scoring` | exact local metric (bipartite matching, fuzzy F1, state hash), error taxonomy, reports |
+| `lifemate/scoring` | the local metric (bipartite matching, fuzzy F1, state hash), error taxonomy, reports |
 | `lifemate/prompt` | prompt builder shared by inference and training: compact schemas, calendar, history, ID index, token budget |
-| `lifemate/llm` | action grammar (XGrammar JSON schema), step-by-step chat rendering, vLLM and transformers backends, scripted backends for tests |
-| `lifemate/synth` | synthetic training splits: renamed worlds, augmentations checked by replay, scenario templates for the public-test apps and the invented apps (`invented/`; round 4: `v4_catalog.py`, eight held out of training), speech noise model, split writer, `zaic_tools` shim |
-| `lifemate/training` | trajectories from gold replays and rollouts, training sequences, batched rollouts, RSFT / DPO / verifier sets |
-| `lifemate/agent` | action parsing, internal helpers (`local.calc`, `local.time`), plan step, candidate selection and adaptive voting, verifier, the agent loop |
-| `lifemate/guard` | pre-execution checks (including grounding of exact-match text), name snapping, and their calibration on gold calls |
-| `lifemate/asr` | Qwen3-ASR and PhoWhisper backends, bias text, WER / CER |
+| `lifemate/llm` | action grammar (XGrammar JSON schema), step-by-step chat rendering, vLLM backend, scripted backends for tests |
+| `lifemate/agent` | action parsing, internal helpers (`local.calc`, `local.time`), plan step, candidate selection, rule families, the agent loop |
+| `lifemate/guard` | pre-execution checks |
+| `lifemate/asr` | PhoWhisper backend, bias text, WER / CER |
 | `lifemate/runtime` | two-phase pipeline (ASR, then agent), CLI, time budgets, determinism |
-| `configs` | `system_a.yaml`, `system_b.yaml`, `fallback_qwen3.yaml`, `oracle.yaml`, `gold_asr.yaml` |
-| `eval` | dev split, unseen-app dev split, evaluation, scoring, ASR benchmark, transcript cache of a split, token statistics, guard calibration, error types and habits of a run |
-| `notebooks` | Colab: 01 ASR benchmark and fine-tuning, 02 zero-shot baselines, first public submission and upgrade ladder, 03 LLM training (SFT, rollouts, RSFT, DPO, verifier), 04 measurements, 05 round 3 (hard requests), 06 round 4 (new apps), 07 round 5 (on-policy DPO on sft2's own errors), 08 round 6 (ask threshold on the plan step), 09 round 7 (weight soup of sft2 and sft3), 10 round 8 (room for voting and a verifier on soup70) |
-| `docker` | scoring image skeleton (offline, models baked in) |
-| `scripts` | model download, parameter count, PhoWhisper fine-tuning, synthetic splits, label checker, SFT data, LoRA trainer, scored rollouts, preference sets |
+| `lifemate/synth` | training data: renamed worlds, scenario templates for the public-test apps and invented apps, hard requests, speech noise model, split writer, `zaic_tools` shim |
+| `lifemate/training` | trajectories from gold replays and rollouts, training sequences, batched rollouts, GRPO |
+| `configs` | `system_a.yaml` (base of every run), `oracle.yaml` and `gold_asr.yaml` (train / dev checks) |
+| `eval` | dev and unseen-app dev splits, evaluation, scoring, ASR benchmark and choice, transcript cache, run comparison |
+| `scripts` | model download, parameter count, PhoWhisper fine-tuning, synthetic splits, label checker, SFT data, LoRA trainer, weight soup, scored rollouts, GRPO, final config, model strip |
+| `notebooks` | Colab notebooks that made the submitted weights, in order: 01, 03, 05, 09, 11, 12; `nb18_cells.py` builds and checks the Docker bundle |
+| `docker` | the submission image (organisers' layout: `predict.sh`, `predict.py`, `start_jupyter.sh`, `predict_notebook.ipynb`) |
 | `tests` | unit tests; data tests run when `LIFEMATE_DATA_ROOT` is set |
+| `docs/proposal` | the system proposal |
 
-## Setup
+## Reproducing the weights (training)
+
+The training ran in Google Colab notebooks (A100 or H100 for the LLM steps, L4 for the recogniser and the checks).
+Every script has a fixed seed (`train_asr.py`, `train_lora.py`, `grpo_train.py`, `make_synth.py`: 2026;
+`make_scenarios.py`, `rollouts.py`: 7 unless the notebook passes another; `noisy_cache.py`: 13), and the inference
+seed is `runtime.seed: 2026`.
+
+**What to download first**
+
+| What | Where | Put it in the notebooks' Drive folder |
+|---|---|---|
+| organisers' data (train, public_test) | the challenge portal | `ZAIC-LifeMate/data/` (the notebooks copy it to `/content/data/`) |
+| base models | https://huggingface.co/Qwen/Qwen3.5-4B, https://huggingface.co/vinai/PhoWhisper-large | downloaded by the notebooks (`scripts/download_models.py`) |
+| our training data and trained weights | Drive folder `release_wokeupat3am` (link below; `MANIFEST.md` lists every file with its md5) | `weights/*` -> `models/`, `weights/adapters/*` -> `runs/adapters/`, `data/*` -> `runs/*`, `data/synth.tar.gz` extracted in `/content` (gives `/content/synth`) |
+
+Link of the training data and weights (not changed after 16/11/2026 23:59): TODO
+
+**Order** (each notebook starts with the same setup cells: Drive, clone, data, packages, cuDNN; its outputs go to
+`ZAIC-LifeMate/runs`, checkpoints to `ZAIC-LifeMate/models`).
+
+1. `01_asr_benchmark.ipynb`: PhoWhisper-large with and without the bias prompt on dev, fine-tuning on the train
+   audio (`models/PhoWhisper-large-ft`), the choice of the recogniser (`runs/asr_choice/system_a_asr.yaml`) and the
+   cross-fitted transcript cache of train (two fold models, so the LLM learns from realistic recognition errors:
+   `runs/asr_cache/`).
+2. `03_train_llm.ipynb`: synthetic data (renamed worlds, new-app scenarios, noisy transcripts: `/content/synth`,
+   `runs/sft/`) and SFT from gold replays: `runs/adapters/sft2`.
+3. `05_round3.ipynb`: hard and disfluent requests (`runs/round3/`), `sft3` trained on from `sft2`.
+4. `09_round7_soup.ipynb`: weight soup of `sft2` and `sft3` (α = 0.7): `runs/adapters/soup70`.
+5. `11_round9_grpo.ipynb`, then `12_round10_grpo_large.ipynb`: GRPO from `soup70` (`runs/round9/`, `runs/round10/`);
+   iteration 12 of round 10 is `grpo10_it12`, the adapter of the image.
+6. `nb18_cells.py`, cells 0, 34S, 34, 35, 36: the Docker bundle (`configs/system_final.yaml`, adapter, model list),
+   a check that the bundle alone gives the submitted answers, the limits on a 24 GB GPU, and the stripped LLM folder
+   (`models/Qwen3.5-4B-text`). Cell 37 copies the training data and weights into `release_wokeupat3am`.
+7. The image: section "Docker" below.
+
+The notebooks from 03 on read notebook 01's config through `eval/choose_asr.py --rebase`, which puts its recogniser on
+the current `configs/system_a.yaml` and stops if the file differs anywhere else.
+
+## Setup and commands
 
 ```bash
-pip install -r requirements-dev.txt          # vLLM 0.31.0, transformers 5.17.0, xgrammar 0.2.7, ...
+pip install -r requirements-dev.txt          # vLLM 0.31.0, transformers 5.17.0, xgrammar 0.2.7, peft 0.21.2
 export LIFEMATE_DATA_ROOT=/path/to/data       # folder holding train/ and public_test/
 python -m pytest -q tests
-```
-
-## Common commands
-
-```bash
-# Dev split (already committed in eval/splits/)
-python eval/build_dev_split.py --data $LIFEMATE_DATA_ROOT/train
 
 # Plumbing check: reference transcripts + gold calls through the whole pipeline (expected score 1.0)
 python eval/run_eval.py --data $LIFEMATE_DATA_ROOT/train --config configs/oracle.yaml \
     --ids eval/splits/train_dev.txt --out result/eval/oracle
 
-# System A on dev, LLM alone (reference transcripts) and full (real ASR)
-python eval/run_eval.py --data $LIFEMATE_DATA_ROOT/train --config configs/system_a.yaml \
-    --ids eval/splits/train_dev.txt --out result/eval/a_dev_goldasr --set asr.kind=gold asr.nbest=1 prompt.nbest=1
-python eval/run_eval.py --data $LIFEMATE_DATA_ROOT/train --config configs/system_a.yaml \
-    --ids eval/splits/train_dev.txt --out result/eval/a_dev
+# Submission for a split, as the Docker image runs it
+python -m lifemate.runtime.predict --data $LIFEMATE_DATA_ROOT/public_test --config configs/system_final.yaml \
+    --out result/submission.jsonl
 
-# Submission for a split (what the Docker image runs)
-python -m lifemate.runtime.predict --data $LIFEMATE_DATA_ROOT/public_test --config configs/system_a.yaml \
-    --out result/public/submission.jsonl
-
-# ASR benchmark, token statistics, guard calibration, parameter count
-python eval/asr_benchmark.py --data $LIFEMATE_DATA_ROOT/train --ids eval/splits/train_dev.txt --out result/asr
-python eval/token_stats.py --data $LIFEMATE_DATA_ROOT/public_test --tokenizer Qwen/Qwen3.5-4B
-python scripts/train_asr.py --data $LIFEMATE_DATA_ROOT/train --model models/PhoWhisper-large --out models/PhoWhisper-large-ft
-python eval/cache_asr.py --data $LIFEMATE_DATA_ROOT/train --config configs/system_a.yaml --out result/asr_cache/train.jsonl
-python eval/calibrate_guards.py --data $LIFEMATE_DATA_ROOT/train --grounding --snap
-python eval/compare_runs.py result/eval/a_dev result/eval/ablation/* --out result/eval/ablation/summary.md
-python scripts/param_count.py models/Qwen3.5-4B --exclude visual model.visual
-python eval/build_unseen_split.py --data $LIFEMATE_DATA_ROOT/train      # already committed in eval/splits/
-python scripts/make_synth.py --base $LIFEMATE_DATA_ROOT/train --ids eval/splits/train_fit_seen.txt \
-    --holdout eval/splits/holdout_apps.txt --worlds 0-15 --out result/synth
-python scripts/make_scenarios.py --base $LIFEMATE_DATA_ROOT/train --ids eval/splits/train_fit_seen.txt \
-    --holdout eval/splits/holdout_apps.txt --public-tools $PUBLIC_TOOLS --set public --n 6000 --out result/synth
-python scripts/make_scenarios.py --base $LIFEMATE_DATA_ROOT/train --ids eval/splits/train_fit_seen.txt \
-    --holdout eval/splits/holdout_apps.txt --set invented --exclude-apps clinic_booking school_portal traffic_fines \
-    --n 6000 --out result/synth
-python scripts/noisy_cache.py --cache result/asr_cache/train.jsonl --base $LIFEMATE_DATA_ROOT/train \
-    --ids eval/splits/train_fit_seen.txt --split result/synth/scen_public result/synth/scen_invented \
-    --out result/asr_cache/scen_noisy.jsonl
-
-# Round 4: the gate set of the eight held-out apps, the label checker, and the habits of a run's errors
-python scripts/make_scenarios.py --eval --base $LIFEMATE_DATA_ROOT/train --ids eval/splits/train_dev.txt \
-    --holdout eval/splits/holdout_apps.txt --set v4eval --per-app --seed 31 --n 320 --name v4_gate --out result/synth
-python scripts/lint_labels.py --split $LIFEMATE_DATA_ROOT/train result/synth/v4_gate
-python eval/habits.py --run result/eval/v4_gate_sft2 --data result/synth/v4_gate --out result/eval/v4_gate_habits
-
-# Round 5: pairs at the first wrong step of the model's own rollouts, sorted by the error they correct, and the gate
-python scripts/build_preferences.py --data result/synth/dpo_hard --gold result/sft/dpo_hard.jsonl \
-    --rollouts result/rollouts/dpo_hard.jsonl --out result/pref/dpo_hard
-python scripts/dpo_pairs.py --pref result/pref/dpo_hard --data result/synth/dpo_hard --out result/pairs
-
-# Round 15 (ASR): error groups (step 0), TTS text, TTS audio (own runtime: pip install vieneu==3.8.3), fine-tuning
-python eval/asr_groups.py --data $LIFEMATE_DATA_ROOT/train --asr-run runs/round15/dev_asr --gold-run runs/round15/dev_gold \
-    --out runs/round15/asr_groups_dev.md
-python scripts/make_tts_text.py --data $LIFEMATE_DATA_ROOT/train --synth result/synth/tts_public_15 result/synth/tts_hard_15 \
-    --synth-max 3000 --dense 12000 --disfluent 0.04 --out runs/round15/tts_text.jsonl
-python scripts/tts_synth.py --text runs/round15/tts_text.jsonl --out runs/round15/tts/shard_00 --start 0 --limit 4000
-python scripts/train_asr.py --data $LIFEMATE_DATA_ROOT/train --model models/PhoWhisper-large-ft --out models/PhoWhisper-large-ft-tts \
-    --lr 5e-6 --epochs 3 --extra runs/round15/tts/shard_*/manifest.jsonl --extra-ratio 2.0 --aug-reverb 0.3
-
-# Round 16 ("think then call", notebooks/nb16_cells.py): teacher jobs for the decision steps of an SFT mixture, the
-# teacher's thoughts (H100, data building only), thoughts + verified local.time / local.calc helpers written into the
-# mixture, then an adapter served with grammar.thought=240 (optional leading "thought" field + THOUGHT_RULES)
-python scripts/thought_jobs.py --data runs/sft/gold_asr_seen.jsonl:2 runs/sft/gold_ref_seen.jsonl:1 --out runs/round16/thoughts
-python scripts/teacher_thoughts.py --jobs runs/round16/thoughts/jobs.jsonl --out runs/round16/thoughts/teacher_pilot.jsonl \
-    --model models/Qwen3-32B-FP8 --sample 300
-python scripts/thought_pilot.py --dir runs/round16/thoughts --answers runs/round16/thoughts/teacher_pilot.jsonl \
-    --out runs/round16/thoughts/pilot.md
-python scripts/teacher_thoughts.py --jobs runs/round16/thoughts/jobs.jsonl --out runs/round16/thoughts/teacher.jsonl \
-    --model models/Qwen3-32B-FP8
-python scripts/audit_thoughts.py --dir runs/round16/thoughts --out runs/round16/thoughts/audit
-python scripts/apply_thoughts.py --dir runs/round16/thoughts --out runs/round16/sft_thought.jsonl \
-    --control runs/round16/sft_control.jsonl --drop runs/round16/thoughts/audit_drop.txt
-# step 2c: counterfactual ask twins (a second item with the same name in the list read before the last write)
-python scripts/make_ask_pairs.py --data runs/round16/sft_thought.jsonl --n 1500 --out runs/round16/ask_twins.jsonl
-# Round 17 (notebooks/nb17_cells.py): an in-domain n-gram LM re-orders the final request's N-best (lifemate/asr/ngram.py);
-# tuned on train_fit_seen only, then switched on with asr.lm (corpus_eval.txt for dev / unseen, corpus_all.txt for the
-# test; the Docker image needs both files of runs/round17/lm copied next to the models)
-python scripts/lm_tune.py --data $LIFEMATE_DATA_ROOT/train --cache result/asr_cache/train.jsonl \
-    --extra runs/round15/tts_text.jsonl --out runs/round17/lm
-python -m lifemate.runtime.predict --data $LIFEMATE_DATA_ROOT/public_test --config configs/system_a.yaml \
-    --set asr.lm.corpus=runs/round17/lm/corpus_all.txt asr.lm.params=runs/round17/lm/params.json
-# Round 17, step 2 (measure first): the round-15 TTS recordings of scenario requests linked back to their samples
-# (make_tts_text.py --origins), a measuring set, synthetic vs real recognition of the same words, then the agent on both
-python scripts/make_tts_text.py ... --out runs/round17/tts/tts_text.jsonl --origins runs/round17/tts/origins.jsonl
-python scripts/tts_eval_set.py --tts-text runs/round17/tts/tts_text.jsonl --origins runs/round17/tts/origins.jsonl \
-    --synth /content/synth15 --splits tts_public_15 tts_invented_15 --shards runs/round15/tts/shard_*.tar --out runs/round17/tts_eval
-python scripts/noisy_cache.py ... --final-text runs/round17/tts_eval/final_text.jsonl --out runs/round17/tts_eval/cache_syn.jsonl
-python scripts/tts_transcribe.py --config configs/system_a.yaml --set-dir runs/round17/tts_eval --synth /content/synth15 \
-    --base-cache runs/round17/tts_eval/cache_syn.jsonl --out runs/round17/tts_eval
+# Parameters of what ships
+python scripts/param_count.py models/Qwen3.5-4B-text
+python scripts/param_count.py models/PhoWhisper-large-ft
 ```
 
 Any config field can be overridden with `--set key.sub=value` (YAML values, e.g. `runtime.sample_seconds=null`).
 
-## Colab
+## Docker (organisers' guide)
 
-The notebooks mount Google Drive and keep everything in the shared folder `MyDrive/ZAIC-LifeMate` or one folder below My Drive (the same path in
-every account): organiser data under `data/`, checkpoints under `models/`, every run under `runs/`. The data and the
-checkpoints are copied to the Colab disk only as a read cache. Drive is slow with thousands of small files, so
-uploading the organiser's original .zip to `data/` makes this copy take minutes instead of up to an hour; a runtime
-that already has the cache skips it. Runs are written to the Colab disk and copied to Drive by `sync()` at the end of
-each cell, so a Drive disconnect during a run loses nothing; the setup cell moves the leftovers of a dropped mount
-aside and mounts again.
+The image follows the organisers' Docker guide: the code is in `/code`, the split is mounted at `/data`
+(`/data/private_test/...`, or the split folder itself), and the answers go to `/result`.
+
+| In the image | From the repository |
+|---|---|
+| `/code/predict.sh`, `/code/predict.py` | `docker/`: runs the final config, writes `/result/submission.jsonl` (id, tool_calls, state_hash, time in ms) and prints the load and predict times |
+| `/code/start_jupyter.sh`, `/code/predict_notebook.ipynb` | `docker/`: Jupyter on port 9777 (password zac2026); the notebook runs the same code cell by cell and writes `/result/jupyter_submission.jsonl` |
+| `/code/lifemate`, `/code/configs/system_final.yaml` | inference code and the bundle's final config |
+| `/code/saved_models/` | `./models`: `Qwen3.5-4B-text/`, `PhoWhisper-large-ft/`, `adapters/grpo10_it12/` (only the weights used at inference) |
+| `/code/training_code/` | the whole repository (training code, notebooks, this README) |
+
+```bash
+cp runs/docker_bundle/system_final.yaml configs/system_final.yaml      # paths /code/saved_models/...
+docker build -f docker/Dockerfile -t zac2026-wokeupat3am:v1 .
+docker run --gpus '"device=0"' -v /path/to/data:/data:ro -v $PWD/result:/result zac2026-wokeupat3am:v1 \
+    /bin/bash /code/predict.sh
+docker run -it --gpus '"device=0"' -p 9777:9777 -v /path/to/data:/data:ro -v $PWD/result:/result \
+    zac2026-wokeupat3am:v1 /bin/bash /code/start_jupyter.sh
+docker save zac2026-wokeupat3am:v1 | gzip > zac2026_wokeupat3am.tar.gz && md5sum zac2026_wokeupat3am.tar.gz
+```
+
+The image is built on `nvidia/cuda:13.2.0-devel-ubuntu22.04` (the guide's base: Python 3.10) with the packages of
+`requirements.txt`, and runs offline (no model is downloaded at run time). The seed is fixed in the config (`runtime.seed: 2026`,
+also the vLLM sampling seed) and in the image (`PYTHONHASHSEED=2026`). Each sample's `time` is its recognition time
+(reading its audio files and transcribing them) plus its agent time; loading the models is not part of it, because
+the two phases load one model each (recogniser first, then the LLM) so that only one is on the GPU at a time.
+
+## Models, context length and data
+
+- Recogniser: `vinai/PhoWhisper-large` (BSD-3-Clause), fine-tuned on the train audio: `PhoWhisper-large-ft`.
+- Language model: `Qwen/Qwen3.5-4B` (Apache-2.0), language model only, context 16,384 tokens (`max_model_len`),
+  with the LoRA adapter `grpo10_it12`. LLM + LoRA under 5B parameters, whole system under 6B (nb18 cells 34 and 36).
+- Agent loop: one JSON action per step (a tool call, `ask` or `stop`) decoded under a grammar built from the split's
+  tool catalog and installed apps; each call goes through the guard, then the split's `ToolEnv`, and its result is
+  added to the conversation before the next step (`lifemate/agent/loop.py`).
+- Training data: the organisers' train split (dev and unseen-app dev held out), plus synthetic splits written by
+  `lifemate/synth` and `scripts/make_synth.py` / `scripts/make_scenarios.py` with fixed seeds (renamed worlds,
+  scenario templates for invented apps, hard and disfluent requests, noisy transcripts). Notebooks 03 and 05 build them.
+- Download links: section "Reproducing the weights" (base models are not in the image, as the guide asks).
 
 ## Runtime rules
 
@@ -150,13 +152,10 @@ aside and mounts again.
   before execution and feeds the reason back to the model.
 - The runtime never opens `state.json` or `<split>_environment/`, and never calls `env.get_state()`.
 - Every sample gets a submission line, also after an error or a timeout (calls already made are kept).
-- Test splits are never labelled or used for training.
+- Decoding is deterministic: greedy first candidate, fixed seeds for the others, fixed seeds everywhere else.
+- Test splits are never labelled or used for training; dev and unseen-app dev are only measured.
 
-## Phases
+## What was removed
 
-| Phase | Dates (2026) | Content |
-|---|---|---|
-| GĐ1 | to 30 Oct | foundation and full runtime, ASR benchmark, zero-shot baselines, first public submission |
-| GĐ2 | 31 Oct – 4 Nov | data engine and SFT v1 |
-| GĐ3 | 5 – 11 Nov | scale, rejection-sampling fine-tuning, GRPO |
-| GĐ4 | 12 – 16 Nov | freeze and submit (upload 1 by 14 Nov, final by 16 Nov) |
+Methods that were tried and not kept for the submitted system are no longer in the repository; `docs/removed.md`
+lists them with the round that measured them.

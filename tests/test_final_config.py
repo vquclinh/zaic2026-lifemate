@@ -26,12 +26,12 @@ def test_one_adapter(tmp_path):
     base.write_text(yaml.safe_dump(BASE))
     _adapter(tmp_path, "pick", 64)
     out = tmp_path / "final.yaml"
-    main(["--base", str(base), "--root", "/app/models", "--rank-from", str(tmp_path), "--adapter", "adapters/pick",
+    main(["--base", str(base), "--root", "/code/saved_models", "--rank-from", str(tmp_path), "--adapter", "adapters/pick",
           "--out", str(out)])
     cfg = load_config(out)
-    assert cfg.asr.args["model"] == "/app/models/PhoWhisper-large-ft" and cfg.asr.nbest == 3 and cfg.asr.history_bias
-    assert cfg.llm.args["model"] == "/app/models/Qwen3.5-4B" and cfg.llm.args["max_model_len"] == 16384
-    assert cfg.llm.args["adapters"] == {"executor": "/app/models/adapters/pick"}
+    assert cfg.asr.args["model"] == "/code/saved_models/PhoWhisper-large-ft" and cfg.asr.nbest == 3 and cfg.asr.history_bias
+    assert cfg.llm.args["model"] == "/code/saved_models/Qwen3.5-4B" and cfg.llm.args["max_model_len"] == 16384
+    assert cfg.llm.args["adapters"] == {"executor": "/code/saved_models/adapters/pick"}
     assert cfg.llm.args["roles"] == {"executor": "executor", "plan": "executor"}
     assert cfg.llm.args["max_lora_rank"] == 64 and cfg.agent.candidates == 1
     assert cfg.agent.rules == list(DEFAULT_RULES)

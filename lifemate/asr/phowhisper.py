@@ -15,9 +15,9 @@ Following the PhoWhisper README and the transformers Whisper generation code (v5
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
-from .audio import cudnn_safe, load_for_asr
+from .audio import cudnn_safe, load_audio
 from .base import dedupe
 
 MAX_PROMPT_TOKENS = 200  # with 4 task tokens and max_new_tokens 200, within the 448 decoder positions
@@ -29,11 +29,9 @@ class PhoWhisperConfig:
     dtype: str = "float16"
     device: str = "cuda"
     num_beams: int = 5
-    nbest_pool: int = 0  # >nbest: decode this many beams, then keep the first `nbest` distinct ones (0: nbest)
     max_new_tokens: int = 200
     use_prompt: bool = False
     batch_size: int = 8
-    preprocess: dict = field(default_factory=dict)  # audio front-end, see asr/audio.py preprocess()
 
 
 class PhoWhisper:
@@ -76,8 +74,7 @@ class PhoWhisper:
 
     def _run_nbest(self, input_features, context: str | None, nbest: int, beams: int) -> list[list[str]]:
         from transformers.generation.utils import GenerationMixin
-        pool = max(nbest, self.config.nbest_pool or nbest)  # beams often differ only in case or spacing
-        beams = max(beams, pool)
+        pool = nbest
         prefix = self._prefix(context)
         decoder_input_ids = self.torch.tensor([prefix] * input_features.shape[0], device=input_features.device)
         with self.torch.inference_mode():
@@ -94,6 +91,6 @@ class PhoWhisper:
         # a prompt is shared by the whole batch, so prompted audio is decoded one by one
         step = 1 if (self.config.use_prompt and any(contexts)) else self.config.batch_size
         for i in range(0, len(paths), step):
-            audios = [load_for_asr(p, self.config.preprocess) for p in paths[i:i + step]]
+            audios = [load_audio(p) for p in paths[i:i + step]]
             results += self._run(audios, contexts[i], nbest)
         return results

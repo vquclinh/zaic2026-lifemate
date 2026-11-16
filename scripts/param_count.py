@@ -3,7 +3,7 @@ leaving out tensors by name prefix, e.g. the vision encoder of a multimodal chec
 language_model_only. The competition limit is 6B parameters for the whole system.
 
     python scripts/param_count.py models/Qwen3.5-4B --exclude visual. model.visual. vision
-    python scripts/param_count.py models/Qwen3-ASR-0.6B-hf
+    python scripts/param_count.py models/PhoWhisper-large-ft
 """
 from __future__ import annotations
 

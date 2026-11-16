@@ -37,7 +37,7 @@ CAT = Catalog({"apps": [
 ]})
 RAND = {"current_time": "2026-12-08T15:20:00+07:00", "installed_apps": {"calendar": {}}}  # a Tuesday
 SEQ = {"current_time": "2026-10-06T09:00:00+07:00", "installed_apps": {"calendar": {}}}
-ALL = ["day_filter", "route_number", "sell_held", "wallet_short", "id_kind", "cart_only", "servings_unsaid",
+ALL = ["day_filter", "route_number", "id_kind", "cart_only", "servings_unsaid",
        "near_seq", "meeting_contacts", "bus_not_train", "flight_code"]
 
 
@@ -89,31 +89,6 @@ def test_route_number():
     assert _rules("x").before(_call("public_transit.next_departures", stop="Kim Liên", route="32")) is None
     assert _rules("x").before(_call("public_transit.next_departures", stop="Bến Thành",
                                     route="Metro Bến Thành Suối Tiên")) is None
-
-
-def test_sell_held_blocks_once():
-    r = _rules("Bán bớt ba trăm cổ cái mã đó")
-    r.record(_call("stocks.get_portfolio"), {"ok": True, "holdings": [{"symbol": "QAB", "quantity": 500}]})
-    act = r.before(_call("stocks.place_order", symbol="SkyLark", side="sell", quantity=300))
-    assert act.kind == "block" and "QAB" in act.feedback
-    assert r.before(_call("stocks.place_order", symbol="SkyLark", side="sell", quantity=300)) is None  # once
-    r2 = _rules("x")
-    r2.record(_call("stocks.get_portfolio"), {"ok": True, "holdings": [{"symbol": "QAB", "quantity": 500}]})
-    assert r2.before(_call("stocks.place_order", symbol="qab", side="sell", quantity=300)) is None  # held
-    assert r2.before(_call("stocks.place_order", symbol="QXY", side="buy", quantity=100)) is None  # buying
-    assert _rules("x").before(_call("stocks.place_order", symbol="QXY", side="sell", quantity=1)) is None  # no listing
-
-
-def test_wallet_short_uses_the_balance_of_the_history():
-    history = [{"role": "user", "text": "Ví còn bao nhiêu?"},
-               {"role": "assistant", "text": "Dạ.", "tool_calls": [_call("ewallet.get_balance")],
-                "tool_results": [{"ok": True, "balance": 450000}]}]
-    r = _rules("Đủ thì trả hết năm trăm, không thì trả phần tôi", history=history)
-    act = r.before(_call("ewallet.pay_qr", merchant_id="mc_9", amount=500000))
-    assert act.kind == "block" and "450,000" in act.feedback
-    assert r.before(_call("ewallet.pay_qr", merchant_id="mc_9", amount=200000)) is None
-    assert _rules("x", history=history).before(_call("ewallet.pay_qr", merchant_id="mc_9", amount=450000)) is None
-    assert _rules("x").before(_call("ewallet.pay_qr", merchant_id="mc_9", amount=10 ** 9)) is None  # balance unknown
 
 
 def test_id_kind_blocks_an_id_of_another_collection():

@@ -25,7 +25,7 @@ def main(argv=None) -> None:
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     config = load_config(args.config, args.set)
-    set_determinism(config.runtime.seed, config.runtime.batch_invariant)
+    set_determinism(config.runtime.seed)
     ids = None
     if args.ids:
         ids = [x.strip() for x in Path(args.ids).read_text(encoding="utf-8").splitlines() if x.strip()]

@@ -1,5 +1,5 @@
-"""Training pipeline: step-by-step chat rendering, training sequences, gold replay trajectories, preference sets,
-batched rollouts and the adapter export."""
+"""Training pipeline: step-by-step chat rendering, training sequences, gold replay trajectories, batched rollouts
+and the adapter export."""
 import json
 import threading
 
@@ -9,8 +9,7 @@ from toy_chat import toy_tokenizer
 
 from lifemate.llm.chat import ChatRenderer
 from lifemate.training.batching import Batcher, ThreadLLM
-from lifemate.training.preferences import build_sets, context_key, first_error, good_index, same_action
-from lifemate.training.sequences import pair_sequences, read_mixture, sft_sequences
+from lifemate.training.sequences import read_mixture, sft_sequences
 from lifemate.training.trajectories import targets
 
 
@@ -66,14 +65,6 @@ def test_template_mode_gives_one_sequence_per_action(tok):
     assert tok.decode([t for t, x in zip(first.ids, first.labels) if x != -100]) == TRAJ[3]["content"] + "<|im_end|>"
 
 
-def test_pair_sequences_share_the_prompt(tok):
-    r = ChatRenderer(tok, {"enable_thinking": False}, mode="incremental")
-    chosen, rejected = pair_sequences(r, {"messages": TRAJ[:3], "chosen": TRAJ[3]["content"], "rejected": STOP})
-    prompt = r.prompt_ids(TRAJ[:3])
-    assert chosen.ids[:len(prompt)] == rejected.ids[:len(prompt)] == prompt
-    assert tok.decode([t for t, x in zip(rejected.ids, rejected.labels) if x != -100]) == STOP + "<|im_end|>"
-
-
 def test_rejected_actions_are_not_targets():
     messages = HEAD + [{"role": "assistant", "content": _call("sms.send", content="x")},
                        {"role": "tool", "content": '{"ok": false, "not_executed": true, "error": "e"}'},
@@ -90,43 +81,6 @@ def test_mixture_weights(tmp_path):
     assert len(read_mixture([str(path)])) == 10
     assert len(read_mixture([f"{path}:2"])) == 20
     assert len(read_mixture([f"{path}:0.5"])) == 5
-
-
-def _row(messages, score, source="gold", calls=None):
-    return {"id": "s1", "transcripts": "asr", "messages": messages, "targets": targets(messages), "score": score,
-            "complete": True, "calls": calls or [], "source": source}
-
-
-def test_preferences_pair_at_the_first_wrong_step():
-    fuzzy = lambda name: {"content"} if name == "sms.send" else set()  # noqa: E731
-    gold = _row(TRAJ, 1.0)
-    other_plan = json.dumps({"request": "nhắn cho mẹ", "mode": "act", "calls": ["contacts.search"]},
-                            ensure_ascii=False)
-    wrong = HEAD + [{"role": "assistant", "content": other_plan},
-                    {"role": "assistant", "content": _call("contacts.search", query="mẹ")},
-                    TRAJ[4], {"role": "assistant", "content": _call("sms.send", contact_id="c_01", content="hi")},
-                    {"role": "tool", "content": '{"ok": true}'}, {"role": "assistant", "content": STOP}]
-    bad = _row(wrong, 0.0, "rollout")
-    index = good_index([gold])
-    context, chosen, rejected = first_error(bad, index, fuzzy)
-    assert chosen == STOP and rejected.startswith('{"name": "sms.send"') and len(context) == 5
-    assert context_key(context) == context_key(TRAJ[:5])  # the plan's request text is left out
-    sets = build_sets([gold], [bad], fuzzy)
-    assert sets["stats"]["pairs"] == 1 and len(sets["verifier"]) == 2
-    assert [v["label"] for v in sets["verifier"]] == ["yes", "no"]
-    assert sets["verifier"][1]["messages"][-1] == {"role": "assistant", "content": "no"}
-    # a perfect rollout becomes an RSFT row
-    good = _row(TRAJ, 1.0, "rollout", calls=[{"name": "contacts.search", "arguments": {"query": "mẹ"}}])
-    assert build_sets([gold], [good], fuzzy)["stats"]["rsft"] == 1
-
-
-def test_same_action_uses_the_scorer_rules():
-    fuzzy = lambda name: {"content"}  # noqa: E731
-    a = _call("sms.send", contact_id="c_01", content="mai chạy bộ dời sang 9 giờ nhé")
-    b = _call("sms.send", contact_id="c_01", content="mai chạy bộ dời sang 9 giờ")
-    c = _call("sms.send", contact_id="c_02", content="mai chạy bộ dời sang 9 giờ nhé")
-    assert same_action(a, b, fuzzy) and not same_action(a, c, fuzzy)
-    assert same_action(STOP, STOP, fuzzy) and not same_action(STOP, a, fuzzy)
 
 
 class _Out:
@@ -149,7 +103,7 @@ class _Backend:
     def __init__(self):
         self.llm = _Engine()
 
-    def prepare(self, messages, schema, n=1, start=0, role="executor", seed=None):
+    def prepare(self, messages, schema, n=1, start=0, role="executor", seed=None, logprobs=None):
         return [messages[-1]["content"]] * n, [seed + i for i in range(n)], [None] * n
 
     @staticmethod
@@ -244,7 +198,6 @@ def test_gold_replay_trajectories(train, dev_ids, tok):
         assert len(row["targets"]) == 1 + len(gold_calls) + (0 if asks else 1)
         ids, labels = renderer.training_ids(row["messages"], row["targets"])
         assert sum(1 for x in labels if x != -100) > 0
-    assert build_sets(rows, [], catalog.fuzzy_params)["stats"]["pairs"] == 0
 
 
 def test_interrupted_training_resumes_exactly(tmp_path):

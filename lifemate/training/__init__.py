@@ -1,1 +1,1 @@
-"""Training data and sequences for the agent LLM (GĐ2): gold replays, scored rollouts, RSFT / DPO / verifier sets."""
+"""Training data and sequences for the agent LLM: gold replays, synthetic requests, scored rollouts (GRPO)."""

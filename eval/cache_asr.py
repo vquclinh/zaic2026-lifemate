@@ -33,7 +33,7 @@ def main() -> None:
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     config = load_config(args.config, args.set)
-    set_determinism(config.runtime.seed, config.runtime.batch_invariant)
+    set_determinism(config.runtime.seed)
     split = Split.load(args.data)
     ids = [x.strip() for x in Path(args.ids).read_text().splitlines() if x.strip()] if args.ids else None
     samples = split.subset(ids) if ids else split.samples

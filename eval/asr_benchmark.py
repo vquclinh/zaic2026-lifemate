@@ -6,11 +6,10 @@ the gold calls that the reference says aloud and the proper names of the referen
 and in any hypothesis: the words the agent must copy), and seconds per audio. Results go to <out>/asr_<variant>.jsonl
 (per turn) and <out>/asr_summary.md.
 
-A variant may set `nbest` (overrides --nbest) and `bias_extended` (asr/biasing.py) next to `bias_terms`.
---finals-only transcribes only the final requests (notebook 04, G2: about 4 times faster).
+A variant may set `nbest` (overrides --nbest) next to `bias_terms`. --finals-only transcribes only the final requests.
 
     python eval/asr_benchmark.py --data /content/data/train --ids eval/splits/train_dev.txt \
-        --variants eval/asr_variants.yaml --only qwen3_asr_vi phowhisper_large --nbest 3 --out result/asr
+        --variants eval/asr_variants.yaml --only phowhisper_large phowhisper_large_bias10 --nbest 3 --out result/asr
 """
 from __future__ import annotations
 
@@ -76,7 +75,7 @@ def run_variant(name: str, spec: dict, split: Split, samples: list[dict], nbest:
     nbest = spec.get("nbest", nbest)
     rows, start = [], time.monotonic()
     for sample in samples:
-        context = bias_text(sample, bias, extended=spec.get("bias_extended", False))
+        context = bias_text(sample, bias)
         for turn in user_turns(sample):
             if finals_only and not turn.is_final:
                 continue

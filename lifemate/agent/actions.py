@@ -14,7 +14,6 @@ class Action:
     kind: str  # "call" | "internal" | "stop" | "invalid"
     name: str = ""
     arguments: dict = field(default_factory=dict)
-    thought: str | None = None
     raw: str = ""
     error: str | None = None
 
@@ -80,8 +79,7 @@ def parse_action(text: str) -> Action:
     if not isinstance(args, dict):
         return Action(kind="invalid", raw=raw, error="'arguments' must be a JSON object")
     name = obj["name"].strip()
-    thought = obj.get("thought") if isinstance(obj.get("thought"), str) else None
     if name == STOP:
-        return Action(kind=STOP, name=STOP, thought=thought, raw=raw)
+        return Action(kind=STOP, name=STOP, raw=raw)
     kind = "internal" if name.startswith(INTERNAL_PREFIX) else "call"
-    return Action(kind=kind, name=name, arguments=args, thought=thought, raw=raw)
+    return Action(kind=kind, name=name, arguments=args, raw=raw)

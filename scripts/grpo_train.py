@@ -6,8 +6,8 @@
 
 Steps, all in one process on one GPU:
 1. rows: training rollouts only (no measurement row, every request from --allowed-ids: train_fit_seen and the ids
-   of synthetic training splits built on its requests, so no dev, unseen-app or held-out-app request; --real-half
-   lets in the measuring requests of one half of the two-half swap, round 28), groups with a score spread,
+   of synthetic training splits built on its requests, so no dev, unseen-app or held-out-app request), groups with
+   a score spread,
    advantage = score - group mean;
 2. sequences: each answer is one token sequence rendered as the serving engine renders it (incremental mode), with
    the plan and the accepted actions as targets; an answer is left out when an action was rewritten by the agent
@@ -137,9 +137,6 @@ def main() -> None:
     parser.add_argument("--out", required=True)
     parser.add_argument("--allowed-ids", nargs="+", default=[str(ROOT / "eval/splits/train_fit_seen.txt")],
                         help="id files of the training requests (train_fit_seen; ids of synthetic training splits)")
-    parser.add_argument("--real-half", choices=("a", "b", "all"), default=None,
-                        help="round 28: the allowed ids may hold the measuring requests of this half of the two-half "
-                             "swap (the result is measured on the other half only), or all of them (final fit)")
     parser.add_argument("--chat-template", default=None)
     parser.add_argument("--lr", type=float, default=5e-6)
     parser.add_argument("--warmup", type=int, default=4, help="optimizer steps of linear warm-up (over all iterations)")
@@ -172,7 +169,7 @@ def main() -> None:
     info: dict = {"args": vars(args)}
 
     rows = read_rows(args.rollouts)
-    check_training_rows(rows, allowed_ids(args.allowed_ids, ROOT / "eval/splits", args.real_half))
+    check_training_rows(rows, allowed_ids(args.allowed_ids, ROOT / "eval/splits"))
     kept, groups = group_advantages(rows)
     info["groups"] = groups
     print("groups:", json.dumps(groups), flush=True)

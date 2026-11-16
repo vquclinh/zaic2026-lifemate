@@ -5,24 +5,12 @@ action, or a list of candidates (greedy first) from which agent/select.py picks 
 `plan(messages)`, when given, returns the candidates of the plan step (agent/plan.py), decoded once before the first
 action. `env` is the sample's single ToolEnv session.
 
-`rules`, when given, is asked about every proposed call before the guard (agent/rules.py, round 12): it can correct
-the arguments, run a read first, replace the call, or block it with a not-executed message.
-
-`item_check`, when given, is asked about every call that reaches the guard (agent/layers.py ItemCheck, round 13):
-for a write whose ID was picked from a listing, the model answers which listed item the request means, and the call
-uses that answer.
-
-`plan_ask(messages)`, when given with `plan_ask_threshold`, decodes the plan again with the mode fixed to "ask"; it is
-used when the first plan did not ask but gave P(ask) >= the threshold (agent/plan.py, ask threshold).
-
-Round-2 additions, each off by default: adaptive voting (`decode(messages, n, start)` is then called in rounds, see
-agent/select.py), a verifier for split votes (`verify`, agent/verifier.py), and name snapping of the chosen call
-(`guard.snapper`, guard/snapping.py).
+`rules`, when given, is asked about every proposed call before the guard (agent/rules.py): it can correct the
+arguments, run a read first, replace the call, or block it with a not-executed message.
 """
 from __future__ import annotations
 
 import time
-from collections import Counter
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -32,10 +20,9 @@ from ..llm.base import Candidate
 from ..prompt.builder import Conversation, action_text
 from .actions import STOP, parse_action
 from .internal_tools import run_internal
-from .plan import choose_plan, mode_probs, plan_text
+from .plan import choose_plan, plan_text
 from .rules import Rules
-from .select import AdaptiveConfig, SelectConfig, action_key, adaptive_select, match_key, select, text_medoid
-from .verifier import Verify, rerank
+from .select import SelectConfig, select
 
 
 @dataclass
@@ -46,16 +33,6 @@ class AgentConfig:
     max_rejected: int = 3  # guard rejections tolerated before the turn is ended
     stop_after_ask: bool = True  # sys.ask_missing_info is always the last call
     filter_candidates: bool = True  # drop candidates that fail a hard guard check before voting
-    tie_break: str = "greedy"  # greedy | logprob, between equally voted candidates
-    vote_key: str = "exact"  # exact: the whole call | match: free-text arguments do not split the vote (select.py)
-    plan_stop_on_none: bool = False  # a plan with mode "none" ends the sample without any call
-    plan_ask_threshold: float | None = None  # ask when P(ask) of the greedy plan reaches this (needs plan_ask)
-    adaptive: AdaptiveConfig | None = None  # None: decode(messages) once per step; else draw in rounds
-    verify_below: float = 0.9  # call the verifier when the vote confidence is below this
-    verify_top: int = 3  # leading actions shown to the verifier
-    # Round 11, plan tracker: when the model stops while a write tool of its own "act" plan was never called, it is
-    # reminded once (a not-executed tool message) and decides again; a second stop ends the turn as before.
-    plan_tracker: bool = False
 
 
 @dataclass
@@ -81,87 +58,26 @@ def _as_candidates(out: Decoded) -> list[Candidate]:
     return [Candidate(out)] if isinstance(out, str) else list(out) or [Candidate("")]
 
 
-def _shown(text: str) -> str:
-    action = parse_action(text)
-    return action_text(action.name, action.arguments, action.thought) if action.kind != "invalid" else text
-
-
-def undone_writes(trace: AgentTrace, catalog: Catalog) -> list[str]:
-    """Write tools of the chosen "act" plan that were not executed yet, one entry per missing call."""
-    plan = (trace.plan or {}).get("plan") or {}
-    if plan.get("mode") != "act":
-        return []
-    planned = Counter(n for n in plan.get("calls") or [] if n != ASK_TOOL and catalog.kind(n) == "write")
-    left = planned - Counter(c.get("name") for c in trace.calls)
-    out = []
-    for name in plan.get("calls") or []:  # in plan order
-        if left[name] > 0:
-            out.append(name)
-            left[name] -= 1
-    return out
-
-
-def plan_reminder(undone: list[str]) -> str:
-    names = ", ".join(dict.fromkeys(undone))
-    return (f"stop not executed: your plan includes {names}, which has not been called yet. Call it now if the "
-            "request still needs it; if it is not needed after what you have read, answer stop again.")
-
-
 def run_agent(conv: Conversation, decode: Callable[..., Decoded], env, guard: Guard, catalog: Catalog,
               now: str, config: AgentConfig | None = None, deadline=None,
-              plan: Callable[[list[dict]], Decoded] | None = None, verify: Verify | None = None,
-              plan_ask: Callable[[list[dict]], Decoded] | None = None, rules: Rules | None = None,
-              item_check=None) -> AgentTrace:
+              plan: Callable[[list[dict]], Decoded] | None = None, rules: Rules | None = None) -> AgentTrace:
     config = config or AgentConfig()
     trace = AgentTrace()
     start = time.monotonic()
     n_invalid = n_internal = n_rejected = 0
-    reminded = False
-    select_config = SelectConfig(filter_guard=config.filter_candidates, tie_break=config.tie_break)
-    if config.vote_key not in ("exact", "match"):
-        raise ValueError(f"agent.vote_key must be exact or match, not {config.vote_key!r}")
-    vote_key = match_key(catalog) if config.vote_key == "match" else action_key
-    vote_pick = text_medoid(catalog) if config.vote_key == "match" else None
+    select_config = SelectConfig(filter_guard=config.filter_candidates)
 
     if plan is not None and not (deadline is not None and deadline.expired()):
-        plan_candidates = _as_candidates(plan(conv.messages()))
-        chosen, raw, info = choose_plan(plan_candidates, config.tie_break)
+        chosen, raw, info = choose_plan(_as_candidates(plan(conv.messages())))
         trace.plan = {"plan": chosen, "raw": raw, **({"vote": info} if info else {})}
-        probs = mode_probs(plan_candidates[0])
-        if probs is not None:
-            trace.plan["mode_probs"] = {k: round(v, 5) for k, v in probs.items()}
-        t = config.plan_ask_threshold
-        if t is not None and plan_ask is not None and chosen is not None and chosen["mode"] != "ask" \
-                and probs is not None and probs["ask"] >= t and not (deadline is not None and deadline.expired()):
-            forced, forced_raw, _ = choose_plan(_as_candidates(plan_ask(conv.messages())), config.tie_break)
-            if forced is not None:
-                trace.plan["switched"] = {"from": chosen, "raw": raw}
-                chosen, raw = forced, forced_raw
-                trace.plan["plan"], trace.plan["raw"] = chosen, raw
         if chosen is not None:
             conv.add_action(plan_text(chosen["request"], chosen["mode"], chosen["calls"]))
-            if config.plan_stop_on_none and chosen["mode"] == "none":
-                trace.stop_reason = "plan_none"
-                trace.seconds = time.monotonic() - start
-                return trace
 
     for step in range(config.max_steps):
         if deadline is not None and deadline.expired():
             trace.stop_reason = "deadline"
             break
-        messages = conv.messages()
-        if config.adaptive is not None:
-            candidates, candidate, vote_info = adaptive_select(
-                lambda n, start: _as_candidates(decode(messages, n, start)), guard, select_config, config.adaptive,
-                key=vote_key, deadline=deadline, pick=vote_pick)
-        else:
-            candidates = _as_candidates(decode(messages))
-            candidate, vote_info = select(candidates, guard, select_config, vote_key, vote_pick)
-        if verify is not None and vote_info.get("distinct", 1) > 1 and \
-                vote_info.get("confidence", 1.0) < config.verify_below:
-            index, scores = rerank(messages, candidates, vote_info, verify, config.verify_top, _shown)
-            candidate = candidates[index]
-            vote_info = dict(vote_info, verifier=scores, chosen=index)
+        candidate, vote_info = select(_as_candidates(decode(conv.messages())), guard, select_config)
         raw = candidate.text
         action = parse_action(raw)
         record = {"step": step, "raw": raw, "kind": action.kind, "name": action.name,
@@ -169,12 +85,6 @@ def run_agent(conv: Conversation, decode: Callable[..., Decoded], env, guard: Gu
         if vote_info:
             record["vote"] = vote_info
         trace.steps.append(record)
-        if action.kind == "call" and guard.snapper is not None:
-            snapped, changed = guard.snapper.snap_call(catalog, action.call)
-            if changed:
-                action.arguments = snapped["arguments"]
-                record["arguments"] = action.arguments
-                record["snapped"] = {k: list(v) for k, v in changed.items()}
 
         if action.kind == "invalid":
             n_invalid += 1
@@ -207,20 +117,13 @@ def run_agent(conv: Conversation, decode: Callable[..., Decoded], env, guard: Gu
                         break
                     continue
                 if stop_act.kind == "block":
-                    conv.add_action(action_text(STOP, {}, action.thought))
+                    conv.add_action(action_text(STOP, {}))
                     conv.add_feedback(stop_act.feedback)
                     continue
-            undone = undone_writes(trace, catalog) if config.plan_tracker and not reminded else []
-            if undone:
-                reminded = True
-                record["reminder"] = undone
-                conv.add_action(action_text(STOP, {}, action.thought))
-                conv.add_feedback(plan_reminder(undone))
-                continue
             trace.stop_reason = "stop"
             break
 
-        conv.add_action(action_text(action.name, action.arguments, action.thought))
+        conv.add_action(action_text(action.name, action.arguments))
 
         if action.kind == "internal":
             n_internal += 1
@@ -247,15 +150,7 @@ def run_agent(conv: Conversation, decode: Callable[..., Decoded], env, guard: Gu
                 # run / insert / replace: the conversation shows the call that is actually made
                 call = ruled.call
                 record["rule"]["call"] = call
-                conv.replace_last_action(action_text(call["name"], call["arguments"], action.thought))
-        if item_check is not None and not (deadline is not None and deadline.expired()):
-            checked = item_check.check(conv.messages(), call)  # round 13 (agent/layers.py)
-            if checked is not None:
-                call, note = checked
-                record["item_check"] = note
-                if note["changed"]:
-                    record["item_check"]["call"] = call
-                    conv.replace_last_action(action_text(call["name"], call["arguments"], action.thought))
+                conv.replace_last_action(action_text(call["name"], call["arguments"]))
         verdict = guard.check(call)
         if not verdict.ok:
             n_rejected += 1

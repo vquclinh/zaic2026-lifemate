@@ -22,7 +22,6 @@ from __future__ import annotations
 import copy
 
 from ..io.catalog import ASK_TOOL, Catalog
-from ..prompt.id_index import IdIndex
 
 DATE = r"^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$"
 TIME = r"^([01]\d|2[0-3]):[0-5]\d$"
@@ -45,9 +44,9 @@ def string_pattern(spec: dict) -> str | None:
     return None
 
 
-def param_schema(spec: dict, id_values: list[str] | None = None) -> dict:
+def param_schema(spec: dict) -> dict:
     """Decoding schema of one parameter: types, enums and ranges kept, formats turned into patterns, annotations
-    dropped. `id_values` restricts an x-ref parameter to IDs already observed."""
+    dropped."""
     out = {k: copy.deepcopy(v) for k, v in spec.items() if k in _KEEP}
     if isinstance(out.get("items"), dict):
         out["items"] = param_schema(spec["items"])
@@ -55,24 +54,19 @@ def param_schema(spec: dict, id_values: list[str] | None = None) -> dict:
         pattern = string_pattern(spec)
         if pattern:
             out["pattern"] = pattern
-        elif id_values:
-            out["enum"] = list(id_values)
     return out
 
 
-def _branch(name: str, properties: dict, required: list[str], thought: int) -> dict:
-    """One action. The "thought" field (round 16) comes first and is optional: the model writes it before the actions
-    it was trained to reason about (writes, asks, helpers, a stop after reads) and leaves it out before plain reads."""
+def _branch(name: str, properties: dict, required: list[str]) -> dict:
+    """One action: {"name": ..., "arguments": {...}}."""
     props = {}
-    if thought:
-        props["thought"] = {"type": "string", "minLength": 1, "maxLength": thought}
     props["name"] = {"const": name}
     props["arguments"] = {"type": "object", "properties": properties, "required": required,
                           "additionalProperties": False}
     return {"type": "object", "properties": props, "required": ["name", "arguments"], "additionalProperties": False}
 
 
-def _ask_branches(catalog: Catalog, tools: list[str], thought: int, max_params: int) -> list[dict]:
+def _ask_branches(catalog: Catalog, tools: list[str], max_params: int) -> list[dict]:
     """sys.ask_missing_info names one installed tool and up to `max_params` of its parameters. Every train ask
     (217 of 217) names exactly one; the organisers' sample_submission shows a two-parameter ask, so the limit is a
     setting."""
@@ -83,7 +77,7 @@ def _ask_branches(catalog: Catalog, tools: list[str], thought: int, max_params: 
             continue
         properties = {"tool_name": {"const": tool},
                       "params": {"type": "array", "items": {"enum": params}, "minItems": 1, "maxItems": max_params}}
-        branches.append(_branch(ASK_TOOL, properties, ["tool_name", "params"], thought))
+        branches.append(_branch(ASK_TOOL, properties, ["tool_name", "params"]))
     return branches
 
 
@@ -94,26 +88,22 @@ INTERNAL_SCHEMAS = {
 }
 
 
-def action_schema(catalog: Catalog, installed_apps: dict, internal_tools: bool = True, thought: int = 0,
-                  ids: IdIndex | None = None, allow_stop: bool = True, ask_max_params: int = 1) -> dict:
-    """Schema of the next action. `thought` > 0 adds an optional leading free-text field of at most that many
-    characters.
-    `ids` (optional) restricts x-ref parameters to observed IDs when their collection has any."""
+def action_schema(catalog: Catalog, installed_apps: dict, internal_tools: bool = True, allow_stop: bool = True,
+                  ask_max_params: int = 1) -> dict:
+    """Schema of the next action: one branch per installed tool, the ask tool, the internal helpers and stop."""
     tools = [t for t in catalog.installed_tools(installed_apps) if t != ASK_TOOL]
     branches = []
     for tool in tools:
         props, required = {}, []
-        refs = catalog.ref_params(tool)
         for p in catalog.params(tool):
-            id_values = ids.ids_for(refs[p.name]) if (ids is not None and p.name in refs) else None
-            props[p.name] = param_schema(p.spec, id_values)
+            props[p.name] = param_schema(p.spec)
             if p.required:
                 required.append(p.name)
-        branches.append(_branch(tool, props, required, thought))
-    branches += _ask_branches(catalog, tools, thought, ask_max_params)
+        branches.append(_branch(tool, props, required))
+    branches += _ask_branches(catalog, tools, ask_max_params)
     if internal_tools:
         for name, (props, required) in INTERNAL_SCHEMAS.items():
-            branches.append(_branch(name, copy.deepcopy(props), list(required), thought))
+            branches.append(_branch(name, copy.deepcopy(props), list(required)))
     if allow_stop:
-        branches.append(_branch("stop", {}, [], thought))
+        branches.append(_branch("stop", {}, []))
     return {"anyOf": branches}

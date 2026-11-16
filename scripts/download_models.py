@@ -12,8 +12,6 @@ from pathlib import Path
 
 SYSTEMS = {
     "a": ["vinai/PhoWhisper-large", "Qwen/Qwen3.5-4B"],
-    "b": ["vinai/PhoWhisper-large", "XHToken/Spark-X2.6-4B"],
-    "fallback": ["Qwen/Qwen3-ASR-0.6B-hf", "Qwen/Qwen3-4B-Instruct-2507"],
 }
 
 

@@ -9,8 +9,8 @@ A split folder looks like this (train, public_test and private_test share the la
         audio/<id>/<id>.wav, <id>_u1.wav, ...
         zaic_tools/
 
-At scoring time the organisers mount the split folder itself at /data, so the split name is read from the
-`<split>.jsonl` file name rather than from the folder name.
+At scoring time the organisers mount the folder that holds the split folder at /data (/data/private_test/...), so
+`find_split_dir` accepts either folder, and the split name is read from the `<split>.jsonl` file name.
 """
 from __future__ import annotations
 
@@ -50,6 +50,21 @@ def detect_split(split_dir: str | Path) -> str:
     raise FileNotFoundError(f"cannot find <split>.jsonl with a matching catalog in {split_dir}")
 
 
+def find_split_dir(path: str | Path) -> Path:
+    """`path` when it holds a `<split>.jsonl`, otherwise its only sub-folder with a `<name>.jsonl` and a
+    `<name>_tools_catalog.json` (the Docker guide mounts /data/<split>/). Raises when that is ambiguous."""
+    path = Path(path)
+    if any(p.name not in IGNORED_JSONL and not p.name.startswith("._") for p in path.glob("*.jsonl")):
+        return path
+    subs = sorted(d for d in path.iterdir()
+                  if d.is_dir() and (d / f"{d.name}.jsonl").is_file() and (d / f"{d.name}_tools_catalog.json").is_file())
+    if len(subs) == 1:
+        return subs[0]
+    if not subs:
+        raise FileNotFoundError(f"no split in {path}: expected <split>.jsonl there or in one <split>/ sub-folder")
+    raise FileNotFoundError(f"several splits in {path}: {[d.name for d in subs]}; pass the folder of one of them")
+
+
 @dataclass
 class Split:
     """One split folder. `samples` keeps the file order, which is also the submission order."""
@@ -61,7 +76,9 @@ class Split:
     @classmethod
     def load(cls, split_dir: str | Path, name: str | None = None) -> "Split":
         split_dir = Path(split_dir).resolve()
-        name = name or detect_split(split_dir)
+        if name is None:
+            split_dir = find_split_dir(split_dir)
+            name = detect_split(split_dir)
         samples = read_jsonl(split_dir / f"{name}.jsonl")
         return cls(split_dir=split_dir, name=name, samples=samples)
 

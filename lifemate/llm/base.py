@@ -4,8 +4,8 @@ A backend turns chat messages (and the action schema of the current step) into t
 Voting, grammar compilation and chat templating are the backend's business; the loop only sees text.
 
 candidates(messages, schema, n, start, role) returns candidates start .. start+n-1 of a fixed, reproducible
-sequence (candidate 0 is greedy), so adaptive voting can ask for more of them later. `role` picks the adapter of a
-backend with LoRA roles (plan, executor, verifier); backends without adapters ignore it."""
+sequence (candidate 0 is greedy). `role` picks the adapter of a backend with LoRA roles (plan, executor); backends
+without adapters ignore it."""
 from __future__ import annotations
 
 import json
@@ -19,20 +19,16 @@ from ..agent.actions import canonical_call, parse_action
 @dataclass
 class Candidate:
     """One decoded output. `logprob` is the mean token log-probability (0.0 when the backend does not report it);
-    the first candidate of a list is always the greedy one. `tokens` (the decoded tokens) and `top` (per token, the
-    top alternatives as (text, log-probability)) are filled only when the caller asks for top log-probabilities
-    (plan mode probabilities, agent/plan.py)."""
+    the first candidate of a list is always the greedy one."""
     text: str
     logprob: float = 0.0
-    tokens: list[str] | None = None
-    top: list[list[tuple[str, float]]] | None = None
 
 
 class LLMBackend(Protocol):
     def step(self, messages: list[dict], schema: dict | None) -> str: ...
 
     def candidates(self, messages: list[dict], schema: dict | None, n: int, start: int = 0,
-                   role: str = "executor", top_logprobs: int | None = None) -> list[Candidate]: ...
+                   role: str = "executor") -> list[Candidate]: ...
 
     def count_tokens(self, messages: list[dict]) -> int: ...
 
@@ -65,22 +61,19 @@ class OracleLLM:
         self.i = 0
 
     def candidates(self, messages: list[dict], schema: dict | None, n: int = 1, start: int = 0,
-                   role: str = "executor", top_logprobs: int | None = None) -> list[Candidate]:
+                   role: str = "executor") -> list[Candidate]:
         if start > 0:  # deterministic: more samples would all be the same action
             return []
         if schema is not None and "mode" in (schema.get("properties") or {}):
-            return [Candidate(self.plan(schema["properties"]["mode"].get("enum")))]
+            return [Candidate(self.plan())]
         return [Candidate(self.step(messages, schema))]
 
-    def plan(self, modes: list[str] | None = None) -> str:
-        """The plan that the gold calls imply (plan step of the agent, see agent/plan.py); a schema that allows one
-        mode only (a forced plan) gets that mode."""
+    def plan(self) -> str:
+        """The plan that the gold calls imply (plan step of the agent, see agent/plan.py)."""
         from ..agent.plan import plan_text
         from ..io.catalog import ASK_TOOL
         names = [c["name"] for c in self.calls]
         mode = "none" if not names else ("ask" if names[-1] == ASK_TOOL else "act")
-        if modes and len(modes) == 1:
-            mode = modes[0]
         return plan_text("", mode, names)
 
     def step(self, messages: list[dict], schema: dict | None) -> str:
@@ -104,9 +97,8 @@ class ScriptedLLM(OracleLLM):
         self.texts = list(texts)
 
     def candidates(self, messages: list[dict], schema: dict | None, n: int = 1, start: int = 0,
-                   role: str = "executor", top_logprobs: int | None = None) -> list[Candidate]:
-        """An entry of `texts` may be a list: the candidates of one step, greedy first. With start > 0 (adaptive
-        voting asks for more), the next entry is read as the extra candidates of the same step."""
+                   role: str = "executor") -> list[Candidate]:
+        """An entry of `texts` may be a list: the candidates of one step, greedy first."""
         if self.i >= len(self.texts):
             return [] if start > 0 else [Candidate(json.dumps({"name": "stop", "arguments": {}}))]
         entry = self.texts[self.i]

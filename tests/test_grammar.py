@@ -45,23 +45,4 @@ def test_gold_actions_accepted_and_order_enforced(train):
 def test_public_catalog_compiles(public):
     split, catalog, _ = public
     for s in split.samples[:50]:
-        _grammar(action_schema(catalog, s["context"]["installed_apps"], thought=200))
-
-
-def test_optional_thought_comes_first():
-    """Round 16: with grammar.thought the field is optional and, when present, first (action_text's order)."""
-    from lifemate.io.catalog import Catalog
-    catalog = Catalog({"apps": [{"id": "sms", "tools": [
-        {"name": "sms.send", "kind": "write", "returns": "",
-         "parameters": {"type": "object", "properties": {"phone": {"type": "string"}, "content": {"type": "string"}},
-                        "required": ["phone", "content"]}}]}]})
-    grammar = _grammar(action_schema(catalog, {"sms": {"tools": ["sms.send"]}}, thought=240))
-    call = {"phone": "0901234567", "content": "Em tới rồi"}
-    assert accepts(grammar, action_text("sms.send", call))
-    assert accepts(grammar, action_text("sms.send", call, "Request says send to this number; nothing is missing."))
-    assert accepts(grammar, action_text("stop", {}, "Balance 412000 >= 349000, so no cancel is needed."))
-    assert accepts(grammar, action_text("local.time", {"base": "now", "add_minutes": 30}, "Alarm in 30 minutes."))
-    assert not accepts(grammar, json.dumps({"name": "sms.send", "arguments": call, "thought": "late"},
-                                           ensure_ascii=False))
-    assert not accepts(grammar, action_text("sms.send", call, "x" * 241))
-    assert not accepts(grammar, json.dumps({"thought": "", "name": "stop", "arguments": {}}))
+        _grammar(action_schema(catalog, s["context"]["installed_apps"]))

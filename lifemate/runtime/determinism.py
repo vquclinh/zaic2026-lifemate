@@ -5,11 +5,7 @@ import os
 import random
 
 
-def set_determinism(seed: int, batch_invariant: bool = False) -> None:
-    # vLLM batch invariance (identical outputs whatever the batch composition) needs compute capability >= 8.0 and is
-    # not documented for hybrid linear-attention models such as Qwen3.5, so it is opt-in and checked on Colab first.
-    if batch_invariant:
-        os.environ.setdefault("VLLM_BATCH_INVARIANT", "1")
+def set_determinism(seed: int) -> None:
     os.environ.setdefault("PYTHONHASHSEED", str(seed))
     os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
     random.seed(seed)

@@ -1,5 +1,5 @@
 """Scenario templates of the round-4 held-out apps (lifemate/synth/v4_catalog.py, V4_HELDOUT): never trained, they make the
-gate and evaluation set of notebook 06 (make_scenarios.py --set v4eval --eval).
+gate and evaluation set of round 4 (make_scenarios.py --set v4eval --eval).
 
 Each app has single-app templates and hand-written multi-app scenarios. A hand-written scenario has its own history when the
 request refers back to it (Ctx.past), and its request is written whole for each region (Ctx.say_as). Together they test the

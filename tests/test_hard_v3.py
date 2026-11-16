@@ -62,7 +62,8 @@ def test_hard_samples_replay_in_the_train_runtime(train, tmp_path):
     split, _, _ = train
     _make(split.split_dir, tmp_path, 150, 9)
     synth = Split.load(tmp_path / "hard")
-    config = load_config(None, ["llm.kind=oracle", "guard.enabled=false", "plan.enabled=true", "runtime.log_dir=null"])
+    config = load_config(None, ["llm.kind=oracle", "guard.enabled=false", "plan.enabled=true", "runtime.log_dir=null",
+                               "agent.rules=[]"])  # the data alone: rules (e.g. day_filter) rewrite some gold calls
     agent = Agent(config, synth, None)
     scorer = Scorer(agent.zaic, agent.catalog)
     for s in synth.samples:
@@ -89,7 +90,8 @@ def test_disfluent_requests_keep_their_labels(train, tmp_path):
     assert set(marks) == {"open", "pause", "restart", "repair"}, marks
     assert all(any(x in r["audio_text"] for x in REPAIRS) for r in rows if "repair" in r["synth"].get("disfluent", []))
     synth = Split.load(tmp_path / "hard")
-    config = load_config(None, ["llm.kind=oracle", "guard.enabled=false", "plan.enabled=true", "runtime.log_dir=null"])
+    config = load_config(None, ["llm.kind=oracle", "guard.enabled=false", "plan.enabled=true", "runtime.log_dir=null",
+                               "agent.rules=[]"])  # the data alone: rules (e.g. day_filter) rewrite some gold calls
     agent = Agent(config, synth, None)
     scorer = Scorer(agent.zaic, agent.catalog)
     for s in synth.samples:

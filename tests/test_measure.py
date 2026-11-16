@@ -25,12 +25,9 @@ def test_proper_phrases_skip_sentence_start():
     assert proper_phrases("Đã gửi tin cho Sếp Dũng. Có Pizza Nhà Làm, giá 50k.") == ["Sếp Dũng", "Pizza Nhà Làm"]
 
 
-def test_default_bias_unchanged_and_extended_adds_places():
+def test_bias_terms_and_text():
     assert bias_terms(SAMPLE) == ["Sếp Dũng", "Minh"]
-    extended = bias_terms(SAMPLE, 30, extended=True)
-    assert extended[:2] == ["Sếp Dũng", "Minh"] and "Hải Châu" in extended and "88 Nguyễn Văn Linh" in extended
-    assert extended.count("Đà Nẵng") == 1
-    assert len(bias_text(SAMPLE, 30, extended=True)) <= 260
+    assert "Sếp Dũng" in bias_text(SAMPLE, 10)
 
 
 def test_key_terms_and_recall():

@@ -2,7 +2,7 @@
 
 Round 4 adds apps in five interaction families (booking at a place, devices read before they are set, orders and services
 with a status, accounts and money, content and records). V4_HELDOUT apps are never trained: they make the gate and the
-evaluation set of round 4 (notebook 06), so a gain there is generalisation to apps the model has not seen. No app here is a
+evaluation set of round 4, so a gain there is generalisation to apps the model has not seen. No app here is a
 near copy of the four apps held out of train (bike_rental, robot_vacuum, video_meeting, package_tracking); ev_charging is the
 closest one, which is why it is held out.
 """

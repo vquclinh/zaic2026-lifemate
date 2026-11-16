@@ -19,14 +19,6 @@ The data comes from three generator batches with their own argument habits. The 
                                                                                  the model never dates it
     route_number      public_transit.next_departures with route "Tuyến 32" ->    catalog: "Tên hoặc số tuyến, ví dụ
                       "32" (run)                                                 32"; history: route '32'
-    sell_held         stocks.place_order selling a symbol the portfolio shown    the app turns it down ("không đủ cổ
-                      so far does not hold: not run, once, with the held         phiếu"); public: 1. OFF by default
-                      symbols (block)                                            since round 32 (the model then sold
-                                                                                 another wrong symbol)
-    wallet_short      an e-wallet payment / transfer / top-up above the wallet   the app turns it down ("số dư ví không
-                      balance a result showed: not run, once, with the balance   đủ"); public: 1. OFF by default since
-                                                                                 round 32 (the model then paid
-                                                                                 another wrong amount)
     id_kind           an ID argument whose collection (catalog x-ref) has IDs    the app turns it down; public: 2
                       of another kind (acc_ vs ben_, mail_ vs draft_): not run,  (a beneficiary as account_id, a draft
                       once, with the IDs of the right kind (block)               read as an email)
@@ -52,7 +44,7 @@ import re
 from datetime import date, timedelta
 
 
-RULE_NAMES_30 = ("day_filter", "route_number", "sell_held", "wallet_short", "id_kind", "cart_only",
+RULE_NAMES_30 = ("day_filter", "route_number", "id_kind", "cart_only",
                  "servings_unsaid", "near_seq", "meeting_contacts", "bus_not_train", "flight_code")
 
 # apps of the first generator batch (train 1-427, public 2-173)
@@ -205,10 +197,6 @@ def id_prefix(value) -> str | None:
     return m.group(1) if m else None
 
 
-def _num(v):
-    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
-
-
 class Round30Rules:
     """Mixed into `Rules`; uses its catalog, enabled set, text, now, history and turn log."""
 
@@ -216,8 +204,6 @@ class Round30Rules:
         self.batch = data_batch(sample.get("context"))
         self.collections: dict[str, set[str]] = {}  # "app.key" -> IDs of the items of that list in results
         self.foreign_ids: dict[str, str] = {}  # ID -> "app.key" it was seen in
-        self.held: set[str] | None = None  # sell_held: symbols of the last portfolio shown
-        self.wallet_balance: float | None = None  # wallet_short: the last wallet balance shown
         self.cart_added = False  # cart_only
         self.contacts_read = False  # meeting_contacts
         self.fired30: set[str] = set()  # block / insert families told once
@@ -244,10 +230,6 @@ class Round30Rules:
                 self.collections.setdefault(f"{app}.{key}", set()).update(ids)
                 for i in ids:
                     self.foreign_ids.setdefault(i, f"{app}.{key}")
-        if name == "stocks.get_portfolio" and isinstance(result.get("holdings"), list):
-            self.held = {str(h.get("symbol")).upper() for h in result["holdings"] if isinstance(h, dict)}
-        if app == "ewallet" and _num(result.get("balance")) is not None:
-            self.wallet_balance = result["balance"]
 
     def _once30(self, family: str) -> bool:
         if family in self.fired30:
@@ -256,7 +238,7 @@ class Round30Rules:
         return True
 
     def round30(self, call, name, args, is_ask, target):
-        for rule in (self._id_kind, self._sell_held, self._wallet_short, self._cart_only, self._meeting_contacts,
+        for rule in (self._id_kind, self._cart_only, self._meeting_contacts,
                      self._fix30):
             act = rule(call, name, args, is_ask, target)
             if act is not None:
@@ -283,28 +265,6 @@ class Round30Rules:
                                  f"not executed: {param} {json.dumps(value)} is an ID of {seen_in}, not of {coll}. "
                                  f"IDs of {coll} shown so far: {', '.join(sorted(known))}.")
         return None
-
-    def _sell_held(self, call, name, args, is_ask, target):
-        if "sell_held" not in self.enabled or is_ask or name != "stocks.place_order" or args.get("side") != "sell" \
-                or not self.held:
-            return None
-        sym = str(args.get("symbol") or "").strip().upper()
-        if not sym or sym in self.held or not self._once30("sell_held"):
-            return None
-        return self._block30("sell_held", {"symbol": sym},
-                             f"not executed: the portfolio holds no {sym}; it holds {', '.join(sorted(self.held))}. "
-                             "Sell one of those symbols.")
-
-    def _wallet_short(self, call, name, args, is_ask, target):
-        if "wallet_short" not in self.enabled or is_ask or not name.startswith("ewallet.") \
-                or not self._is(name, "write") or self.wallet_balance is None:
-            return None
-        amount = _num(args.get("amount"))
-        if amount is None or amount <= self.wallet_balance or not self._once30("wallet_short"):
-            return None
-        return self._block30("wallet_short", {"amount": amount, "balance": self.wallet_balance},
-                             f"not executed: the wallet balance is {self.wallet_balance:,.0f}, less than {amount:,.0f}. "
-                             "Follow what the request says to do when the wallet is short.")
 
     def _cart_only(self, call, name, args, is_ask, target):
         if "cart_only" not in self.enabled or is_ask or not name.endswith(".checkout") or self.cart_added \
