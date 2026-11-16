@@ -60,8 +60,9 @@ COPY docs /code/training_code/docs
 COPY docker /code/training_code/docker
 COPY README.md requirements.txt requirements-dev.txt /code/training_code/
 COPY models /code/saved_models
-# configs written before the move to /code still name /app/models
+# configs written before the move to /code still name /app/models; CRLF removed in case of a Windows checkout
 RUN mkdir -p /app && ln -s /code/saved_models /app/models \
+    && sed -i 's/\r$//' /code/predict.sh /code/start_jupyter.sh \
     && chmod +x /code/predict.sh /code/start_jupyter.sh \
     && find /code -name __pycache__ -prune -exec rm -rf {} +
 

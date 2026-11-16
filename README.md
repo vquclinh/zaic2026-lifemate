@@ -60,7 +60,7 @@ seed is `runtime.seed: 2026`.
 | our training data and trained weights | Drive folder `release_wokeupat3am` (link below; `MANIFEST.md` lists every file with its md5; the synthetic splits themselves are rebuilt by the notebooks with fixed seeds, the SFT and GRPO files made from them are in `data/`) | `weights/*` -> `models/`, `weights/adapters/*` -> `runs/adapters/`, `data/*` -> `runs/*`, `data/synth.tar.gz` extracted in `/content` (gives `/content/synth`) |
 
 Link of the training data and weights (not changed after 16/11/2026 23:59):
-https://drive.google.com/drive/folders/12l3jaoIykCrFpVrQFnPJBj8jYiNOYlzX?usp=sharing
+https://drive.google.com/drive/folders/11GacxD2DJSgcqvDjQI_BE_5qJxAwShrH?usp=sharing
 
 **Which organiser samples were used.** The release folder holds the organisers' train and public_test folders as
 given (`data/organiser/`); the id lists in `eval/splits/` say exactly which train samples each step used:

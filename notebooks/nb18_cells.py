@@ -678,3 +678,99 @@ shutil.copy('/result/submission.jsonl', f'{DB}/image_sim_submission.jsonl') if s
 sync('docker_bundle')
 print('\n'.join(report))
 print('report:', f'{DB}/image_sim.md', '(Drive: runs/docker_bundle/image_sim.md)')
+
+
+# ===================================================================================================================
+# CELL 39 · nb18_release_move (a CPU runtime of the account that keeps the release; run it alone, no other cell): the
+#   release folder of cell 37 copied into a NEW folder next to it (PROJECT/ZAIC-LifeMate/release_wokeupat3am_main), so
+#   that the files belong to this account and the link given to the organisers outlives the account that made them
+#   (PROJECT/ZAIC-LifeMate itself must be owned by this account, or the folder would go with its owner). The source is the
+#   release folder as this account sees it (its PROJECT/ZAIC-LifeMate path, or a shortcut to the shared folder). The
+#   copy never writes into the source tree. Every copied file is then checked against the md5 of MANIFEST.md.
+#   Afterwards: share the new folder with "Anyone with the link" and put its link in README.md.
+# ===================================================================================================================
+import glob, hashlib, os, re, shutil
+from google.colab import drive
+drive.mount('/content/drive')
+NAME39 = 'release_wokeupat3am'
+DST39 = f'/content/drive/MyDrive/PROJECT/ZAIC-LifeMate/{NAME39}_main'   # a new folder, never the source
+found39 = [p for p in [f'/content/drive/MyDrive/PROJECT/ZAIC-LifeMate/{NAME39}', f'/content/drive/MyDrive/{NAME39}',
+                       *glob.glob(f'/content/drive/.shortcut-targets-by-id/*/{NAME39}'),
+                       *glob.glob(f'/content/drive/.shortcut-targets-by-id/*/*/{NAME39}'),
+                       *glob.glob(f'/content/drive/.shortcut-targets-by-id/*/*/*/{NAME39}')]
+           if os.path.isfile(f'{p}/MANIFEST.md')]
+assert found39, 'the release folder is not visible in this Drive: add a shortcut to it in My Drive first'
+SRC39 = found39[0]
+assert not os.path.exists(f'{DST39}/MANIFEST.md'), f'{DST39} already holds a copy: check it (or delete it) first'
+print('copy', SRC39, '->', DST39)
+shutil.copytree(SRC39, DST39)
+bad39, n39 = [], 0
+for line in open(f'{DST39}/MANIFEST.md'):
+    m = re.match(r'\| (\S+) \| (\d+) \| ([0-9a-f]{32}) \|', line)
+    if not m:
+        continue
+    n39 += 1
+    h = hashlib.md5()
+    with open(f'{DST39}/{m[1]}', 'rb') as f:
+        for block in iter(lambda: f.read(1 << 24), b''):
+            h.update(block)
+    if h.hexdigest() != m[3]:
+        bad39.append(m[1])
+print(f'{n39} files checked against MANIFEST.md; different: {bad39 or "none"}')
+
+
+# ===================================================================================================================
+# CELL 40 · nb18_release_check (a CPU runtime of the account that owns the release; run it alone): checks the shared
+#   release folder through the Drive API, without downloading it: every file of MANIFEST.md is there with the same
+#   size and md5, every file is owned by this account, nothing else is in the folder, and the folder is shared with
+#   "Anyone with the link".
+# ===================================================================================================================
+import io, re
+from google.colab import auth
+from googleapiclient.discovery import build
+from googleapiclient.http import MediaIoBaseDownload
+auth.authenticate_user()
+svc40 = build('drive', 'v3')
+FOLDER40 = '11GacxD2DJSgcqvDjQI_BE_5qJxAwShrH'   # the link in README.md
+folder = svc40.files().get(fileId=FOLDER40, fields='name,owners(emailAddress,me),permissions(type,role)').execute()
+
+
+def walk40(fid, prefix=''):
+    token = None
+    while True:
+        r = svc40.files().list(q=f"'{fid}' in parents and trashed=false", pageSize=1000, pageToken=token,
+                               fields='nextPageToken,files(id,name,mimeType,size,md5Checksum,owners(me))').execute()
+        for f in r['files']:
+            if f['mimeType'] == 'application/vnd.google-apps.folder':
+                yield from walk40(f['id'], f'{prefix}{f["name"]}/')
+            else:
+                yield f'{prefix}{f["name"]}', f
+        token = r.get('nextPageToken')
+        if not token:
+            return
+
+
+files40 = dict(walk40(FOLDER40))
+assert 'MANIFEST.md' in files40, 'MANIFEST.md is not in the folder'
+buf = io.BytesIO()
+down = MediaIoBaseDownload(buf, svc40.files().get_media(fileId=files40['MANIFEST.md']['id']))
+done = False
+while not done:
+    _, done = down.next_chunk()
+rows40 = [m.groups() for m in (re.match(r'\| (\S+) \| (\d+) \| ([0-9a-f]{32}) \|', l)
+                               for l in buf.getvalue().decode('utf-8').splitlines()) if m]
+missing40 = [p for p, _, _ in rows40 if p not in files40]
+wrong40 = [p for p, size, md5 in rows40 if p in files40
+           and (int(files40[p].get('size', -1)) != int(size) or files40[p].get('md5Checksum') != md5)]
+extra40 = sorted(set(files40) - {p for p, _, _ in rows40} - {'MANIFEST.md', 'release_plan.md'})
+not_mine40 = sorted(p for p, f in files40.items() if not all(o.get('me') for o in f.get('owners', [])))
+public40 = any(p['type'] == 'anyone' and p['role'] in ('reader', 'commenter', 'writer') for p in folder.get('permissions', []))
+total40 = sum(int(f.get('size', 0)) for f in files40.values())
+print(f'folder: {folder["name"]} · owner: {[o["emailAddress"] for o in folder["owners"]]} (me: {folder["owners"][0].get("me")})')
+print(f'files: {len(files40)} · {total40 / 1e9:.2f} GB · in MANIFEST: {len(rows40)}')
+print(f'missing: {missing40 or "none"}')
+print(f'size or md5 different: {wrong40 or "none"}')
+print(f'not in MANIFEST: {extra40 or "none"}')
+print(f'files owned by another account: {not_mine40 or "none"}')
+print(f'"Anyone with the link": {"yes" if public40 else "NO"}')
+print('ALL OK' if not (missing40 or wrong40 or not_mine40) and public40 and folder['owners'][0].get('me') else 'CHECK THE LINES ABOVE')
